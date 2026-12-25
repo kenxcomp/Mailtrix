@@ -1,0 +1,199 @@
+import { LIMITS } from '../domain/contracts/limits.ts';
+import { MailtrixError } from '../domain/errors.ts';
+import type { Clock, CredentialStore, HttpTransport, Logger, NotifierChannel } from '../domain/ports.ts';
+import type { AccountCycleReport, EngineTimings } from '../domain/types.ts';
+import { createImapProvider } from '../providers/imap/provider.ts';
+import { createStaticSecurityAnalyzer } from '../security/analyzer.ts';
+import { listAccounts } from '../storage/accounts.ts';
+import { openDatabase } from '../storage/database.ts';
+import { MailStore } from '../storage/mail-store.ts';
+import { NotificationStorage, recoverNotifications } from '../storage/notification-store.ts';
+import { immediateWithRetry } from '../storage/transaction.ts';
+import { recoverJobs, TriageStorage } from '../storage/triage-store.ts';
+import { Writer } from '../storage/writer.ts';
+import { createLlmClient } from '../triage/llm/clients.ts';
+import { applyRules } from '../triage/rule-engine.ts';
+import { LlmRunner } from '../triage/runner.ts';
+import { AccountWorker } from './account-worker.ts';
+import { CredentialLifecycle } from './credential-lifecycle.ts';
+import { createHttpTransport } from './http.ts';
+import { silentLogger } from './logger.ts';
+import { prepareHome } from './paths.ts';
+import { startScheduler } from './scheduler.ts';
+import { Vitals } from './vitals.ts';
+
+/** How long a stop waits for work that was cut off. */
+const CUT_OFF_MS = 2_000;
+
+/** Points where a test may simulate a crash or pause. Production never sets a hook. */
+export type EngineCheckpoint =
+  | 'sync.before_commit' | 'sync.after_commit' | 'sync.epoch_activated'
+  | 'triage.started' | 'triage.before_commit' | 'triage.after_commit'
+  | 'llm.before_authorize' | 'llm.after_authorize'
+  | 'notify.claimed' | 'notify.delivered' | 'notify.suppressed';
+
+export interface EngineDeps {
+  home: string;
+  clock: Clock;
+  credentials: CredentialStore;
+  notifier: NotifierChannel;
+  http?: HttpTransport;
+  logger?: Logger;
+  timings?: EngineTimings;
+  /** Backoff jitter in [0, 1). Defaults to Math.random. */
+  random?: () => number;
+  /**
+   * If it throws, the engine is dead: the pending call rejects with that error, no later step runs and
+   * nothing more is written, as if the process had been killed. Open a new engine on the same home to recover.
+   */
+  checkpoint?: (name: EngineCheckpoint, context: { accountId: string }) => void | Promise<void>;
+}
+
+export interface RunReport { accounts: AccountCycleReport[] }
+
+export interface Engine {
+  /**
+   * One pass, then resolves: for every account that is due at `clock.now()`, sync until caught up, triage
+   * every pending job, and deliver notifications that are due. Accounts run independently.
+   * `force` ignores the poll interval and backoff, but never `auth_failed` or `credential_missing`.
+   */
+  runOnce(options?: { force?: boolean }): Promise<RunReport>;
+  /** Starts the scheduler: a first cycle at once for each account, then by poll interval and backoff. */
+  start(): Promise<void>;
+  /** Stops new work, waits up to `shutdownMs`, destroys sessions, closes the database. Idempotent. */
+  stop(): Promise<void>;
+}
+
+/** Opens and migrates the database, recovers interrupted work and cleans up credentials. Does not take the daemon lock. */
+export async function createEngine(deps: EngineDeps): Promise<Engine> {
+  const home = prepareHome(deps.home);
+  const { clock, credentials } = deps;
+  const logger = deps.logger ?? silentLogger;
+  const timings = { ...LIMITS, ...deps.timings };
+  const db = openDatabase(home, 'readwrite');
+  try {
+    await immediateWithRetry(db, () => { recoverJobs(db); recoverNotifications(db); });
+    await new CredentialLifecycle({ home, db, clock, credentials, logger, actor: 'daemon' }).cleanupIfIdle();
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+
+  const vitals = new Vitals();
+  const writer = new Writer(db, vitals.assertAlive);
+  const now = () => clock.now();
+  const reach = async (name: EngineCheckpoint, accountId: string): Promise<void> => {
+    vitals.assertAlive();
+    if (!deps.checkpoint) return;
+    try {
+      await deps.checkpoint(name, { accountId });
+    } catch (error) {
+      vitals.kill(error);
+    }
+    vitals.assertAlive();
+  };
+  const triage = new TriageStorage(db, writer, now, deps.notifier.id);
+  const notifications = new NotificationStorage(db, writer, now, (rules, subject) => applyRules(rules, subject).mute);
+  const http = deps.http ?? createHttpTransport();
+  // The runner's checkpoints belong to the account whose job is running.
+  const runnerFor = (accountId: string) => new LlmRunner({
+    store: triage, credentials, createClient: createLlmClient, http, clock,
+    timings: { attemptMs: timings.llmTimeoutMs, totalMs: timings.llmTotalMs }, checkpoint: (name) => reach(name, accountId),
+  });
+  const shared = {
+    db, writer, mail: new MailStore(db, writer), triage, notifications, provider: createImapProvider(deps.timings), analyzer: createStaticSecurityAnalyzer(),
+    channel: deps.notifier, credentials, clock, logger, random: deps.random ?? Math.random, vitals, reach,
+    timings: { parseMs: timings.parseTimeoutMs, cycleMs: timings.cycleDeadlineMs, notifyMs: timings.notifyTimeoutMs },
+  };
+
+  const workers = new Map<string, AccountWorker>();
+  const tasks = new Set<Promise<unknown>>();
+  const track = <T>(task: Promise<T>): Promise<T> => {
+    const settled = task.then(() => {}, () => {}).finally(() => tasks.delete(settled));
+    tasks.add(settled);
+    return task;
+  };
+  /** One worker per generation. Work of an old generation is cut off at once and could not be stored anyway. */
+  const reload = (): AccountWorker[] => {
+    const accounts = new Map(listAccounts(db).filter((a) => a.enabled).map((a) => [a.id, a]));
+    for (const [id, worker] of workers) {
+      if (accounts.get(id)?.generation === worker.owner.generation) continue;
+      workers.delete(id);
+      void track(worker.dispose());
+    }
+    for (const account of accounts.values()) {
+      if (!workers.has(account.id)) workers.set(account.id, new AccountWorker({ ...shared, runner: runnerFor(account.id) }, account));
+    }
+    return [...workers.values()];
+  };
+
+  const pass = async (worker: AccountWorker, force: boolean): Promise<AccountCycleReport | null> => {
+    const due = worker.dueAt();
+    // An account that needs the user is reported, not tried.
+    const report = force || due === null || due <= now().getTime() ? await worker.sync() : null;
+    try {
+      await worker.triage();
+      await worker.notify();
+      return report;
+    } catch (error) {
+      vitals.assertAlive();
+      const code = error instanceof MailtrixError ? error.code : 'protocol_error';
+      logger.log('error', 'pass.failed', { accountId: worker.owner.id, code });
+      return { accountId: worker.owner.id, ok: false, errorCode: report?.errorCode ?? code, stored: report?.stored ?? 0 };
+    }
+  };
+
+  let started = false;
+  let stopping: Promise<void> | null = null;
+  const assertUsable = () => {
+    vitals.assertAlive();
+    if (stopping) throw new MailtrixError('conflict', 'the engine was stopped');
+  };
+
+  return {
+    async runOnce({ force = false } = {}) {
+      assertUsable();
+      const results = await Promise.race([track(Promise.allSettled(reload().map((worker) => pass(worker, force)))), vitals.death]);
+      return {
+        accounts: results.flatMap((result) => {
+          if (result.status === 'rejected') throw result.reason;
+          return result.value ? [result.value] : [];
+        }),
+      };
+    },
+    async start() {
+      assertUsable();
+      if (started) return;
+      started = true;
+      startScheduler({
+        clock, logger, vitals, reloadMs: timings.accountReloadMs, reload, track: (task) => { void track(task); },
+        nextNotification: (id) => notifications.nextDue(id),
+      });
+    },
+    stop() {
+      return stopping ??= (async () => {
+        vitals.requestStop();
+        await settle(tasks, timings.shutdownMs);
+        // Late results are thrown away. Unfinished work continues from the database at the next start.
+        vitals.cutOff();
+        await Promise.all([...workers.values()].map((worker) => worker.dispose()));
+        await settle(tasks, CUT_OFF_MS);
+        vitals.kill(new MailtrixError('conflict', 'the engine was stopped'));
+        db.close();
+      })();
+    },
+  };
+}
+
+/** Waits until every task has ended, but not longer than `ms` of real time. */
+async function settle(tasks: ReadonlySet<Promise<unknown>>, ms: number): Promise<void> {
+  if (tasks.size === 0) return;
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<'expired'>((resolve) => { timer = setTimeout(() => resolve('expired'), ms); });
+  try {
+    // A task may start another one while it ends.
+    while (tasks.size > 0 && (await Promise.race([Promise.all(tasks), expired])) !== 'expired');
+  } finally {
+    clearTimeout(timer);
+  }
+}
