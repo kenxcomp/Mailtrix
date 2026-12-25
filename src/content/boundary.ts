@@ -1,16 +1,77 @@
-import { notImplemented } from '../domain/errors.ts';
-import type { UntrustedText, WrappedText } from '../domain/text.ts';
+import { untrustedText, type UntrustedText, type WrappedText } from '../domain/text.ts';
+
+const LINE_BREAKS = /\r\n?|[\u2028\u2029]/g;
+/**
+ * C0 except newline and tab, DEL and C1; soft hyphen, combining grapheme joiner, Arabic letter mark,
+ * Mongolian vowel separator; zero-width and bidirectional controls; interlinear annotation; BOM;
+ * tag characters; supplementary variation selectors. All are invisible and can carry hidden text.
+ */
+const INVISIBLE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
+
+const OPEN = '<untrusted_email>';
+const CLOSE = '</untrusted_email>';
+
+/** Full-width and small-form variants count as the ASCII character they look like. */
+const ENTITIES: Readonly<Record<string, string>> = {
+  '&': '&amp;', '\uff06': '&amp;', '\ufe60': '&amp;',
+  '<': '&lt;', '\uff1c': '&lt;', '\ufe64': '&lt;',
+  '>': '&gt;', '\uff1e': '&gt;', '\ufe65': '&gt;',
+};
+const ESCAPED = /[&<>\uff06\uff1c\uff1e\ufe60\ufe64\ufe65]/g;
 
 /** Removes control (except newline and tab), zero-width, bidirectional, tag and supplementary variation characters. */
-export function sanitize(_text: string): UntrustedText { return notImplemented('sanitize'); }
+export function sanitize(text: string): UntrustedText {
+  return untrustedText(text.toWellFormed().replace(LINE_BREAKS, '\n').replace(INVISIBLE, ''));
+}
+
 /** Sanitizes, escapes and wraps. The only producer of WrappedText. */
-export function wrapUntrusted(_text: string): WrappedText { return notImplemented('wrapUntrusted'); }
+export function wrapUntrusted(text: string): WrappedText {
+  return enclose(sanitize(text).replace(ESCAPED, (c) => ENTITIES[c]!));
+}
+
 /**
  * Like `wrapUntrusted`, but the escaped content has at most `maxChars` characters (UTF-16 units).
  * Never splits an entity or a surrogate pair. `omittedChars` counts sanitized input characters left out.
  */
-export function wrapTruncated(_text: string, _maxChars: number): { text: WrappedText; omittedChars: number } {
-  return notImplemented('wrapTruncated');
+export function wrapTruncated(text: string, maxChars: number): { text: WrappedText; omittedChars: number } {
+  const clean = sanitize(text);
+  let used = 0;
+  let end = 0;
+  for (const char of clean) {
+    const width = ENTITIES[char]?.length ?? char.length;
+    if (used + width > maxChars) break;
+    used += width;
+    end += char.length;
+  }
+  return { text: enclose(clean.slice(0, end).replace(ESCAPED, (c) => ENTITIES[c]!)), omittedChars: clean.length - end };
 }
+
+function enclose(escaped: string): WrappedText { return `${OPEN}${escaped}${CLOSE}` as WrappedText; }
+
+/** Turns wrapped text back into plain sanitized text, for people at a terminal. */
+export function unwrap(wrapped: WrappedText): UntrustedText {
+  return untrustedText(wrapped.slice(OPEN.length, -CLOSE.length).replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&'));
+}
+
+/** Sanitized and on one line, at most `maxChars` UTF-16 units. */
+export function singleLine(text: string, maxChars: number): UntrustedText {
+  return untrustedText(cutUnits(sanitize(text).replace(/\s+/gu, ' ').trim(), maxChars));
+}
+
+/** Cuts without splitting a surrogate pair. */
+export function cutUnits(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const last = text.charCodeAt(maxChars - 1);
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? maxChars - 1 : maxChars);
+}
+
 /** 1 token per 3 ASCII characters and 1 per other character (code point), rounded up. */
-export function estimateTokens(_text: string): number { return notImplemented('estimateTokens'); }
+export function estimateTokens(text: string): number {
+  let ascii = 0;
+  let other = 0;
+  for (const char of text) {
+    if (char.charCodeAt(0) < 128) ascii += 1;
+    else other += 1;
+  }
+  return Math.ceil(ascii / 3 + other);
+}
