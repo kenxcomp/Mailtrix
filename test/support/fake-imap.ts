@@ -97,12 +97,15 @@ export class FakeImapServer {
     this.#options = options;
     this.user = options.user ?? 'user@example.test';
     this.password = options.password ?? 'correct horse';
-    const onSocket = (socket: net.Socket) => this.#serve(socket, options.security === 'tls');
+    // TLS handshakes can finish in any order, so the number is fixed when the raw connection arrives.
+    const numbers = new Map<number | undefined, number>();
+    const onSocket = (socket: net.Socket) => this.#serve(socket, options.security === 'tls', numbers.get(socket.remotePort)!);
     this.#server = options.security === 'tls'
       ? tls.createServer({ key: options.key, cert: options.cert }, onSocket)
       : net.createServer(onSocket);
     this.#server.on('connection', (raw: net.Socket) => {
       this.connections += 1;
+      numbers.set(raw.remotePort, this.connections);
       this.#sockets.add(raw);
       raw.on('error', () => {});
       raw.on('close', () => this.#sockets.delete(raw));
@@ -131,8 +134,7 @@ export class FakeImapServer {
     await new Promise<void>((resolve) => this.#server.close(() => resolve()));
   }
 
-  #serve(initial: net.Socket, secure: boolean): void {
-    const connection = this.connections;
+  #serve(initial: net.Socket, secure: boolean, connection: number): void {
     let socket = initial;
     let isTls = secure;
     let authenticated = false;
