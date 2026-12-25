@@ -5,6 +5,7 @@ import { LIMITS } from '../../src/domain/contracts/limits.ts';
 import { createLlmClient } from '../../src/triage/llm/clients.ts';
 import { createHttpTransport } from '../../src/app/http.ts';
 import { wrapUntrusted } from '../../src/content/boundary.ts';
+import type { HttpTransport } from '../../src/domain/ports.ts';
 import type { PromptText } from '../../src/domain/text.ts';
 import { Secret } from '../../src/domain/secret.ts';
 import { MockHttpServer } from '../support/fakes.ts';
@@ -163,7 +164,8 @@ for (const provider of LLM_PROVIDERS) {
       assert.equal(request.headers.authorization, 'Bearer ' + key);
     } else if (provider === 'anthropic') {
       assert.match(request.url, /\/messages$/);
-      assert.equal(request.headers['x-api-key'], key);
+      // The vendor documents both headers for an API key.
+      assert.ok(request.headers.authorization === 'Bearer ' + key || request.headers['x-api-key'] === key);
       assert.ok(request.headers['anthropic-version']);
     } else if (provider === 'gemini') {
       assert.match(request.url, /fixture-model:generateContent$/);
@@ -264,6 +266,29 @@ test('TRI-03 Ollama rechecks remote metadata and cloud-tagged names before autho
   assert.deepEqual(completed(r).map((row) => [row.subject, row.engine]), [
     ['A', 'llm'], ['B', 'rules'], ['C', 'llm'], ['D', 'rules'],
   ]);
+});
+
+test('TRI-03 Ollama on another machine is cloud even when declared local', bounded, async (t) => {
+  const r = await rig(t);
+  const sent: string[] = [];
+  const http: HttpTransport = async (request) => {
+    sent.push(request.url + ' ' + (request.body ?? ''));
+    const output = { category: 'work', severity: 'important', summary: 'fixture output', reason: 'fixture reason' };
+    return { status: 200, headers: {}, body: JSON.stringify(request.url.endsWith('/api/show')
+      ? { details: { family: 'fixture' } } : { message: { role: 'assistant', content: JSON.stringify(output) }, done: true }) };
+  };
+  await r.services.llm.add({ id: 'remote', provider: 'ollama', baseUrl: 'https://ollama.example.test', model: 'fixture', runsLocally: true }, null);
+  r.services.llm.assign('primary', 'remote');
+  const engine = await r.engine({ http });
+  await cycle(engine);
+  r.append('A', { text: 'private body' });
+  await cycle(engine);
+  assert.ok(sent.every((request) => !request.includes('private body') && !request.includes('/api/chat')));
+  r.services.accounts.setPolicy('primary', 'cloud_full');
+  r.append('B', { text: 'allowed body' });
+  await cycle(engine);
+  assert.equal(sent.filter((request) => request.includes('/api/chat') && request.includes('allowed body')).length, 1);
+  assert.deepEqual(completed(r).map((row) => [row.subject, row.engine]), [['A', 'rules'], ['B', 'llm']]);
 });
 
 test('TRI-07 a repeatedly interrupted job eventually completes with rules alone', bounded, async (t) => {

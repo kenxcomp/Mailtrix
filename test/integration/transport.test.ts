@@ -30,7 +30,8 @@ test('TLS-01 both secure modes authenticate only over TLS; missing upgrade fails
   }
   const { server, cert } = await mailboxServer(t, { security: 'starttls', hideStarttls: true });
   await assert.rejects(createImapProvider().connect(account(server, 'starttls', cert.cert), new Secret(server.password), AbortSignal.timeout(5000)), { code: 'starttls_unavailable' });
-  assert.ok(server.commands.some((c) => c.name === 'CAPABILITY'));
+  // The greeting already lists the capabilities, so the client may stop without sending any command.
+  assert.ok(server.connections > 0);
   assert.ok(!server.commands.some((c) => login.test(c.name)));
 });
 

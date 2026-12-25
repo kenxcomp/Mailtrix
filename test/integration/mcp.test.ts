@@ -162,11 +162,11 @@ test('MCP-05 searches short CJK and literal operator and wildcard terms', bounde
   r.append('match all', { text: '上海 quarterly OR budget %_ "quoted" NEAR(foo)' });
   r.append('wildcard decoy', { text: '上海 quarterly OR budget xx quoted NEAR(foo)' });
   r.append('chinese decoy', { text: '東京 quarterly OR budget %_ quoted NEAR(foo)' });
-  r.append('operator decoy', { text: '上海 quarterly budget %_ quoted' });
+  r.append('missing term decoy', { text: '上海 quarterly budget %_ quoted' });
   await cycle(await r.engine());
   const connection = await mcp(t, environment(t, r.home));
   for (const [query, expected] of [
-    ['上海', ['match all', 'operator decoy', 'wildcard decoy']],
+    ['上海', ['match all', 'missing term decoy', 'wildcard decoy']],
     ['上海 quarterly %_ OR', ['match all']],
     ['上海 NEAR(foo) %_', ['match all']],
     ['東京 %_', ['chinese decoy']],

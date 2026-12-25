@@ -6,6 +6,7 @@ import type { TestContext } from 'node:test';
 import type { SQLInputValue } from 'node:sqlite';
 import { createEngine, type EngineDeps } from '../../src/app/engine.ts';
 import { createServices, type NewAccount } from '../../src/app/services.ts';
+import { LIMITS } from '../../src/domain/contracts/limits.ts';
 import { Secret } from '../../src/domain/secret.ts';
 import { openDatabase } from '../../src/storage/database.ts';
 import { selfSignedCert } from '../support/certs.ts';
@@ -94,4 +95,10 @@ export function completed(r: Rig) {
 export async function cycle(engine: Awaited<ReturnType<Rig['engine']>>, accountId = 'primary') {
   const report = await engine.runOnce(force);
   assert.equal(report.accounts.find((r) => r.accountId === accountId)?.ok, true, JSON.stringify(report));
+}
+
+/** Valid mail just under the size limit that keeps the parser busy for about a second. Use with a much shorter parse timeout. */
+export function slowToParse(subject: string): Buffer {
+  const head = `Subject: ${subject}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=gb18030\r\n\r\n`;
+  return Buffer.from(head + 'a\n'.repeat((LIMITS.sourceMaxBytes - head.length) / 2 - 1));
 }

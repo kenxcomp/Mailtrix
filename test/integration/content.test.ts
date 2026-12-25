@@ -7,7 +7,7 @@ import { createStaticSecurityAnalyzer } from '../../src/security/analyzer.ts';
 import { SIGNAL_LEVELS, type SignalCode } from '../../src/domain/contracts/enums.ts';
 import { LIMITS } from '../../src/domain/contracts/limits.ts';
 import { mail, type MailOptions } from '../support/mail.ts';
-import { bounded, cycle, force, mockModel, rig } from './harness.ts';
+import { bounded, cycle, force, mockModel, rig, slowToParse } from './harness.ts';
 
 function parser(t: TestContext) {
   const p = createContentParser();
@@ -59,6 +59,21 @@ test('CONTENT-03 excessive nesting is bounded and subsequent mail still parses',
   assert.match(String(healthy?.body_text), /retained content/);
   assert.equal(nested?.parse_status, 'failed');
   assert.match(String(nested?.security_json), /content_unchecked/);
+});
+
+test('CONTENT-03 malformed and parser-hanging mail is stored as failed and later mail still syncs', bounded, async (t) => {
+  const r = await rig(t);
+  const engine = await r.engine({ timings: { parseTimeoutMs: 250 } });
+  await cycle(engine);
+  r.server.inbox.append(Buffer.from([0, 1, 2, 255, 254, 13, 10, 0]), { internalDate: r.clock.now() });
+  r.server.inbox.append(Buffer.from('Subject: no boundary\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed\r\n\r\nbody'), { internalDate: r.clock.now() });
+  r.server.inbox.append(slowToParse('hanging'), { internalDate: r.clock.now() });
+  r.append('later', { text: 'retained content' });
+  await cycle(engine);
+  const rows = r.rows('SELECT subject, parse_status, body_text, security_json FROM messages JOIN message_locations ON messages.id=message_id ORDER BY uid');
+  assert.deepEqual(rows.map((row) => row.parse_status), ['failed', 'failed', 'failed', 'ok']);
+  for (const row of rows.slice(0, 3)) assert.ok(JSON.parse(String(row.security_json)).codes.includes('content_unchecked'));
+  assert.match(String(rows[3]?.body_text), /retained content/);
 });
 
 test('CONTENT-04 partial source and ignored partial limits cannot block later mail', bounded, async (t) => {
@@ -126,7 +141,8 @@ test('INJ-02 each truncation boundary retains only whole entities and code point
       count++;
     }
     assert.equal(result.text, start + expected + end);
-    assert.equal(result.omittedChars, parts.slice(count).length);
+    // The contract counts characters in UTF-16 units, after sanitizing and before escaping.
+    assert.equal(result.omittedChars, [...input].slice(count).join('').length);
   }
 });
 

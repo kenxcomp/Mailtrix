@@ -4,7 +4,7 @@ import { IMAP_COMMAND_ALLOWLIST } from '../../src/domain/contracts/enums.ts';
 import { LIMITS } from '../../src/domain/contracts/limits.ts';
 import { eventually } from '../support/system.ts';
 import { mail } from '../support/mail.ts';
-import { bounded, cycle, force, login, mailboxServer, mockModel, rig, sourceFetch, subjects, visible } from './harness.ts';
+import { bounded, completed, cycle, force, login, mailboxServer, mockModel, rig, slowToParse, sourceFetch, subjects, visible } from './harness.ts';
 
 test('SYNC-01 bounded first sync resumes with fixed bounds and handles an empty range', bounded, async (t) => {
   const r = await rig(t);
@@ -193,6 +193,32 @@ test('SYNC-07 a healthy account delivers while five other sessions are held on t
   }
 });
 
+test('SYNC-07 a hanging parser and a hanging model of other accounts do not delay a healthy account', bounded, async (t) => {
+  const r = await rig(t);
+  const model = await mockModel(t, r);
+  const answered = model.reply;
+  model.reply = (request) => (request.body.includes('stuck model') ? 'hang' : answered(request));
+  const others: Record<string, Awaited<ReturnType<typeof mailboxServer>>> = { parser: await mailboxServer(t), model: await mailboxServer(t) };
+  for (const [id, { server, cert }] of Object.entries(others)) {
+    await r.services.accounts.add({ ...r.account, id, port: server.port, trustedCertPem: cert.cert, llmProfileId: 'model' }, r.password);
+  }
+  const engine = await r.engine({ timings: { parseTimeoutMs: 250 } });
+  await engine.start();
+  await eventually(() => r.rows("SELECT id FROM mailbox_epochs WHERE state='active'").length === 3);
+  const slowMails = 10;
+  for (let i = 0; i < slowMails; i++) others.parser!.server.inbox.append(slowToParse('slow ' + i), { internalDate: r.clock.now() });
+  others.model!.server.inbox.append(mail({ subject: 'stuck model' }), { internalDate: r.clock.now() });
+  r.append('healthy');
+  await r.clock.advance(120_000);
+  await eventually(() => r.notifier.delivered.some((n) => n.kind === 'message'));
+  const stored = () => r.rows("SELECT parse_status FROM messages WHERE account_id='parser'");
+  assert.ok(stored().length < slowMails, 'the parser account must still be busy for this test to prove anything');
+  assert.deepEqual(completed(r).map((x) => [x.subject, x.engine]).filter(([subject]) => !String(subject).startsWith('slow')), [['healthy', 'llm']]);
+  await eventually(() => model.requests.some((request) => request.body.includes('stuck model')));
+  await eventually(() => stored().length === slowMails, 20_000, 'the slow account to finish');
+  assert.ok(stored().every((row) => row.parse_status === 'failed'));
+});
+
 test('SYNC-08 auth rejection stops retries, but a new generation and temporary rejection retry', bounded, async (t) => {
   const r = await rig(t);
   const engine = await r.engine();
@@ -301,6 +327,24 @@ test('SYNC-13 wall-clock wake bypasses a pending poll and drops a stale session'
   await r.clock.jump(180_000);
   await eventually(() => subjects(r).includes('during sleep'));
   assert.ok(r.server.connections > connections);
+});
+
+test('SYNC-13 a session that never answers again is destroyed on wake', bounded, async (t) => {
+  const r = await rig(t);
+  r.append('behind a dead session');
+  let held = 0;
+  r.server.fault = (c) => {
+    if (c.name !== 'EXAMINE' || held !== 0) return;
+    held = c.connection;
+    return { kind: 'hang' };
+  };
+  const engine = await r.engine();
+  await engine.start();
+  await eventually(() => held);
+  assert.equal(r.server.openConnections, 1);
+  await r.clock.jump(180_000);
+  await eventually(() => subjects(r).includes('behind a dead session'));
+  await eventually(() => r.server.openConnections === 0, 5000, 'the dead session to be closed');
 });
 
 test('SYNC-14 a missing mailbox does not block healthy ingest or reconciliation', bounded, async (t) => {
