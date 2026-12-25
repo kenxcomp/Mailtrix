@@ -99,7 +99,7 @@ Not verifiable automatically: a real iCloud login, and whether macOS actually di
 ```
 src/
   domain/       types, ports, frozen contracts, branded text types
-  content/      parse worker, html-to-text, quote stripping, untrusted boundary
+  content/      parse worker, HTML to text, quote stripping, untrusted boundary
   security/     auth results, url and attachment signals, StaticSecurityAnalyzer
   credentials/  Secret, KeychainCredentialStore, redactor
   storage/      database open/migrate, repositories, search
@@ -191,7 +191,7 @@ Times are UTC epoch milliseconds. All tables are `STRICT` except FTS. Tables own
 | `llm_profiles` | `id` PK, `generation`, `credential_ref` nullable, `provider`, `base_url`, `model`, `runs_locally`, `daily_limit` (default 500) |
 | `llm_usage` | (`day`,`account_id`,`profile_id`) PK, `calls` |
 | `triage_jobs` | `message_id` PK FK, `state` (`pending`/`running`/`done`), `starts` |
-| `triage_results` | `message_id` PK FK, `engine` (`llm`/`rules`), `category`, `severity`, `summary`, `reasons_json`, `fallback_reason`, `rulebook_version`, `profile_id`, `created_at` |
+| `triage_results` | `message_id` PK FK, `engine` (`llm`/`rules`), `category`, `severity`, `summary`, `reason`, `fallback_reason`, `rulebook_version`, `profile_id`, `created_at` |
 | `notifications` | `id` PK, `dedup_key` UNIQUE, `account_id` FK, `message_id` FK nullable, `thread_id` nullable, `kind` (`message`/`storm`/`system`), `severity`, `channel`, `state` (`pending`/`sending`/`sent`/`suppressed`/`failed`), `reason`, `attempts`, `crash_retried`, `storm_exempt`, `suppressed_count`, `not_before`, `created_at`, `sent_at` |
 | `subscriptions` | `id` PK, `account_id` FK, `list_key`, `display_name`, `sender_address`, `has_unsubscribe`, UNIQUE(`account_id`,`list_key`). Counts and dates are derived from `digest_entries` |
 | `digest_entries` | `message_id` PK FK, `subscription_id` FK, `received_at` |
@@ -412,7 +412,7 @@ All tools are annotated `readOnlyHint: true`. Results are one JSON text block. E
 - Output limits, counted after escaping: subject 200 characters, names 100, addresses 320, summary 500, attachment names 100. At most 20 attachments per message, with `omitted_attachments`.
 - Only visible messages are returned, including by id.
 - `classify_and_summarize` returns the stored result with current user rules applied on top. `stale` is true when the rulebook changed since. Without a stored result it runs the rule engine and saves nothing.
-- `get_thread` fills newest first. If the newest message alone is too large, its body is cut inside the boundary first, then attachments are omitted. With the output limits above, the rest always fits in 1000, so at least one message is returned. `max_tokens` (default 4000, min 1000, max 16000; outside that range is `invalid_input`) is an estimate over the complete result text: 1 token per 3 ASCII characters and 1 per other character.
+- `get_thread` fills newest first. If the newest message alone is too large, its body is cut inside the boundary first, then attachments are omitted. The remaining fields can still exceed 1000 tokens in scripts such as Chinese, so they are shortened last: summary, address, name, then subject. At least one message is always returned. `max_tokens` (default 4000, min 1000, max 16000; outside that range is `invalid_input`) is an estimate over the complete result text: 1 token per 3 ASCII characters and 1 per other character.
 - A query is split on whitespace and all terms must match. Terms of 3 or more code points become quoted FTS literals with `"` doubled; shorter terms, such as two-character Chinese words, become escaped `LIKE` conditions.
 - `mailtrix mcp --account <id>` (repeatable) limits every tool to those accounts. Rules naming only other accounts are omitted. Preferences are global and always listed.
 - stdout carries only protocol messages. The `mcp` command is loaded separately, so the process never imports Keychain, IMAP or LLM code.
