@@ -140,6 +140,15 @@ test('parser: limits, broken mail and an invalid date', async (t) => {
   assert.deepEqual([(await parse(cut, false))].map((m) => [m.status, m.unchecked, m.attachments[0]?.size]), [['partial', 'attachments', null]]);
 });
 
+test('parser: long runs of spaces inside a line take linear time', async (t) => {
+  const parser = createContentParser({ timeoutMs: 5000 });
+  t.after(() => parser.close());
+  const spaces = ' '.repeat(2 * 1024 * 1024);
+  const m = await parser.parse(Buffer.from(`Subject: s\r\n\r\nfirst  \t\r\n${spaces}last`), { complete: true });
+  assert.notEqual(m.status, 'failed');
+  assert.match(m.bodyText, /^first\n/);
+});
+
 test('parser: a timeout keeps the headers and the next message works; close rejects', async (t) => {
   const parser = createContentParser({ timeoutMs: 1 });
   const slow = await parser.parse(Buffer.from(mail({ subject: 'big', html: '<b>x</b>'.repeat(120_000) })), { complete: true });

@@ -107,7 +107,8 @@ function collectLinks(fromHtml: ParsedLink[], texts: string[]): { all: ParsedLin
   return { all, cut: false };
 }
 
-function tidy(text: string): string { return text.replace(/[ \t]+$/gm, '').replace(/\n{4,}/g, '\n\n\n').trim(); }
+/** Not a `/[ \t]+$/` pattern: that takes quadratic time on a long run of spaces inside a line. */
+function tidy(text: string): string { return text.split('\n').map((line) => line.trimEnd()).join('\n').replace(/\n{4,}/g, '\n\n\n').trim(); }
 
 /** Cuts to a number of UTF-8 bytes without splitting a character. */
 function cutBytes(text: string, maxBytes: number): string {

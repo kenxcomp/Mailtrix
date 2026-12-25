@@ -120,7 +120,7 @@ test('only a declared loopback endpoint without remote signs is local', async (t
   assert.equal(await runsOnThisMachine(profileFor('ollama', mock.url), null, http, AbortSignal.timeout(2000)), false);
 });
 
-interface Setup { policy?: EgressPolicy; baseUrl?: string; runsLocally?: boolean; dailyLimit?: number; provider?: LlmProviderKind; http?: HttpTransport; origin?: 'live' | 'backfill' }
+interface Setup { timings?: { attemptMs: number; totalMs: number }; policy?: EgressPolicy; baseUrl?: string; runsLocally?: boolean; dailyLimit?: number; provider?: LlmProviderKind; http?: HttpTransport; origin?: 'live' | 'backfill' }
 async function setup(t: test.TestContext, options: Setup = {}) {
   const mock = await MockHttpServer.start();
   const db = openDatabase(prepareHome(join(tempDir(t), 'home')), 'readwrite');
@@ -153,7 +153,7 @@ async function setup(t: test.TestContext, options: Setup = {}) {
   const store = new TriageStorage(db, writer, () => clock.now(), 'test');
   const hook = { at: (_name: TriageCheckpoint): void => {} };
   const checkpoint = async (name: TriageCheckpoint) => hook.at(name);
-  const makeRunner = () => new LlmRunner({ store, credentials, createClient: createLlmClient, http: options.http ?? createHttpTransport(), clock, timings: { attemptMs: 400, totalMs: 5000 }, checkpoint });
+  const makeRunner = () => new LlmRunner({ store, credentials, createClient: createLlmClient, http: options.http ?? createHttpTransport(), clock, timings: options.timings ?? { attemptMs: 400, totalMs: 5000 }, checkpoint });
   const runner = makeRunner();
   const run = (signal = new AbortController().signal) => triagePending({ store, runner, checkpoint }, owner, signal);
   const results = () => db.prepare('SELECT engine, fallback_reason FROM triage_results ORDER BY message_id').all().map((r) => `${r['engine']}:${r['fallback_reason']}`);
@@ -198,6 +198,12 @@ test('retries are authorized one by one; a policy change stops them', async (t) 
   await b.add();
   await b.run();
   assert.equal(b.results().at(-1), 'llm:null');
+});
+
+test('an attempt that has less time left than the attempt limit still runs', async (t) => {
+  const { mock, run, results } = await setup(t, { timings: { attemptMs: 5000, totalMs: 4000 } });
+  await run();
+  assert.deepEqual([results(), mock.requests.length], [['llm:null'], 1]);
 });
 
 test('limits, backfill, missing keys, hanging and hostile answers fall back', async (t) => {

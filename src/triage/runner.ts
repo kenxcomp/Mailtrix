@@ -87,7 +87,9 @@ export class LlmRunner {
       if (!profile) throw new Fallback(null);
       // Spares the Keychain and the model service when the answer cannot change.
       if (!mayRunHere(profile) && allowedContent(before.policy, false) === null) throw new Fallback('egress_denied');
-      const limit = AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, Math.min(timings.attemptMs, deadline - performance.now())))]);
+      // Whole milliseconds, because `AbortSignal.timeout` rejects anything else.
+      const left = Math.max(1, Math.ceil(deadline - performance.now()));
+      const limit = AbortSignal.any([signal, AbortSignal.timeout(Math.min(timings.attemptMs, left))]);
       const key = await this.#key(profile);
       const local = await runsOnThisMachine(profile, key, http, limit);
       signal.throwIfAborted();
