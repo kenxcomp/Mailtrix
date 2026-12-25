@@ -1,0 +1,96 @@
+/** Frozen vocabulary (plan sections 6 and 8). Implementation and tests import it; neither redefines it. */
+
+export const CATEGORIES = [
+  'personal', 'work', 'transactional', 'security_alert', 'newsletter',
+  'promotion', 'social', 'spam_suspect', 'other',
+] as const;
+export type Category = (typeof CATEGORIES)[number];
+
+/** Ordered from least to most severe. */
+export const SEVERITIES = ['low', 'normal', 'important', 'urgent'] as const;
+export type Severity = (typeof SEVERITIES)[number];
+
+/** Ordered from least to most dangerous. */
+export const SECURITY_LEVELS = ['none', 'suspicious', 'high'] as const;
+export type SecurityLevel = (typeof SECURITY_LEVELS)[number];
+
+/** Signal code -> level it contributes. `auth_fail` with `link_mismatch` or `display_name_spoof` is `high`. */
+export const SIGNAL_LEVELS = {
+  auth_fail: 'suspicious',
+  auth_unverified: 'none',
+  link_mismatch: 'suspicious',
+  link_ip_host: 'suspicious',
+  link_credentials: 'suspicious',
+  link_scheme: 'suspicious',
+  link_homograph: 'suspicious',
+  reply_to_mismatch: 'none',
+  display_name_spoof: 'suspicious',
+  attachment_dangerous: 'high',
+  attachment_disguised: 'high',
+  attachment_macro: 'suspicious',
+  hidden_text: 'suspicious',
+  content_unchecked: 'suspicious',
+  attachments_unchecked: 'none',
+} as const satisfies Record<string, SecurityLevel>;
+export type SignalCode = keyof typeof SIGNAL_LEVELS;
+export const SIGNAL_CODES = Object.keys(SIGNAL_LEVELS) as SignalCode[];
+
+export const ERROR_CODES = [
+  'network_error', 'timeout', 'tls_error', 'tls_untrusted_certificate', 'starttls_unavailable',
+  'protocol_error', 'auth_failed', 'auth_temporarily_refused', 'mailbox_missing', 'conflict',
+  'credential_missing', 'credential_unavailable', 'credential_too_large', 'llm_unavailable',
+  'llm_invalid_output', 'llm_daily_limit', 'egress_denied', 'schema_not_ready', 'schema_too_new',
+  'daemon_running', 'not_found', 'invalid_input', 'unsafe_home', 'not_implemented',
+] as const;
+export type ErrorCode = (typeof ERROR_CODES)[number];
+
+export const EGRESS_POLICIES = ['local_only', 'cloud_metadata', 'cloud_full'] as const;
+export type EgressPolicy = (typeof EGRESS_POLICIES)[number];
+
+export const LLM_PROVIDERS = ['openai-compatible', 'anthropic', 'gemini', 'ollama'] as const;
+export type LlmProviderKind = (typeof LLM_PROVIDERS)[number];
+
+export const TLS_MODES = ['tls', 'starttls'] as const;
+export type TlsMode = (typeof TLS_MODES)[number];
+
+export const ACCOUNT_STATES = [
+  'ok', 'backoff', 'auth_failed', 'credential_missing', 'credential_unavailable',
+] as const;
+export type AccountState = (typeof ACCOUNT_STATES)[number];
+
+export const PARSE_STATUSES = ['ok', 'partial', 'failed'] as const;
+export type ParseStatus = (typeof PARSE_STATUSES)[number];
+
+export const SUPPRESSION_REASONS = [
+  'muted', 'already_read', 'not_visible', 'thread_cooldown', 'storm', 'obsolete',
+] as const;
+export type SuppressionReason = (typeof SUPPRESSION_REASONS)[number];
+
+/** `notifications.reason` when `state` is `failed`. */
+export const NOTIFICATION_FAILURE_REASONS = ['delivery_failed', 'crash_exhausted'] as const;
+export type NotificationFailureReason = (typeof NOTIFICATION_FAILURE_REASONS)[number];
+
+/** Why a message that could have used a model was triaged by rules. Null when no model is assigned. */
+export const FALLBACK_REASONS = [
+  'backfill', 'egress_denied', 'llm_unavailable', 'llm_invalid_output', 'llm_daily_limit',
+  'llm_paused', 'credential_missing', 'credential_unavailable', 'repeated_crash',
+] as const;
+export type FallbackReason = (typeof FALLBACK_REASONS)[number];
+
+export const AUDIT_EVENTS = [
+  'account.added', 'account.removed', 'account.resumed', 'account.egress_changed',
+  'credential.stored', 'credential.deleted',
+  'rulebook.changed', 'llm_profile.added', 'llm_profile.removed', 'llm_profile.assigned',
+  'llm.request',
+] as const;
+export type AuditEvent = (typeof AUDIT_EVENTS)[number];
+
+/** The only IMAP commands a session may send. Body access only as BODY.PEEK. */
+export const IMAP_COMMAND_ALLOWLIST = [
+  'CAPABILITY', 'ID', 'NOOP', 'STARTTLS', 'LOGIN', 'AUTHENTICATE', 'ENABLE', 'NAMESPACE',
+  'LIST', 'LSUB', 'EXAMINE', 'UID SEARCH', 'UID FETCH', 'LOGOUT',
+] as const;
+
+export const EXIT_CODES = {
+  ok: 0, unexpected: 1, usage: 2, not_found: 3, daemon_running: 4, account_failed: 5,
+} as const;

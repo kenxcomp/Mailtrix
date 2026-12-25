@@ -117,9 +117,11 @@ src/
 
 ### Runtime dependencies
 
-`imapflow`, `mailparser`, `html-to-text`, `tldts` (public suffix list), `@modelcontextprotocol/sdk`, `zod`. Dev: `typescript`, `@types/node`, `@types/mailparser`. LLM calls use built-in `fetch`; arguments use `node:util` `parseArgs`; SQLite and tests are built in. `package-lock.json` is committed. npm is used because the approved test command is `npm test` on Node.
+`imapflow`, `mailparser`, `htmlparser2`, `tldts` (public suffix list), `@modelcontextprotocol/sdk`, `zod`. Dev: `typescript`, `@types/node`, `@types/mailparser`. LLM calls use built-in `fetch`; arguments use `node:util` `parseArgs`; SQLite and tests are built in. `package-lock.json` is committed. npm is used because the approved test command is `npm test` on Node.
 
 `npm test` runs the type check and then `node --test "test/**/*.test.ts"`. `npm run build` emits `dist` and `bin.mailtrix`.
+
+`htmlparser2` is used as a streaming parser, without building a document tree. It replaces `html-to-text`, whose dependencies had open denial-of-service advisories for deeply nested HTML when the dependencies were installed. The streaming parser itself also slows down badly on extreme nesting, so parsing must stop at the depth limit instead of only ignoring deeper elements.
 
 ### Ports (`src/domain/ports.ts`)
 
