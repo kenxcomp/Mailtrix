@@ -265,6 +265,20 @@ test('a server that refuses all metadata turns no message into a placeholder', a
   assert.equal(count('SELECT count(*) FROM messages'), 3);
 });
 
+test('a first sync of nothing but a withheld message does not lock out later mail', async (t) => {
+  const { server, cycle, subjects, add, count } = await setup(t);
+  add('poison');
+  server.fault = (c) => (fetches(c, 1) && !wantsSource(c) ? { kind: 'omit', uids: [1] } : undefined);
+  // Alone in the mailbox, nothing shows whether the message or the server is the cause.
+  for (let i = 0; i < 5; i += 1) await assert.rejects(cycle(), { code: 'protocol_error' });
+  assert.equal(count('SELECT max(failures) FROM uid_failures'), 0);
+  add('later');
+  for (let i = 0; i < 3; i += 1) await assert.rejects(cycle(), { code: 'protocol_error' });
+  await cycle();
+  assert.deepEqual(subjects(), ['', 'later']);
+  assert.deepEqual(subjects("origin = 'live'"), ['later']);
+});
+
 test('neighbors that are withheld too, or no stored mail, block nothing', async (t) => {
   const { server, cycle, subjects, add } = await setup(t);
   await cycle();

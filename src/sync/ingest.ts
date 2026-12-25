@@ -67,7 +67,7 @@ async function load(context: IngestContext, epoch: Epoch, listed: number[]): Pro
     // A message that failed before is loaded alone, so it cannot take others with it.
     const suspect = rest.slice(0, limit).findIndex((uid) => failures.has(uid));
     const uids = rest.slice(0, suspect < 0 ? limit : Math.max(1, suspect));
-    const handled = await loadBatch(context, epoch, uids, failures, rest.slice(uids.length, uids.length + PROBE_NEIGHBORS));
+    const handled = await loadBatch(context, epoch, uids, failures);
     rest = rest.slice(handled);
   }
   return true;
@@ -77,7 +77,7 @@ async function load(context: IngestContext, epoch: Epoch, listed: number[]): Pro
  * Fetches and commits one batch. Returns how many of `uids` were handled: the byte limit may end it early,
  * and a refused batch handles none but puts its UIDs in `failures`, so they are loaded alone.
  */
-async function loadBatch(context: IngestContext, epoch: Epoch, uids: number[], failures: Map<number, number>, next: number[]): Promise<number> {
+async function loadBatch(context: IngestContext, epoch: Epoch, uids: number[], failures: Map<number, number>): Promise<number> {
   const { deps, owner, session, budget } = context;
   let metadata = new Map<number, MessageMeta>();
   try {
@@ -135,7 +135,7 @@ async function loadBatch(context: IngestContext, epoch: Epoch, uids: number[], f
     // into a placeholder. Within a batch the failure may belong to the connection. The next cycle tries it alone.
     const noted = failure.of === 'source' || isRefusal(failure.error);
     const counts = noted && uids.length === 1
-      && (failure.of === 'source' || await answersForOthers(session, [...deps.store.trackedUids(epoch.id).slice(-PROBE_NEIGHBORS).reverse(), ...next]));
+      && (failure.of === 'source' || await answersForOthers(session, failure.uid, deps.store.trackedUids(epoch.id)));
     if (noted && !context.aborted.aborted) await deps.store.recordFetchFailure(owner, epoch.id, failure.uid, counts);
     throw failure.error;
   }
@@ -162,17 +162,27 @@ async function fetchWhole(session: MailSession, uid: number, announced: number):
 /**
  * True when the server returns metadata for another message of the open mailbox. Without that, a refusal may concern
  * all of them, and counting it would replace healthy mail with placeholders one by one. Asked for one at a time,
- * because a neighbor may be withheld too.
+ * because a neighbor may be withheld too. Later mail is searched here, because it may be beyond the backfill.
  */
-async function answersForOthers(session: MailSession, uids: number[]): Promise<boolean> {
-  for (const uid of uids) {
-    try {
-      if ((await session.fetchMetadata([uid])).has(uid)) return true;
-    } catch (error) {
-      if (!isRefusal(error)) return false;
+async function answersForOthers(session: MailSession, withheld: number, tracked: number[]): Promise<boolean> {
+  const answers = async (uids: number[]) => {
+    for (const uid of uids) {
+      try {
+        if ((await session.fetchMetadata([uid])).has(uid)) return true;
+      } catch (error) {
+        if (!isRefusal(error)) throw error;
+      }
     }
+    return false;
+  };
+  try {
+    if (await answers(tracked.slice(-PROBE_NEIGHBORS).reverse())) return true;
+    const later = (await session.searchUids({ fromUid: withheld + 1 })).filter((uid) => uid > withheld);
+    return await answers(later.sort((a, b) => a - b).slice(0, PROBE_NEIGHBORS));
+  } catch {
+    // The caller reports the failure that led here. This one only means that nothing is proven.
+    return false;
   }
-  return false;
 }
 
 /** The server answered, but not with what was asked for. Anything else concerns the connection. */

@@ -117,6 +117,7 @@ test('only a declared loopback endpoint without remote signs is local', async (t
     [{ runsLocally: false }, { details }], [{ baseUrl: 'https://ollama.example.test' }, { details }], [{ baseUrl: 'https://127.0.0.1.example.test' }, { details }], [{ model: 'm:cloud' }, { details }],
     [{}, { details, remote_host: 'https://ollama.com' }], [{}, { details, remote_model: 'm' }], [{}, { details: { parent_model: 'x:120b-cloud' } }], [{}, 'text'], [{}, []],
     [{}, {}], [{}, { error: 'model not found' }], [{}, { details, error: 'x' }], [{}, { details: null }], [{}, { details: [] }], [{}, { details: 'gguf' }],
+    [{}, { details: {} }], [{}, { details: { format: '', family: ' ' } }], [{}, { details: { format: 1, family: ['llama'] } }],
   ] as [Partial<LlmProfile>, unknown][]) assert.equal(await local(change, body), false, JSON.stringify([change, body]));
   mock.reply = () => ({ status: 404 });
   assert.equal(await runsOnThisMachine(profileFor('ollama', mock.url), null, http, AbortSignal.timeout(2000)), false);
@@ -183,6 +184,22 @@ test('egress: what leaves depends on policy and destination', async (t) => {
   }
 });
 
+test('Ollama details that do not describe a model never let the mail text out', async (t) => {
+  for (const details of ['{}', '{"format":"","family":""}', '[]', 'null', '"gguf"']) {
+    for (const policy of ['local_only', 'cloud_metadata'] as const) {
+      const { db, mock, run, results } = await setup(t, { provider: 'ollama', policy });
+      db.prepare('UPDATE llm_profiles SET base_url = ?').run(mock.url);
+      mock.reply = (request) => ({ body: request.url === '/api/show' ? `{"details":${details}}` : JSON.stringify(REPLIES.ollama) });
+      await run();
+      const sent = mock.requests.filter((r) => r.url !== '/api/show');
+      assert.ok(mock.requests.length > sent.length);
+      assert.equal(sent.length, policy === 'local_only' ? 0 : 1, `${policy} ${details}`);
+      assert.deepEqual(results(), [policy === 'local_only' ? 'rules:egress_denied' : 'llm:null']);
+      for (const { body } of sent) assert.equal(body.includes('BODYTEXT'), false);
+    }
+  }
+});
+
 test('a key that the model service sends back is not stored', async (t) => {
   const key = 'sk-canary/42+x';
   const encoded = [Buffer.from(key).toString('base64'), Buffer.from(key).toString('hex'), encodeURIComponent(key), Buffer.from(`user:${key}`).toString('base64')];
@@ -195,7 +212,7 @@ test('a key that the model service sends back is not stored', async (t) => {
     for (const _ of echoes.slice(1)) await add();
     let next = 0;
     mock.reply = (request) => {
-      if (request.url === '/api/show') return { body: '{"details":{}}' };
+      if (request.url === '/api/show') return { body: '{"details":{"format":"gguf"}}' };
       const echo = echoes[next++]!;
       const content = `{"category":"work","severity":"urgent","summary":"got ${echo} here","reason":"${echo}"}`;
       return { body: JSON.stringify(REPLIES[provider]).replaceAll(JSON.stringify(text).slice(1, -1), () => JSON.stringify(content).slice(1, -1)) };

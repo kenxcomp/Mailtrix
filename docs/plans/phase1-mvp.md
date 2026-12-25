@@ -239,7 +239,7 @@ A crash resumes from the stored epoch. If `UIDVALIDITY` changes again before tha
 4. The cursor advances only across UIDs that are stored or confirmed absent. For a UID that was listed but not returned, search again: if absent, skip it; if present, fetch it alone. A source shorter than the announced size (or than the size limit, if that is smaller) is read a second time. Two equal reads are accepted, because some servers announce only approximate sizes; different ones are a failure.
 5. When a message fails, the messages before it are committed, and the next cycle fetches it alone. A refused metadata request for several UIDs is taken apart in the same cycle. Only failures of a UID fetched alone count, and a stopped daemon never does:
    - Source: connection dropped, timeout, or a refused, unstable or oversized answer.
-   - Metadata: only a refused or missing answer, and only if the same session then returns metadata for a neighboring message. A server that refuses everything for a while therefore costs no mail.
+   - Metadata: only a refused or missing answer, and only if the same session then returns metadata for a neighboring message, stored or newer, inside or outside the backfill range. A server that refuses everything for a while therefore costs no mail.
 
    After 3 such failures, and only once a new session has again listed the UID, it is stored as a placeholder with `parse_status = 'failed'` and the cursor moves on. If its metadata is out of reach too, the placeholder is unread, has size 0 and the current time as receive time.
 
@@ -352,7 +352,7 @@ A destination is **local** only if all of these hold. Otherwise it is cloud:
 
 - The host is literally `127.0.0.0/8`, `::1` or `localhost`.
 - The user declared the profile with `llm add --local`, which explains that a loopback service can still relay mail and asks for confirmation.
-- For Ollama, the model details from the local API show no remote host, and the name is not cloud-tagged (`:cloud`, `-cloud`). This is checked again right before each authorization. If details cannot be read, it is cloud.
+- For Ollama, the model details from the local API show no remote host, and the name is not cloud-tagged (`:cloud`, `-cloud`). This is checked again right before each authorization. If details cannot be read, or do not name a format or family, it is cloud.
 
 Requests to loopback connect directly and ignore proxy settings. Non-loopback endpoints must use HTTPS. Redirects are refused, so a key or mail cannot be forwarded to another host. Gemini keys go in a header, not the URL. `llm test` sends fixed synthetic text.
 
