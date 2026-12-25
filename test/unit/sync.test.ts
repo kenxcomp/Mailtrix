@@ -18,9 +18,9 @@ import { contentKey } from '../../src/sync/content-key.ts';
 import { runSyncCycle } from '../../src/sync/cycle.ts';
 import type { SyncCheckpoint } from '../../src/sync/ports.ts';
 import { selfSignedCert } from '../support/certs.ts';
-import { FakeImapServer, type Fault } from '../support/fake-imap.ts';
+import { FakeImapServer, type FakeCommand, type Fault } from '../support/fake-imap.ts';
 import { FakeClock } from '../support/fakes.ts';
-import { mail } from '../support/mail.ts';
+import { mail, type MailOptions } from '../support/mail.ts';
 import { tempDir } from '../support/system.ts';
 
 const pair = selfSignedCert();
@@ -211,4 +211,176 @@ test('a bad search or missing rows hide nothing; a missing mailbox stops nobody'
   server.fault = (c) => (c.name === 'UID FETCH' ? { kind: 'drop' } : undefined);
   await assert.rejects(cycle());
   assert.deepEqual(subjects(IS_VISIBLE), ['b'], 'the complete search counts although the flags failed');
+});
+
+/** The UIDs of a FETCH command, for faults that hit every set with one of them. */
+const fetches = (c: FakeCommand, uid: number) => c.name === 'UID FETCH'
+  && c.args.split(' ')[0]!.split(',').some((part) => { const [a, b = a] = part.split(':').map(Number); return uid >= a! && uid <= b!; });
+const wantsSource = (c: FakeCommand) => c.args.includes('BODY');
+const literal = (uid: number, text: string): Fault => ({ kind: 'reply', untagged: [`${uid} FETCH (UID ${uid} BODY[]<0> {${text.length}}\r\n${text})`], tagged: 'OK done' });
+
+test('one message that the server lists but withholds becomes a placeholder and blocks nothing', async (t) => {
+  const faults: Record<string, (c: FakeCommand) => Fault | undefined> = {
+    'source row omitted': (c) => (wantsSource(c) ? { kind: 'omit', uids: [2] } : undefined),
+    'source is NIL': (c) => (wantsSource(c) ? { kind: 'reply', untagged: ['2 FETCH (UID 2 BODY[]<0> NIL)'], tagged: 'OK done' } : undefined),
+    'metadata row omitted': (c) => (wantsSource(c) ? undefined : { kind: 'omit', uids: [2] }),
+    'metadata refused': (c) => (wantsSource(c) ? undefined : { kind: 'reply', tagged: 'NO refused' }),
+  };
+  for (const [name, fault] of Object.entries(faults)) await t.test(name, async (t) => {
+    const { server, db, clock, cycle, subjects, add, count } = await setup(t);
+    await cycle();
+    add('one'); add('poison'); add('three');
+    server.fault = (c) => (fetches(c, 2) ? fault(c) : undefined);
+    await assert.rejects(cycle(), { code: 'protocol_error' }, name);
+    assert.deepEqual(subjects(), ['one'], `${name}: mail before it is stored at once`);
+    let failed = 1;
+    while (failed <= 5 && !(await cycle().then(() => true, () => false))) failed += 1;
+    assert.ok(failed <= 4, `${name}: ${failed} failed cycles`);
+    add('later');
+    await cycle();
+    assert.deepEqual(subjects(), ['one', '', 'three', 'later'], name);
+    assert.equal(count('SELECT last_uid FROM mailbox_epochs'), 4);
+    assert.equal(count('SELECT count(*) FROM uid_failures'), 0);
+    const row = db.prepare("SELECT m.received_at, m.size, l.seen, l.flagged FROM messages m JOIN message_locations l ON l.message_id = m.id WHERE m.parse_status = 'failed'").get()!;
+    if (name.startsWith('metadata')) assert.deepEqual({ ...row }, { received_at: clock.now().getTime(), size: 0, seen: 0, flagged: 0 }, name);
+    else assert.ok(Number(row['size']) > 0, name);
+  });
+});
+
+test('a server that refuses all metadata turns no message into a placeholder', async (t) => {
+  const { server, cycle, subjects, add, count } = await setup(t);
+  await cycle();
+  add('stored');
+  await cycle();
+  add('first'); add('second');
+  const refusals: Fault[] = [{ kind: 'reply', tagged: 'NO try later' }, { kind: 'reply', tagged: 'OK done' }];
+  for (const refusal of refusals) {
+    server.fault = (c) => (c.name === 'UID FETCH' && !wantsSource(c) ? refusal : undefined);
+    for (let i = 0; i < 5; i += 1) await assert.rejects(cycle(), { code: 'protocol_error' });
+    assert.equal(count('SELECT coalesce(max(failures), 0) FROM uid_failures'), 0);
+  }
+  server.fault = () => undefined;
+  await cycle();
+  assert.deepEqual(subjects("parse_status = 'ok'"), ['stored', 'first', 'second']);
+  assert.equal(count('SELECT count(*) FROM messages'), 3);
+});
+
+test('neighbors that are withheld too, or no stored mail, block nothing', async (t) => {
+  const { server, cycle, subjects, add } = await setup(t);
+  await cycle();
+  add('poison'); add('poison too'); add('healthy');
+  server.fault = (c) => ((fetches(c, 1) || fetches(c, 2)) && !wantsSource(c) ? { kind: 'reply', tagged: 'NO refused' } : undefined);
+  for (let i = 0; i < 12 && subjects().length < 3; i += 1) await cycle().catch(() => {});
+  assert.deepEqual(subjects(), ['', '', 'healthy']);
+});
+
+test('a refused metadata set is taken apart in the same cycle', async (t) => {
+  const { server, cycle, subjects, add, count } = await setup(t);
+  await cycle();
+  for (let i = 1; i <= 6; i += 1) add(`m${i}`);
+  server.fault = (c) => (fetches(c, 4) && !wantsSource(c) && c.args.includes(':') ? { kind: 'reply', tagged: 'NO too much' } : undefined);
+  await cycle();
+  assert.deepEqual(subjects(), ['m1', 'm2', 'm3', 'm4', 'm5', 'm6']);
+  assert.equal(count('SELECT count(*) FROM uid_failures'), 0);
+});
+
+test('a lost connection, a timeout or a stop during a metadata fetch never counts', async (t) => {
+  const { server, cycle, subjects, add, count } = await setup(t, { timings: { socketIdleTimeoutMs: 200 } });
+  await cycle();
+  add('one'); add('healthy');
+  // The row of the second message is missing in the answer for both, and asking for it alone breaks off.
+  const alone = (c: FakeCommand) => fetches(c, 2) && !wantsSource(c) && !fetches(c, 1);
+  const broken = (fault: () => Fault) => { server.fault = (c) => (alone(c) ? fault() : fetches(c, 2) && !wantsSource(c) ? { kind: 'omit', uids: [2] } : undefined); };
+  broken(() => ({ kind: 'drop' }));
+  await assert.rejects(cycle(), { code: 'network_error' });
+  assert.deepEqual(subjects(), ['one'], 'mail before it is stored');
+  for (let i = 0; i < 4; i += 1) await assert.rejects(cycle(), { code: 'network_error' });
+  broken(() => ({ kind: 'hang' }));
+  for (let i = 0; i < 4; i += 1) await assert.rejects(cycle(), { code: 'timeout' });
+  for (let i = 0; i < 4; i += 1) {
+    const stop = new AbortController();
+    broken(() => { stop.abort(); return { kind: 'hang' }; });
+    await assert.rejects(cycle(stop.signal));
+  }
+  assert.equal(count('SELECT coalesce(max(failures), 0) FROM uid_failures'), 0);
+  server.fault = () => undefined;
+  await cycle();
+  assert.deepEqual(subjects("parse_status = 'ok'"), ['one', 'healthy']);
+});
+
+test('a lone poison message is a placeholder after exactly three failures', async (t) => {
+  const { server, cycle, subjects, add } = await setup(t);
+  await cycle();
+  add('poison');
+  server.fault = (c) => (fetches(c, 1) && wantsSource(c) ? { kind: 'drop' } : undefined);
+  for (let i = 0; i < 3; i += 1) await assert.rejects(cycle(), { code: 'network_error' });
+  await cycle();
+  assert.deepEqual(subjects(), ['']);
+});
+
+test('refused flags mark only their mailbox', async (t) => {
+  const { server, db, cycle, subjects, add } = await setup(t, { mailboxes: ['INBOX', 'Archive'] });
+  add('a'); add('gone');
+  add('b', 0, server.mailbox('Archive'));
+  await cycle();
+  server.inbox.remove(2);
+  server.mailbox('Archive').messages[0]!.flags.add('\\Seen');
+  server.fault = (c) => (c.name === 'UID FETCH' && c.mailbox === 'INBOX' ? { kind: 'reply', tagged: 'NO refused' } : undefined);
+  assert.deepEqual(await cycle(), { stored: 0, more: false });
+  assert.deepEqual(subjects(IS_VISIBLE), ['a', 'b'], 'the complete search still counts');
+  assert.deepEqual(subjects('id IN (SELECT message_id FROM message_locations WHERE seen = 1)'), ['b']);
+  const errors = () => db.prepare('SELECT error_code FROM mailboxes ORDER BY id').all().map((r) => r['error_code']);
+  assert.deepEqual(errors(), ['protocol_error', null]);
+  server.fault = () => undefined;
+  await cycle();
+  assert.deepEqual(errors(), [null, null]);
+});
+
+test('a source shorter than announced is read again and must be the same', async (t) => {
+  const { server, db, cycle, subjects, add } = await setup(t);
+  await cycle();
+  const { source } = add('whole');
+  let reads = 0;
+  // Cut once, below the size that the server announces.
+  server.fault = (c) => (fetches(c, 1) && wantsSource(c) && (reads += 1) === 1 ? literal(1, source.toString().slice(0, 150)) : undefined);
+  await assert.rejects(cycle(), { code: 'protocol_error' });
+  assert.deepEqual([reads, subjects()], [2, []]);
+  await cycle();
+  assert.deepEqual(subjects(), ['whole']);
+  assert.equal(reads, 3, 'a source of the announced size is read once');
+
+  // Never the same twice.
+  add('unstable'); add('after');
+  server.fault = (c) => (fetches(c, 2) && wantsSource(c) ? literal(2, `Subject: x\r\n\r\n${'y'.repeat((reads += 1))}`) : undefined);
+  for (let i = 0; i < 4; i += 1) await assert.rejects(cycle(), { code: 'protocol_error' });
+  await cycle();
+  assert.deepEqual(subjects(), ['whole', '', 'after']);
+  assert.deepEqual(db.prepare('SELECT parse_status FROM messages ORDER BY id').all().map((r) => r['parse_status']), ['ok', 'failed', 'ok']);
+});
+
+test('sizes that are only approximate do not stop mail', async (t) => {
+  // The second size is above the fetch limit, the third too small.
+  for (const size of [5_000, 6_000_000, 10]) {
+    const { server, db, cycle, add } = await setup(t);
+    await cycle();
+    add('approximate');
+    server.fault = (c) => (c.name === 'UID FETCH' && !wantsSource(c)
+      ? { kind: 'reply', untagged: [`1 FETCH (UID 1 FLAGS () INTERNALDATE "15-Jun-2026 12:00:00 +0000" RFC822.SIZE ${size})`], tagged: 'OK done' } : undefined);
+    assert.deepEqual(await cycle(), { stored: 1, more: false });
+    assert.deepEqual({ ...db.prepare('SELECT subject, parse_status, size FROM messages').get()! }, { subject: 'approximate', parse_status: 'ok', size });
+  }
+});
+
+test('a reply joins the thread of its direct parent', async (t) => {
+  const { server, db, clock, cycle } = await setup(t);
+  await cycle();
+  const add = (subject: string, options: MailOptions) => server.inbox.append(mail({ subject, ...options }), { internalDate: clock.now() });
+  add('a', { messageId: '<a@x>' }); add('b', { messageId: '<b@x>' }); add('c', { messageId: '<c@x>' });
+  add('usual', { references: ['<a@x>', '<b@x>'], inReplyTo: '<b@x>' });
+  add('named earlier', { references: ['<a@x>', '<b@x>'], inReplyTo: '<a@x>' });
+  add('not in References', { references: ['<a@x>', '<b@x>'], inReplyTo: '<c@x>' });
+  add('only In-Reply-To known', { references: ['<unknown@x>'], inReplyTo: '<c@x>' });
+  await cycle();
+  const threads = Object.fromEntries(db.prepare('SELECT subject, thread_id FROM messages').all().map((r) => [r['subject'], r['thread_id']]));
+  assert.deepEqual(['usual', 'named earlier', 'not in References', 'only In-Reply-To known'].map((s) => threads[s]), [threads['b'], threads['b'], threads['b'], threads['c']]);
 });

@@ -127,6 +127,22 @@ test('failures retry, timeouts do not, a crash retries once', async (t) => {
   assert.equal(channel.delivered.length, 6);
 });
 
+test('interrupted deliveries of one account can be recovered alone', async (t) => {
+  const { add, deliver, rows, hook, db } = await setup(t);
+  await add('important');
+  hook.at = (name) => { if (name === 'notify.claimed') throw new Error('crash'); };
+  await assert.rejects(deliver(), /crash/);
+  recoverNotifications(db, 'other');
+  assert.deepEqual(rows(), ['sending:null']);
+  recoverNotifications(db, 'a');
+  assert.deepEqual(rows(), ['pending:null']);
+  await assert.rejects(deliver(), /crash/);
+  recoverNotifications(db, 'other');
+  assert.deepEqual(rows(), ['sending:null']);
+  recoverNotifications(db, 'a');
+  assert.deepEqual(rows(), ['failed:crash_exhausted']);
+});
+
 test('a stop leaves the row for the next start', async (t) => {
   const { add, deliver, rows, channel } = await setup(t);
   await add('important');

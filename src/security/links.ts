@@ -15,7 +15,8 @@ export function linkSignals(link: ParsedLink): SignalCode[] {
   // Browsers drop these characters inside an address.
   const href = link.href.replace(/[\t\n\r]/g, '').trim();
   const scheme = /^([a-z][a-z0-9+.-]*:)/i.exec(href)?.[1]?.toLowerCase();
-  if (scheme && !HARMLESS_SCHEMES.has(scheme) && !/^[\w.-]+:\d+(\/|$)/.test(href)) return ['link_scheme'];
+  // `host:port` without a scheme looks like one. Only a dot or `localhost` tells it from `javascript:1/...`.
+  if (scheme && !HARMLESS_SCHEMES.has(scheme) && !/^(localhost|[\w-]*\.[\w.-]*):\d+(\/|$)/i.test(href)) return ['link_scheme'];
   if (scheme === 'mailto:' || scheme === 'tel:' || href === '' || href.startsWith('#')) return [];
   const url = URL.parse(scheme?.startsWith('http') ? href : `http://${href.replace(/^[\\/]{2}/, '')}`);
   const host = url?.hostname ?? /^(?:https?:)?[\\/]*(?:[^\\/?#@]*@)?([^\\/?#:]+)/i.exec(href)?.[1]?.toLowerCase() ?? '';

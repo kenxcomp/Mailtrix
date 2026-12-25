@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createLogger, createRedactor } from '../../src/app/logger.ts';
+import { createLogger } from '../../src/app/logger.ts';
+import { createRedactor } from '../../src/credentials/redactor.ts';
 import { Secret } from '../../src/domain/secret.ts';
 
 test('the redactor finds a secret in every encoding', () => {
@@ -13,6 +14,14 @@ test('the redactor finds a secret in every encoding', () => {
   ];
   for (const form of forms) assert.match(redactor.redact(`x ${form} y`), /\[REDACTED\]/, form);
   assert.equal(redactor.redact('harmless'), 'harmless');
+});
+
+test('the redactor also finds a secret without the spaces around it, as HTTP sends it', () => {
+  const redactor = createRedactor();
+  redactor.register(new Secret(' canary-key '));
+  redactor.register(new Secret('  '));
+  assert.equal(redactor.redact('x canary-key y'), 'x[REDACTED]y');
+  assert.equal(redactor.redact('<canary-key>'), '<[REDACTED]>');
 });
 
 test('the logger drops unknown fields', () => {

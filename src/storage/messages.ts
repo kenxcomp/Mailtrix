@@ -47,9 +47,9 @@ function resolveThread(db: DatabaseSync, accountId: string, message: NewMessage)
   return Number(db.prepare('INSERT INTO threads (account_id, last_message_at) VALUES (?, ?)').run(accountId, message.receivedAt).lastInsertRowid);
 }
 
-/** `References` from last to first, then `In-Reply-To`. */
+/** `References` from last to first, then `In-Reply-To`, which is null when `References` contained it. */
 export function nearestFirst(references: readonly string[], inReplyTo: string | null): string[] {
-  // The stored list ends with In-Reply-To when References did not contain it already.
+  // The stored list ends with In-Reply-To when it is not null.
   const order = [...references].reverse();
   return inReplyTo === null ? order : [...order.filter((r) => r !== inReplyTo), inReplyTo];
 }

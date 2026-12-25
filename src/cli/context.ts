@@ -1,9 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { createLogger, createRedactor, type Redactor } from '../app/logger.ts';
+import { createLogger } from '../app/logger.ts';
 import { ensureHome } from '../app/paths.ts';
 import { createQueries, type Queries } from '../app/queries.ts';
 import { createServices, type Services } from '../app/services.ts';
 import { createKeychainStore } from '../credentials/keychain.ts';
+import { createRedactor, type Redactor } from '../credentials/redactor.ts';
 import { systemClock } from '../domain/clock.ts';
 import { ENV } from '../domain/contracts/settings.ts';
 import type { CredentialStore, Logger } from '../domain/ports.ts';

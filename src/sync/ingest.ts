@@ -6,6 +6,8 @@ import { contentKey, placeholderKey } from './content-key.ts';
 import type { BatchItem, Epoch, Owner, SyncDeps } from './ports.ts';
 
 const DAY_MS = 86_400_000;
+/** How many messages on each side are asked for to tell a withheld message from a server that refuses everything. */
+const PROBE_NEIGHBORS = 3;
 
 /** What one cycle may still load, over all mailboxes of the account. */
 export interface Budget { messages: number; bytes: number; stored: number; committed: number }
@@ -65,26 +67,43 @@ async function load(context: IngestContext, epoch: Epoch, listed: number[]): Pro
     // A message that failed before is loaded alone, so it cannot take others with it.
     const suspect = rest.slice(0, limit).findIndex((uid) => failures.has(uid));
     const uids = rest.slice(0, suspect < 0 ? limit : Math.max(1, suspect));
-    const handled = await loadBatch(context, epoch, uids, failures);
+    const handled = await loadBatch(context, epoch, uids, failures, rest.slice(uids.length, uids.length + PROBE_NEIGHBORS));
     rest = rest.slice(handled);
   }
   return true;
 }
 
-/** Fetches and commits one batch. Returns how many of `uids` were handled: the byte limit may end it early. */
-async function loadBatch(context: IngestContext, epoch: Epoch, uids: number[], failures: Map<number, number>): Promise<number> {
+/**
+ * Fetches and commits one batch. Returns how many of `uids` were handled: the byte limit may end it early,
+ * and a refused batch handles none but puts its UIDs in `failures`, so they are loaded alone.
+ */
+async function loadBatch(context: IngestContext, epoch: Epoch, uids: number[], failures: Map<number, number>, next: number[]): Promise<number> {
   const { deps, owner, session, budget } = context;
-  const metadata = await session.fetchMetadata(uids);
+  let metadata = new Map<number, MessageMeta>();
+  try {
+    metadata = await session.fetchMetadata(uids);
+  } catch (error) {
+    if (!isRefusal(error)) throw error;
+    // The answer does not tell which message is the cause. A single UID is asked for once more below.
+    if (uids.length > 1) { for (const uid of uids) failures.set(uid, 0); return 0; }
+  }
   const items: BatchItem[] = [];
   let bytes = 0;
-  let failure: { uid: number; error: unknown } | null = null;
+  let failure: { uid: number; error: unknown; of: 'metadata' | 'source' } | null = null;
 
   for (const uid of uids) {
-    const meta = metadata.get(uid) ?? (await onlyIfListed(session, uid, async () => (await session.fetchMetadata([uid])).get(uid) ?? null));
+    const exhausted = (failures.get(uid) ?? 0) >= LIMITS.uidFailureLimit;
+    let meta: MessageMeta | null;
+    try {
+      meta = metadata.get(uid) ?? (await onlyIfListed(session, uid, async () => (await session.fetchMetadata([uid])).get(uid) ?? null));
+    } catch (error) {
+      if (!isRefusal(error) || !exhausted) { failure = { uid, error, of: 'metadata' }; break; }
+      meta = { uid, size: 0, receivedAt: deps.now(), seen: false, flagged: false };
+    }
     if (!meta) { items.push({ uid, message: null }); continue; }
     if (epoch.state === 'building' && meta.receivedAt.getTime() < epoch.since) { items.push({ uid, message: null }); continue; }
-    if ((failures.get(uid) ?? 0) >= LIMITS.uidFailureLimit) {
-      // This session listed the message and knows its metadata, so it exists. Only its source is out of reach.
+    if (exhausted) {
+      // This session listed the message, so it exists. Only its source, or even its metadata, is out of reach.
       items.push({ uid, message: { contentKey: placeholderKey(epoch.mailboxId, epoch.uidValidity, uid), meta, ...deps.placeholder(context.account) } });
       continue;
     }
@@ -92,12 +111,11 @@ async function loadBatch(context: IngestContext, epoch: Epoch, uids: number[], f
     if (items.length > 0 && bytes + size > LIMITS.batchMaxBytes) break;
     let source: Uint8Array | null;
     try {
-      source = await session.fetchSource(uid, LIMITS.sourceMaxBytes);
+      source = await fetchWhole(session, uid, size);
     } catch (error) {
-      failure = { uid, error };
+      failure = { uid, error, of: 'source' };
       break;
     }
-    source ??= await onlyIfListed(session, uid, () => session.fetchSource(uid, LIMITS.sourceMaxBytes));
     if (!source) { items.push({ uid, message: null }); continue; }
     bytes += source.length;
     items.push({ uid, message: await readSource(context, meta, source) });
@@ -113,8 +131,12 @@ async function loadBatch(context: IngestContext, epoch: Epoch, uids: number[], f
     await deps.checkpoint('sync.after_commit');
   }
   if (failure) {
-    // Within a batch the failure may belong to the connection. The next cycle tries the message alone, and that counts.
-    if (!context.aborted.aborted) await deps.store.recordFetchFailure(owner, epoch.id, failure.uid, uids.length === 1);
+    // Metadata is small, so only an answer of the server counts. An unstable network must not turn a healthy message
+    // into a placeholder. Within a batch the failure may belong to the connection. The next cycle tries it alone.
+    const noted = failure.of === 'source' || isRefusal(failure.error);
+    const counts = noted && uids.length === 1
+      && (failure.of === 'source' || await answersForOthers(session, [...deps.store.trackedUids(epoch.id).slice(-PROBE_NEIGHBORS).reverse(), ...next]));
+    if (noted && !context.aborted.aborted) await deps.store.recordFetchFailure(owner, epoch.id, failure.uid, counts);
     throw failure.error;
   }
   return items.length;
@@ -124,6 +146,37 @@ async function readSource({ deps, account }: IngestContext, meta: MessageMeta, s
   const complete = source.length < LIMITS.sourceMaxBytes || meta.size === source.length;
   return { contentKey: contentKey(source, complete, meta), meta, ...(await deps.read(source, complete, account)) };
 }
+
+/** The source up to the size limit, or null when the message is gone. `announced` is the size to expect. */
+async function fetchWhole(session: MailSession, uid: number, announced: number): Promise<Uint8Array | null> {
+  const fetch = () => session.fetchSource(uid, LIMITS.sourceMaxBytes);
+  const read = async () => (await fetch()) ?? (await onlyIfListed(session, uid, fetch));
+  const source = await read();
+  if (source === null || source.length >= announced) return source;
+  // Cut short, or the server announces only approximate sizes, as Exchange may do. Then a second read is the same.
+  const again = await read();
+  if (again !== null && Buffer.compare(source, again) !== 0) throw new MailtrixError('protocol_error', 'the server sent two different sources for one message');
+  return again;
+}
+
+/**
+ * True when the server returns metadata for another message of the open mailbox. Without that, a refusal may concern
+ * all of them, and counting it would replace healthy mail with placeholders one by one. Asked for one at a time,
+ * because a neighbor may be withheld too.
+ */
+async function answersForOthers(session: MailSession, uids: number[]): Promise<boolean> {
+  for (const uid of uids) {
+    try {
+      if ((await session.fetchMetadata([uid])).has(uid)) return true;
+    } catch (error) {
+      if (!isRefusal(error)) return false;
+    }
+  }
+  return false;
+}
+
+/** The server answered, but not with what was asked for. Anything else concerns the connection. */
+export function isRefusal(error: unknown): error is MailtrixError { return error instanceof MailtrixError && error.code === 'protocol_error'; }
 
 /**
  * For a UID that was listed but not returned: null when a new search confirms that it is gone. A server

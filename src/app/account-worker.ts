@@ -8,7 +8,8 @@ import { deliverDue, type NotificationStore } from '../notify/dispatcher.ts';
 import { UncodedLoginRefusal } from '../providers/imap/errors.ts';
 import { clearFailure, getStatus, setStatus } from '../storage/accounts.ts';
 import type { MailStore } from '../storage/mail-store.ts';
-import { insertAccountNotice } from '../storage/notification-store.ts';
+import { insertAccountNotice, recoverNotifications } from '../storage/notification-store.ts';
+import { recoverJobs } from '../storage/triage-store.ts';
 import { StaleAccountError, type Owner, type Writer } from '../storage/writer.ts';
 import { needsUser, statusAfterFailure, statusAfterSuccess } from '../sync/backoff.ts';
 import { runSyncCycle } from '../sync/cycle.ts';
@@ -46,6 +47,7 @@ export class AccountWorker {
   #cycle = new AbortController();
   #running: Promise<AccountCycleReport> | null = null;
   #nextPollAt = 0;
+  #takenOver: Promise<void> | null = null;
 
   constructor(context: WorkerContext, account: AccountConfig) {
     this.#context = context;
@@ -70,6 +72,7 @@ export class AccountWorker {
 
   async triage(): Promise<void> {
     const { triage, runner } = this.#context;
+    await this.#takeOver();
     await triagePending({
       store: triage, runner,
       checkpoint: async (name) => { await this.#reach(name); if (name === 'triage.after_commit') this.onFollowup('notify'); },
@@ -78,6 +81,7 @@ export class AccountWorker {
 
   async notify(): Promise<void> {
     const { notifications, channel, timings } = this.#context;
+    await this.#takeOver();
     await deliverDue({ store: notifications, channel, timeoutMs: timings.notifyMs, checkpoint: (name) => this.#reach(name) }, this.owner, this.#signal, this.stopping);
   }
 
@@ -96,6 +100,19 @@ export class AccountWorker {
   async dispose(): Promise<void> {
     this.#disposed.abort();
     await this.#parser.close();
+  }
+
+  /**
+   * Recovers what the worker of an earlier generation had claimed. That worker can neither finish nor claim
+   * anything any more, and this one claims nothing before, so once is enough and hits no work of its own.
+   */
+  async #takeOver(): Promise<void> {
+    if (this.stopping.aborted) return;
+    const { db, writer } = this.#context;
+    await (this.#takenOver ??= writer.run(this.owner, () => {
+      recoverJobs(db, this.owner.id);
+      recoverNotifications(db, this.owner.id);
+    }).catch((error: unknown) => { this.#takenOver = null; throw error; }));
   }
 
   /** The account was changed or removed. Whatever this worker still does could not be stored. */

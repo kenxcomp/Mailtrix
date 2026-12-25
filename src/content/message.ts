@@ -3,7 +3,7 @@ import type { ParsedMessage } from '../domain/types.ts';
 
 /** `ParsedMessage` plus what only the thread lookup needs. */
 export interface ParsedMail extends ParsedMessage {
-  /** Also in `references`. Kept apart because it is looked up last. */
+  /** Null when `References` names it too, because its place there counts. Otherwise it is looked up last. */
   inReplyTo: string | null;
 }
 

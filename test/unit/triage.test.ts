@@ -105,7 +105,8 @@ test('only a declared loopback endpoint without remote signs is local', async (t
   const mock = await MockHttpServer.start();
   t.after(() => mock.stop());
   const http = createHttpTransport();
-  const local = (change: Partial<LlmProfile>, body: unknown = {}) => {
+  const details = { parent_model: '', format: 'gguf', family: 'llama' };
+  const local = (change: Partial<LlmProfile>, body: unknown = { details, model_info: {} }) => {
     mock.reply = () => ({ body: JSON.stringify(body) });
     return runsOnThisMachine({ ...profileFor('ollama', mock.url), ...change }, null, http, AbortSignal.timeout(2000));
   };
@@ -113,14 +114,15 @@ test('only a declared loopback endpoint without remote signs is local', async (t
   assert.deepEqual([mock.requests[0]!.url, mock.requests[0]!.body], ['/api/show', '{"model":"some model"}']);
   assert.equal(await local({ provider: 'openai-compatible' }), true);
   for (const [change, body] of [
-    [{ runsLocally: false }, {}], [{ baseUrl: 'https://ollama.example.test' }, {}], [{ baseUrl: 'https://127.0.0.1.example.test' }, {}], [{ model: 'm:cloud' }, {}], [{}, { remote_host: 'https://ollama.com' }],
-    [{}, { remote_model: 'm' }], [{}, { details: { parent_model: 'x:120b-cloud' } }], [{}, 'text'], [{}, []],
+    [{ runsLocally: false }, { details }], [{ baseUrl: 'https://ollama.example.test' }, { details }], [{ baseUrl: 'https://127.0.0.1.example.test' }, { details }], [{ model: 'm:cloud' }, { details }],
+    [{}, { details, remote_host: 'https://ollama.com' }], [{}, { details, remote_model: 'm' }], [{}, { details: { parent_model: 'x:120b-cloud' } }], [{}, 'text'], [{}, []],
+    [{}, {}], [{}, { error: 'model not found' }], [{}, { details, error: 'x' }], [{}, { details: null }], [{}, { details: [] }], [{}, { details: 'gguf' }],
   ] as [Partial<LlmProfile>, unknown][]) assert.equal(await local(change, body), false, JSON.stringify([change, body]));
   mock.reply = () => ({ status: 404 });
   assert.equal(await runsOnThisMachine(profileFor('ollama', mock.url), null, http, AbortSignal.timeout(2000)), false);
 });
 
-interface Setup { timings?: { attemptMs: number; totalMs: number }; policy?: EgressPolicy; baseUrl?: string; runsLocally?: boolean; dailyLimit?: number; provider?: LlmProviderKind; http?: HttpTransport; origin?: 'live' | 'backfill' }
+interface Setup { timings?: { attemptMs: number; totalMs: number }; policy?: EgressPolicy; baseUrl?: string; runsLocally?: boolean; dailyLimit?: number; provider?: LlmProviderKind; http?: HttpTransport; origin?: 'live' | 'backfill'; key?: string }
 async function setup(t: test.TestContext, options: Setup = {}) {
   const mock = await MockHttpServer.start();
   const db = openDatabase(prepareHome(join(tempDir(t), 'home')), 'readwrite');
@@ -149,7 +151,7 @@ async function setup(t: test.TestContext, options: Setup = {}) {
   };
   await add();
   const credentials = new MemoryCredentialStore();
-  credentials.items.set('key', 'the-key');
+  credentials.items.set('key', options.key ?? 'the-key');
   const store = new TriageStorage(db, writer, () => clock.now(), 'test');
   const hook = { at: (_name: TriageCheckpoint): void => {} };
   const checkpoint = async (name: TriageCheckpoint) => hook.at(name);
@@ -178,6 +180,44 @@ test('egress: what leaves depends on policy and destination', async (t) => {
     assert.ok(!/spf|pass|auth_unverified/.test(user));
     assert.ok(!JSON.stringify(audits()).includes('SUBJECT'));
     assert.deepEqual([audits()[0]!['policy'], audits()[0]!['destination'], audits()[0]!['message_id']], [policy, runsLocally ? 'local' : 'cloud', 1]);
+  }
+});
+
+test('a key that the model service sends back is not stored', async (t) => {
+  const key = 'sk-canary/42+x';
+  const encoded = [Buffer.from(key).toString('base64'), Buffer.from(key).toString('hex'), encodeURIComponent(key), Buffer.from(`user:${key}`).toString('base64')];
+  const escaped = [...key].map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`).join('');
+  // The last one would become readable when the invisible characters are removed for display.
+  const echoes = [key, escaped, ...encoded, [...key].join('\u200b')];
+  for (const provider of Object.keys(REPLIES) as LlmProviderKind[]) {
+    const { db, mock, run, add, results } = await setup(t, { key, provider });
+    db.prepare('UPDATE llm_profiles SET base_url = ?').run(provider === 'openai-compatible' ? `${mock.url}/v1` : mock.url);
+    for (const _ of echoes.slice(1)) await add();
+    let next = 0;
+    mock.reply = (request) => {
+      if (request.url === '/api/show') return { body: '{"details":{}}' };
+      const echo = echoes[next++]!;
+      const content = `{"category":"work","severity":"urgent","summary":"got ${echo} here","reason":"${echo}"}`;
+      return { body: JSON.stringify(REPLIES[provider]).replaceAll(JSON.stringify(text).slice(1, -1), () => JSON.stringify(content).slice(1, -1)) };
+    };
+    await run();
+    assert.deepEqual(results(), echoes.map(() => 'llm:null'), provider);
+    const rows = db.prepare('SELECT summary, reason FROM triage_results ORDER BY message_id').all();
+    // Around the key inside a longer base64 text, only what belongs to the user name is left.
+    const left = echoes.map((echo) => (echo === encoded.at(-1) ? 'dXNlcjp[REDACTED]A==' : '[REDACTED]'));
+    assert.deepEqual(rows.map((row) => ({ ...row })), left.map((reason) => ({ summary: `got ${reason} here`, reason })), provider);
+  }
+});
+
+test('a short dummy key does not make an answer fail or grow past its limits', async (t) => {
+  for (const [key, summary, expected] of [['none', 'There are none left', 'There are [REDACTED] left'], ['ollama', 'Lunch on Friday', 'Lunch on Friday'], ['x', 'x'.repeat(500), '[REDACTED]'.repeat(50)]] as const) {
+    const { db, mock, run, results } = await setup(t, { key });
+    mock.reply = () => ({ body: JSON.stringify({ choices: [{ message: { content: JSON.stringify({ ...answer, summary, reason: 'x'.repeat(200) }) } }] }) });
+    await run();
+    assert.deepEqual(results(), ['llm:null'], key);
+    const row = db.prepare('SELECT summary, reason FROM triage_results').get()!;
+    assert.equal(row['summary'], expected);
+    assert.equal(String(row['reason']).length, 200);
   }
 });
 
@@ -242,6 +282,16 @@ test('limits, backfill, missing keys, hanging and hostile answers fall back', as
   none.db.exec('DELETE FROM llm_profiles');
   await none.run();
   assert.deepEqual(none.results(), ['rules:null']);
+});
+
+test('interrupted jobs of one account can be recovered alone', async (t) => {
+  const { db } = await setup(t);
+  const state = () => db.prepare('SELECT state FROM triage_jobs').get()!['state'];
+  db.exec("UPDATE triage_jobs SET state = 'running'");
+  recoverJobs(db, 'other');
+  assert.equal(state(), 'running');
+  recoverJobs(db, 'a');
+  assert.equal(state(), 'pending');
 });
 
 test('an unfinished job starts again, a stop does not count, the fourth start uses rules', async (t) => {

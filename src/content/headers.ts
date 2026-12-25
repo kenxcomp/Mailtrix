@@ -22,13 +22,15 @@ export function readHeaders(decoded: Headers, lines: HeaderLines): HeaderFields 
   const fromName = from?.name ? singleLine(from.name, MAX_NAME_CHARS) : null;
   const fromAddress = addressOf(from);
   const inReplyTo = messageIds(raw('in-reply-to').join(' ')).at(-1) ?? null;
-  const references = [...new Set([...messageIds(raw('references').join(' ')), ...(inReplyTo === null ? [] : [inReplyTo])])];
+  const listed = [...new Set(messageIds(raw('references').join(' ')))];
+  const references = [...new Set([...listed, ...(inReplyTo === null ? [] : [inReplyTo])])];
   const subject = decoded.get('subject');
   const isBulk = lines.some((l) => l.key === 'list-id' || l.key === 'list-unsubscribe')
     || raw('precedence').some((v) => /^(bulk|list|junk)$/i.test(v.trim()));
   return {
     messageIdHeader: messageIds(raw('message-id')[0] ?? '')[0] ?? null,
-    references: references.slice(-LIMITS.refsPerMessage), inReplyTo,
+    references: references.slice(-LIMITS.refsPerMessage),
+    inReplyTo: inReplyTo !== null && listed.slice(-LIMITS.refsPerMessage).includes(inReplyTo) ? null : inReplyTo,
     subject: singleLine(typeof subject === 'string' ? subject : '', MAX_SUBJECT_CHARS),
     fromName: fromName === '' ? null : fromName, fromAddress,
     replyToAddress: addressOf(addresses(decoded.get('reply-to'))[0]),

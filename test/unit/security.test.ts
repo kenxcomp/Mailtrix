@@ -18,6 +18,7 @@ test('links that are fine', () => {
     ['https://www.example.com/x', 'example.com'], ['https://a.example.co.uk', 'https://b.example.co.uk/path'], ['mailto:x@y.test', 'help@bank.com'], ['tel:+123', '123'],
     ['https://example.com', 'help@bank.com'], ['https://example.com', 'Read report.md or v1.2.3'], ['https://例え.jp', '例え.jp'], ['https://пример.com', 'пример.com'], ['#top', 'x'], ['', ''], ['page.html', 'page'],
     ['https://example.com', 'Node.js 26 is out'], ['https://example.com', 'Dr.Smith'],
+    ['example.com:8080/', 'example.com'], ['example.com:8080', ''], ['localhost:3000/x', ''],
   ] as const) assert.deepEqual(link(href, text), [], `${href} | ${text}`);
 });
 
@@ -26,6 +27,7 @@ test('links that are not', () => {
     ['https://evil.test/x', 'https://bank.com/login', ['link_mismatch']], ['https://evil.com', 'www.bank.com', ['link_mismatch']], ['https://evil.test', 'bank.test', ['link_mismatch']], ['https://evil.com/bank.com', 'Go to bank.com now', ['link_mismatch']],
     ['https://alice.github.io', 'bob.github.io', ['link_mismatch']], ['http://192.0.2.1/x', '', ['link_ip_host']], ['http://3221225985/', '', ['link_ip_host']], ['http://[2001:db8::1]/', '', ['link_ip_host']],
     ['https://bank.com@evil.test/', '', ['link_credentials']], ['javascript:alert(1)', '', ['link_scheme']], ['java\nscript:alert(1)', '', ['link_scheme']], ['data:text/html,x', '', ['link_scheme']], ['file:///etc', '', ['link_scheme']],
+    ['javascript:1/alert(1)', '', ['link_scheme']], ['data:1/x', '', ['link_scheme']], ['vbscript:1', '', ['link_scheme']],
     ['https://раypal.com', '', ['link_homograph']], ['https://xn--ypal-43d9g.com', '', ['link_homograph']], ['https://аррӏе.com', '', ['link_homograph']], ['//evil.com', 'bank.com', ['link_mismatch']],
   ];
   for (const [href, text, expected] of cases) assert.deepEqual(link(href, text), expected, `${href} | ${text}`);

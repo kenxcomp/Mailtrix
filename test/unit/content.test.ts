@@ -116,13 +116,27 @@ test('parser: a full message', async (t) => {
   const m = await parser.parse(Buffer.from(source), { complete: true }) as ParsedMail;
   assert.equal(m.status, 'ok');
   assert.deepEqual([m.fromName, m.fromAddress, m.subject, m.messageIdHeader, m.replyToAddress], ['张三', 'Z@Example.test', 'Hi x', '<id@x>', 'r@other.test']);
-  assert.deepEqual([m.to, m.references, m.inReplyTo], [['a@x.test', 'b@x.test'], ['<1@x>', '<2@x>'], '<1@x>']);
+  assert.deepEqual([m.to, m.references, m.inReplyTo], [['a@x.test', 'b@x.test'], ['<1@x>', '<2@x>'], null]);
   assert.deepEqual(m.authenticationResults.map((a) => a.authservId), ['one', 'two']);
   assert.deepEqual(m.list, { key: 'news.example.test', displayName: 'The News', hasUnsubscribe: true });
   assert.equal(m.bodyText, 'html x');
   assert.deepEqual(m.links.map((l) => l.href), ['https://t.test', 'https://plain.test/a']);
   assert.deepEqual(m.attachments, [{ filename: 'a.pdf', rawFilename: 'a.pdf', mimeType: 'application/pdf', size: 4 }]);
   assert.equal(m.sentAt?.getTime(), Date.UTC(2026, 5, 15, 12));
+});
+
+test('parser: In-Reply-To is kept apart only when References does not name it', async (t) => {
+  const parser = createContentParser();
+  t.after(() => parser.close());
+  const ids = Array.from({ length: 70 }, (_, i) => `<${i}@x>`);
+  for (const [references, inReplyTo, expected, apart] of [
+    [['<a@x>', '<b@x>'], '<b@x>', ['<a@x>', '<b@x>'], null], [['<a@x>'], '<b@x>', ['<a@x>', '<b@x>'], '<b@x>'], [[], '<b@x>', ['<b@x>'], '<b@x>'],
+    // Cut off from the stored list, so it still has to be looked up.
+    [ids, '<0@x>', ids.slice(-64), '<0@x>'],
+  ] as [string[], string, string[], string | null][]) {
+    const m = await parser.parse(Buffer.from(mail({ ...(references.length ? { references } : {}), inReplyTo })), { complete: true }) as ParsedMail;
+    assert.deepEqual([m.references, m.inReplyTo], [expected, apart]);
+  }
 });
 
 test('parser: limits, broken mail and an invalid date', async (t) => {

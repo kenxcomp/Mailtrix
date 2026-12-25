@@ -211,7 +211,7 @@ Audit events: account and credential lifecycle, egress policy changes, rulebook 
 
 **Generations.** `accounts.generation` changes on add, `set-password`, `resume` and `remove`. Every daemon write for an account (mail, cursor, status, triage, notification) checks the generation it started with inside the same transaction, and discards the work if it differs. Host and username cannot be edited; changing them means remove and re-add. The scheduler re-reads accounts every 5 seconds and aborts a cycle whose generation changed.
 
-**Threads.** A message joins the thread of its nearest known reference: `References` from last to first, then `In-Reply-To`. If none is known, stored messages reference this message, and no stored message already has its Message-ID, it joins the earliest of their threads. Otherwise it starts one. Mail that only reuses a known Message-ID therefore gets its own thread and cannot be silenced by that thread's cooldown. Existing threads never merge, so a hostile mail cannot join two conversations. Matching is per account.
+**Threads.** A message joins the thread of its nearest known reference: `References` from last to first, then `In-Reply-To` unless `References` names it too. If none is known, stored messages reference this message, and no stored message already has its Message-ID, it joins the earliest of their threads. Otherwise it starts one. Mail that only reuses a known Message-ID therefore gets its own thread and cannot be silenced by that thread's cooldown. Existing threads never merge, so a hostile mail cannot join two conversations. Matching is per account.
 
 **Visibility and unread.** A location is live when `removed_at` is null. A message is visible when it has a live location in any epoch, and unread when none of its live locations is `seen`. When a message has locations in several epochs of one mailbox, only the newest epoch counts. Lists never repeat a message that is in two mailboxes.
 
@@ -236,8 +236,12 @@ A crash resumes from the stored epoch. If `UIDVALIDITY` changes again before tha
 1. Search UIDs above `last_uid` and drop any not greater than it (`n:*` returns the last message even when nothing is new). Sort ascending.
 2. Fetch metadata, then sources, in batches of at most 25 messages and 10 MiB. Only `UID`, `FLAGS`, `INTERNALDATE`, `RFC822.SIZE` and a partial `BODY.PEEK[]` are requested. `ENVELOPE` and `BODYSTRUCTURE` are never requested, because a sender can make them large enough to break the connection. Headers come from the source.
 3. Commit each batch in one transaction: messages, locations, refs, attachments, FTS, digest entries, triage jobs and the cursor. All inserts are idempotent.
-4. The cursor advances only across UIDs that are stored or confirmed absent. For a UID that was listed but not returned, search again: if absent, skip it; if present, fetch it alone.
-5. After a batch fails, the next cycle fetches it one UID at a time. Only an observed failure of a single-UID source fetch counts (connection dropped, timeout, or a refused or oversized answer). A stopped daemon does not count. After 3 such failures, and only once a new session has again listed the UID and returned its metadata, it is stored as a placeholder with `parse_status = 'failed'` and the cursor moves on.
+4. The cursor advances only across UIDs that are stored or confirmed absent. For a UID that was listed but not returned, search again: if absent, skip it; if present, fetch it alone. A source shorter than the announced size (or than the size limit, if that is smaller) is read a second time. Two equal reads are accepted, because some servers announce only approximate sizes; different ones are a failure.
+5. When a message fails, the messages before it are committed, and the next cycle fetches it alone. A refused metadata request for several UIDs is taken apart in the same cycle. Only failures of a UID fetched alone count, and a stopped daemon never does:
+   - Source: connection dropped, timeout, or a refused, unstable or oversized answer.
+   - Metadata: only a refused or missing answer, and only if the same session then returns metadata for a neighboring message. A server that refuses everything for a while therefore costs no mail.
+
+   After 3 such failures, and only once a new session has again listed the UID, it is stored as a placeholder with `parse_status = 'failed'` and the cursor moves on. If its metadata is out of reach too, the placeholder is unread, has size 0 and the current time as receive time.
 
 A cycle handles at most 500 messages or 200 MiB, then runs again at once. Its deadline is 10 minutes of wall-clock time. Each batch keeps its progress, so a slow link still advances.
 
@@ -246,7 +250,7 @@ A cycle handles at most 500 messages or 200 MiB, then runs again at once. Its de
 **Reconcile.** After every reachable mailbox of the account has been ingested, open the mailbox again, search the tracked UID range and fetch its metadata. The range spans all locations of the epoch, including removed ones. If `UIDVALIDITY` changed since ingest, skip the mailbox until the next cycle.
 
 - Existence comes only from the complete search: set `removed_at` when it does not list a UID. This is committed even if the metadata fetch fails afterwards.
-- Flags come only from metadata rows that were returned. A missing row changes nothing.
+- Flags come only from metadata rows that were returned. A missing row changes nothing. If the server refuses the request, the flags stay as they are and the mailbox is marked with an error, without blocking the others.
 - Clear `removed_at` when a UID is listed again. A wrong tombstone therefore repairs itself.
 - A failed or incomplete search changes nothing.
 - A mailbox reported as missing by the server is marked with an error and does not block the others.
@@ -335,7 +339,7 @@ Order of authority, field by field:
 
 **What a model answer can do:** set category, severity and summary, nothing else. Its `reason` is stored and shown as explanation only. For mail at level `high` its severity is capped at `important`. It has no tools and cannot read or change rules.
 
-**LLM runner.** Single request, no conversation, 30 s timeout, at most 2 retries on 429/5xx or network failure within 60 s total. The response is read up to 256 KiB. Output must be JSON matching a strict schema with length limits. Anything else falls back to the rule engine immediately and permanently for that message, with a recorded reason. When an account exhausts its retries on a profile, that account skips the profile for 5 minutes. `daily_limit` applies per account and profile and prevents runaway cost. Neither affects other accounts. The system prompt states that wrapped text is data, and carries the user's preferences; mail goes in the user message, wrapped.
+**LLM runner.** Single request, no conversation, 30 s timeout, at most 2 retries on 429/5xx or network failure within 60 s total. The response is read up to 256 KiB. Output must be JSON matching a strict schema with length limits. Anything else falls back to the rule engine immediately and permanently for that message, with a recorded reason. The endpoint may send the request's key back, so the key and its encodings are removed from the answer before it is stored. When an account exhausts its retries on a profile, that account skips the profile for 5 minutes. `daily_limit` applies per account and profile and prevents runaway cost. Neither affects other accounts. The system prompt states that wrapped text is data, and carries the user's preferences; mail goes in the user message, wrapped.
 
 **Egress gate.** Every attempt, including retries, is authorized separately. One `BEGIN IMMEDIATE` transaction reads the account policy, both generations and the profile, writes the audit row and counts the call. The request is built from those values and sent directly after the commit. A policy or profile change therefore applies to every attempt authorized after it commits. A request already authorized is not recalled, and README says so.
 
@@ -372,7 +376,7 @@ Each account's notifications are handled one at a time, so checks and claims can
 - **Storm control:** windows are fixed 10-minute slices of the clock. After 10 message notifications in a window, the rest are suppressed as `storm`. The same transaction creates or increments the window's summary row (`storm:<account>:<window start>`, `suppressed_count`), which is due when the window ends. Mail made `urgent` by a user rule is exempt; the triage commit records this as `storm_exempt`.
 - **System notices:** `auth:<account>:<generation>`, so a later failure after a fix notifies again. It is suppressed as `obsolete` if the account has a new generation or has recovered by the time it is sent.
 
-Delivery outcomes: a definite failure (nonzero exit) retries up to 3 times. A timeout may have been shown, so it is recorded as sent. If the daemon died while a row was `sending`, it is retried once (`crash_retried`). A second crash ends it as `failed` with reason `crash_exhausted`. A duplicate is therefore possible only in that crash window. `pending` rows resume on start.
+Delivery outcomes: a definite failure (nonzero exit) retries up to 3 times. A timeout may have been shown, so it is recorded as sent. If the daemon died while a row was `sending`, it is retried once (`crash_retried`). A second crash ends it as `failed` with reason `crash_exhausted`. A generation change mid-send counts as a crash, because the old worker can no longer record the outcome: the next worker of the account first takes over its `sending` rows and `running` triage jobs. A duplicate is therefore possible only in these windows. `pending` rows resume on start.
 
 Text is sanitized, single-line and length-limited. A `suspicious` or `high` message carries a warning prefix. The macOS channel runs `/usr/bin/osascript` with a fixed script and passes text through stdin with a 10-second timeout, so mail appears neither in code nor in the process list.
 
@@ -448,7 +452,7 @@ mailtrix daemon run|install|uninstall|status      mailtrix mcp
 | I-6 | One account never blocks another | No shared slots, workers or queues; test with 5 hanging accounts |
 | I-7 | Cloud egress needs explicit per-account permission at the moment of sending | Gate before every attempt; default deny |
 | I-8 | The MCP process cannot write, reach Keychain or use the network | SQLite `readOnly`; import-graph test |
-| I-9 | A message notifies at most once, except for one retry after a crash mid-send | Unique `dedup_key`, `crash_retried` |
+| I-9 | A message notifies at most once, except for one retry after a crash or generation change mid-send | Unique `dedup_key`, `crash_retried` |
 | I-10 | Work started for an old account generation is never committed | Generation check in every transaction |
 
 ## 8. Frozen contracts
@@ -580,7 +584,7 @@ Provider request formats, and the Ollama fields that mark a remote model, must b
 | A service the user declares local can still relay mail | The declaration is explicit and explained. Ollama is checked further |
 | A sender who knows a thread's Message-ID can join it and trigger the 30-minute cooldown | Suppressed mail remains unread and listed. Severity increases still notify |
 | A sender can fill a storm window and push other mail into the summary | The summary still notifies, and user-rule urgent mail is exempt |
-| A server that delivers mail with an `INTERNALDATE` more than a day old | Stored, listed and triaged by rules, but not notified |
+| A server that delivers mail with an `INTERNALDATE` more than a day before the mailbox's last successful sync | Stored, listed and triaged by rules, but not notified |
 | Two mails over 5 MiB with the same first 5 MiB, size and receive time count as one | Accepted. The receiving server's own `Received` header, with its unique id, is in the compared part, so separate deliveries differ. Keying large mail by location instead would notify again on every move |
 | A server that consistently lies about its contents | Cannot be detected by any client. Local tombstones are reversible |
 | Notifications appear under Script Editor's name | Accepted for Phase 1. `NotifierChannel` allows a signed helper later |

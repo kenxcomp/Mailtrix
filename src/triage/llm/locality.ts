@@ -23,7 +23,9 @@ export async function runsOnThisMachine(profile: LlmProfile, key: Secret | null,
     const url = `${ollamaBase(profile.baseUrl.replace(/\/+$/, ''))}/api/show`;
     const response = await postJson(http, { url, headers: key ? { authorization: `Bearer ${key.reveal()}` } : {}, body: { model: profile.model } }, signal);
     const details = readJson(response.body);
-    if (response.status !== 200 || typeof details.value !== 'object' || details.value === null || Array.isArray(details.value)) return false;
+    // A successful answer always has `details`, for local models too. Anything else proves nothing.
+    const model = details.get('details').value;
+    if (response.status !== 200 || details.get('error').value !== undefined || typeof model !== 'object' || model === null || Array.isArray(model)) return false;
     const parent = details.get('details').get('parent_model').string;
     return !isSet(details.get('remote_host').value) && !isSet(details.get('remote_model').value) && !(parent !== null && isCloudTagged(parent));
   } catch {

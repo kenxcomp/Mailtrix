@@ -7,7 +7,8 @@ export class UncodedLoginRefusal extends MailtrixError {
 }
 
 const TEMPORARY_REFUSALS = new Set(['UNAVAILABLE', 'INUSE', 'LIMIT', 'SERVERBUG']);
-const TIMEOUTS = new Set(['CONNECT_TIMEOUT', 'GREETING_TIMEOUT', 'UPGRADE_TIMEOUT', 'ETIMEOUT', 'ETIMEDOUT']);
+/** `ETHROTTLE` is "try again later". As a refusal it would count against the message that was asked for. */
+const TIMEOUTS = new Set(['CONNECT_TIMEOUT', 'GREETING_TIMEOUT', 'UPGRADE_TIMEOUT', 'ETIMEOUT', 'ETIMEDOUT', 'ETHROTTLE']);
 /** Say only that the connection is gone. An earlier `error` event knows why. */
 const CONNECTION_GONE = /^(NoConnection|EConnectionClosed|StateLogout|ClosedAfterConnect\w*)$/;
 const NETWORK = /^(E(CONN|HOST|NET|PIPE|AI_|NOTFOUND|ADDR|ACCES|PERM)\w*|UND_ERR\w*)$/;

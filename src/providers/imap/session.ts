@@ -22,8 +22,9 @@ export class ImapSession implements MailSession {
   constructor(client: ImapFlow, connectionError: () => unknown) {
     this.#client = client;
     this.#connectionError = connectionError;
-    // RFC 9738: the server handled only a part of the messages, whether it says OK or NO.
-    client.on('response', ({ code }) => { this.#limited = code === 'MESSAGELIMIT' || code === 'LIMIT'; });
+    // RFC 9738: the server handled only a part of the messages, whether it says OK or NO. The library
+    // reports the code as the server wrote it, and its case has no meaning.
+    client.on('response', ({ code }) => { this.#limited = /^(MESSAGELIMIT|LIMIT)$/i.test(code ?? ''); });
   }
 
   async openMailbox(path: string): Promise<MailboxSnapshot> {
@@ -131,9 +132,11 @@ export class ImapSession implements MailSession {
 /** A server may split the items of one message over several rows. Each row reports what it has. */
 function readRow(row: FetchMessageObject): Partial<MessageMeta> {
   const receivedAt = row.internalDate === undefined ? undefined : new Date(row.internalDate);
+  // The case of a flag has no meaning.
+  const flags = row.flags && new Set([...row.flags].map((flag) => flag.toLowerCase()));
   return {
     ...(typeof row.size === 'number' ? { size: row.size } : {}),
     ...(receivedAt && !Number.isNaN(receivedAt.getTime()) ? { receivedAt } : {}),
-    ...(row.flags ? { seen: row.flags.has('\\Seen'), flagged: row.flags.has('\\Flagged') } : {}),
+    ...(flags ? { seen: flags.has('\\seen'), flagged: flags.has('\\flagged') } : {}),
   };
 }

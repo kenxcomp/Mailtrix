@@ -85,7 +85,8 @@ export class TriageStorage {
   }
 }
 
-/** Interrupted jobs start again. Call once, before any work. */
-export function recoverJobs(db: DatabaseSync): void {
-  db.prepare("UPDATE triage_jobs SET state = 'pending' WHERE state = 'running'").run();
+/** Interrupted jobs start again. Call before any work: at the start for all accounts, later for one with a new generation. */
+export function recoverJobs(db: DatabaseSync, accountId: string | null = null): void {
+  db.prepare(`UPDATE triage_jobs SET state = 'pending' WHERE state = 'running'
+    AND (?1 IS NULL OR (SELECT account_id FROM messages WHERE id = triage_jobs.message_id) = ?1)`).run(accountId);
 }

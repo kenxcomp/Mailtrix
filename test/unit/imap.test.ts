@@ -88,6 +88,29 @@ test('a limited search is split until it is complete, or fails', async (t) => {
   await session.close();
 });
 
+test('flags are read in any case', async (t) => {
+  const { server, connect } = await setup(t);
+  server.inbox.append(mail());
+  server.inbox.messages[0]!.flags = new Set(['\\SEEN', '\\flagged']);
+  const session = await connect();
+  await session.openMailbox('INBOX');
+  const { seen, flagged } = (await session.fetchMetadata([1])).get(1)!;
+  assert.deepEqual({ seen, flagged }, { seen: true, flagged: true });
+  await session.close();
+});
+
+test('limit codes are read in any case', async (t) => {
+  const { server, connect, only } = await setup(t);
+  for (let i = 0; i < 4; i += 1) server.inbox.append(mail());
+  const session = await connect();
+  await session.openMailbox('INBOX');
+  for (const fault of [{ kind: 'omit', uids: [1, 2], code: 'messagelimit 2 3' }, { kind: 'omit', uids: [1, 2], code: 'Limit' }, { kind: 'reply', tagged: 'NO [MessageLimit 2] x' }] as Fault[]) {
+    only('UID SEARCH', (c) => (/1:4\b/.test(c.args) ? fault : undefined));
+    assert.deepEqual(await session.searchUids({ fromUid: 1, toUid: 4 }), [1, 2, 3, 4], JSON.stringify(fault));
+  }
+  await session.close();
+});
+
 test('missing UIDNEXT is derived, missing UIDVALIDITY is an error', async (t) => {
   const { server, connect, only } = await setup(t);
   server.inbox.append(mail(), { uid: 41 });
@@ -122,6 +145,7 @@ test('a server that ignores the size limit, drops or hangs is an error', async (
 test('login and TLS failures are told apart and send no credentials without trust', async (t) => {
   const refusals: [string, string][] = [
     ['NO [AUTHENTICATIONFAILED] x', 'auth_failed'], ['NO [UNAVAILABLE] x', 'auth_temporarily_refused'], ['NO [INUSE] x', 'auth_temporarily_refused'], ['NO nope', 'auth_failed'], ['NO [EXPIRED] x', 'auth_failed'],
+    ['NO [authenticationfailed] x', 'auth_failed'], ['NO [Unavailable] x', 'auth_temporarily_refused'],
   ];
   const plain = await setup(t);
   for (const [tagged, code] of refusals) {
@@ -145,6 +169,8 @@ test('login and TLS failures are told apart and send no credentials without trus
   silent.server.silent = true;
   await assert.rejects(silent.connect(), { code: 'timeout' });
   assert.equal(toSafeError(Object.assign(new Error('x'), { code: 'ECONNREFUSED' })).code, 'network_error');
+  // "Try again later" is not an answer about the message that was asked for.
+  assert.equal(toSafeError(Object.assign(new Error('x'), { code: 'ETHROTTLE', responseStatus: 'BAD' })).code, 'timeout');
 });
 
 test('an abort drops the connection and every pending call', async (t) => {

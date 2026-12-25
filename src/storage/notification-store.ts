@@ -23,10 +23,14 @@ export function insertAccountNotice(db: DatabaseSync, owner: Owner, channel: str
 }
 const authKey = (owner: Owner) => `auth:${owner.id}:${owner.generation}`;
 
-/** Rows that were `sending` may have been shown. They are sent once more, but only once (plan section 6.8). */
-export function recoverNotifications(db: DatabaseSync): void {
-  db.prepare("UPDATE notifications SET state = 'failed', reason = 'crash_exhausted' WHERE state = 'sending' AND crash_retried = 1").run();
-  db.prepare("UPDATE notifications SET state = 'pending', crash_retried = 1 WHERE state = 'sending'").run();
+/**
+ * Rows that were `sending` may have been shown. They are sent once more, but only once (plan section 6.8).
+ * Call before any work: at the start for all accounts, later for one with a new generation.
+ */
+export function recoverNotifications(db: DatabaseSync, accountId: string | null = null): void {
+  const interrupted = "state = 'sending' AND (?1 IS NULL OR account_id = ?1)";
+  db.prepare(`UPDATE notifications SET state = 'failed', reason = 'crash_exhausted' WHERE ${interrupted} AND crash_retried = 1`).run(accountId);
+  db.prepare(`UPDATE notifications SET state = 'pending', crash_retried = 1 WHERE ${interrupted}`).run(accountId);
 }
 
 interface Common { id: number; key: string; severity: Severity; accountLabel: string }

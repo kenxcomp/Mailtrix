@@ -6,7 +6,7 @@ import { MailtrixError } from '../domain/errors.ts';
 import type { Clock, CredentialStore, HttpTransport, LlmClientFactory } from '../domain/ports.ts';
 import type { Secret } from '../domain/secret.ts';
 import type { LlmProfile, LlmRequest } from '../domain/types.ts';
-import { parseAnswer } from './llm/answer.ts';
+import { parseAnswer, withoutKey } from './llm/answer.ts';
 import { mayRunHere, runsOnThisMachine } from './llm/locality.ts';
 import type { EgressState, Owner, TriageCheckpoint, TriageJob, TriageStore } from './ports.ts';
 import { buildPrompt } from './prompt.ts';
@@ -61,8 +61,7 @@ export class LlmRunner {
     const deadline = performance.now() + this.#deps.timings.totalMs;
     for (let attempt = 0; ; attempt += 1) {
       try {
-        const { text, profileId } = await this.#attempt(owner, job, signal, deadline);
-        return { answer: parseAnswer(text), profileId };
+        return await this.#attempt(owner, job, signal, deadline);
       } catch (error) {
         signal.throwIfAborted();
         const code = error instanceof MailtrixError ? error.code : null;
@@ -78,7 +77,7 @@ export class LlmRunner {
     }
   }
 
-  async #attempt(owner: Owner, job: TriageJob, signal: AbortSignal, deadline: number): Promise<{ text: string; profileId: string }> {
+  async #attempt(owner: Owner, job: TriageJob, signal: AbortSignal, deadline: number): Promise<RunResult> {
     const { store, http, createClient, timings, checkpoint } = this.#deps;
     for (let changes = 0; changes <= MAX_CHANGES; changes += 1) {
       await checkpoint('llm.before_authorize');
@@ -99,7 +98,8 @@ export class LlmRunner {
         throw new Fallback(result.why === 'limit' ? 'llm_daily_limit' : 'egress_denied');
       }
       await checkpoint('llm.after_authorize');
-      return { text: await createClient(profile, key, http).complete(result.request, limit), profileId: profile.id };
+      const text = await createClient(profile, key, http).complete(result.request, limit);
+      return { answer: withoutKey(parseAnswer(text), key), profileId: profile.id };
     }
     throw new MailtrixError('llm_unavailable', 'the model profile keeps changing');
   }

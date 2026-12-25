@@ -114,7 +114,7 @@ export class MailStore {
     });
   }
 
-  /** UIDs whose source could not be fetched. 0 means only seen inside a batch so far. */
+  /** UIDs that could not be fetched. 0 means only seen inside a batch so far. */
   failures(epochId: number): Map<number, number> {
     return new Map(this.#db.prepare('SELECT uid, failures FROM uid_failures WHERE epoch_id = ?').all(epochId)
       .map((r) => [Number(r['uid']), Number(r['failures'])]));
@@ -122,8 +122,8 @@ export class MailStore {
 
   recordFetchFailure(owner: Owner, epochId: number, uid: number, counts: boolean): Promise<void> {
     return this.#writer.run(owner, () => {
-      this.#db.prepare(`INSERT INTO uid_failures (epoch_id, uid, failures) VALUES (?, ?, 0)
-        ON CONFLICT (epoch_id, uid) DO UPDATE SET failures = failures + ?`).run(epochId, uid, counts ? 1 : 0);
+      this.#db.prepare(`INSERT INTO uid_failures (epoch_id, uid, failures) VALUES (?, ?, ?)
+        ON CONFLICT (epoch_id, uid) DO UPDATE SET failures = failures + excluded.failures`).run(epochId, uid, counts ? 1 : 0);
     });
   }
 

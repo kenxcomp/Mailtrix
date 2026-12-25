@@ -104,6 +104,56 @@ test('refused logins stop until the password changes and are announced once', as
   assert.equal((await engine.runOnce()).accounts[0]?.ok, true);
 });
 
+test('a new generation takes over the claimed job of its account only', async (t) => {
+  for (const change of ['password', 'resume'] as const) {
+    const s = await setup(t);
+    const model = await MockHttpServer.start();
+    t.after(() => model.stop());
+    await s.services.llm.add({ id: 'm', provider: 'openai-compatible', baseUrl: `${model.url}/v1`, model: 'm', runsLocally: true }, null);
+    const [a, other] = [await s.account('changed'), await s.account('other')];
+    for (const { id } of [a, other]) s.services.llm.assign(id, 'm');
+    const engine = await s.engine({ timings: { shutdownMs: 50 } });
+    await engine.runOnce();
+    a.send('one'); other.send('two');
+    model.reply = () => 'hang';
+    const interrupted = engine.runOnce({ force: true });
+    await eventually(() => model.requests.length === 2);
+    model.reply = () => ({ body: JSON.stringify({ choices: [{ message: { content: '{"category":"work","severity":"important","summary":"s","reason":"r"}' } }] }) });
+    if (change === 'password') await s.services.accounts.setPassword(a.id, new Secret(a.server.password));
+    else s.services.accounts.resume(a.id);
+    await engine.runOnce({ force: true });
+    const jobs = s.db().prepare('SELECT m.account_id id, j.state FROM triage_jobs j JOIN messages m ON m.id = j.message_id ORDER BY id').all().map((r) => ({ ...r }));
+    assert.deepEqual(jobs, [{ id: 'changed', state: 'done' }, { id: 'other', state: 'running' }], change);
+    assert.equal(s.notifier.delivered.length, 1);
+    await engine.stop();
+    await interrupted.catch(() => {});
+  }
+});
+
+test('a delivery in flight during a generation change is repeated once at most', async (t) => {
+  const s = await setup(t);
+  const a = await s.account();
+  const engine = await s.engine({ timings: { shutdownMs: 50 } });
+  await engine.runOnce();
+  a.send('one'); a.send('two');
+  const answers: ((value: 'sent') => void)[] = [];
+  s.notifier.outcome = () => new Promise((resolve) => { answers.push(resolve); });
+  const rows = () => s.db().prepare('SELECT state, reason, crash_retried FROM notifications ORDER BY id').all().map((r) => Object.values(r).join(':'));
+  const runs = [engine.runOnce({ force: true })];
+  for (const delivered of [1, 2]) {
+    await eventually(() => s.notifier.delivered.length === delivered);
+    s.services.accounts.resume(a.id);
+    // The old channel call ends late. It must change nothing any more.
+    setTimeout(() => answers[delivered - 1]!('sent'), 20);
+    if (delivered === 2) s.notifier.outcome = () => 'sent';
+    runs.push(engine.runOnce({ force: true }));
+  }
+  await runs.at(-1);
+  assert.deepEqual(s.notifier.delivered.map((n) => /one|two/.exec(n.body)?.[0]), ['one', 'one', 'two']);
+  assert.deepEqual(rows(), ['failed:crash_exhausted:1', 'sent::0']);
+  await Promise.allSettled(runs);
+});
+
 test('an unavailable keychain and network failures back off, a missing item waits for the user', async (t) => {
   const s = await setup(t);
   const a = await s.account();

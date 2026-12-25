@@ -120,7 +120,9 @@ test('fetch failures inside a batch are noted but not counted', async (t) => {
   assert.equal(store.failures(epoch.id).get(4), 0);
   await store.recordFetchFailure(owner, epoch.id, 4, true);
   assert.equal(store.failures(epoch.id).get(4), 1);
-  await store.commitBatch(owner, epoch, [item(4, 'k')]);
+  await store.recordFetchFailure(owner, epoch.id, 5, true);
+  assert.equal(store.failures(epoch.id).get(5), 1, 'the first failure counts when the message was loaded alone');
+  await store.commitBatch(owner, epoch, [item(4, 'k'), item(5, 'l')]);
   assert.equal(store.failures(epoch.id).size, 0);
 });
 
