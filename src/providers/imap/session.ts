@@ -3,11 +3,13 @@ import type { MailSession } from '../../domain/ports.ts';
 import type { MailboxSnapshot, MessageMeta } from '../../domain/types.ts';
 import { closeConnection, type FetchMessageObject, type ImapFlow } from './client.ts';
 import { toSafeError } from './errors.ts';
-import { compressUids } from './uid-set.ts';
+import { compressUids, expandUidSet } from './uid-set.ts';
 
 const METADATA_CHUNK = 500;
 /** Bound on the searches one limited range may be split into. */
 const MAX_SPLIT_SEARCHES = 500;
+/** Upper bound on UIDs accepted from one ESEARCH ALL response (matches imapflow's ceiling). */
+const MAX_ESEARCH_UIDS = 0x100_0000;
 
 /**
  * The read-only view of one connection. Only `EXAMINE`, `UID SEARCH`, `UID FETCH` with `BODY.PEEK` and
@@ -91,22 +93,34 @@ export class ImapSession implements MailSession {
     this.#limited = false;
     // SINCE compares only the date, in the server's time zone. One day earlier is always enough.
     const window = since ? { since: new Date(since.getTime() - 86_400_000) } : {};
+    const useEsearch = this.#client.capabilities.has('ESEARCH');
     let result: unknown;
     try {
-      result = await this.#client.search({ uid: `${from}:${to ?? '*'}`, ...window }, { uid: true, strict: true });
+      result = await this.#rawSearch({ uid: `${from}:${to ?? '*'}`, ...window }, useEsearch);
     } catch (error) {
       if (!this.#limited) throw toSafeError(error, this.#connectionError());
     }
     if (this.#limited) return null;
-    if (!Array.isArray(result)) throw new MailtrixError('protocol_error', 'the server refused the search');
-    return result as number[];
+    return readSearchResult(result, useEsearch);
   }
 
   async #highestUid(exists: number): Promise<number> {
     if (exists === 0) return 0;
-    const result = await this.#call(() => this.#client.search({ uid: '*' }, { uid: true, strict: true }));
-    if (!Array.isArray(result)) throw new MailtrixError('protocol_error', 'the server refused the search');
-    return Math.max(0, ...(result as number[]).slice(-10));
+    const useEsearch = this.#client.capabilities.has('ESEARCH');
+    const result = await this.#call(() => this.#rawSearch({ uid: '*' }, useEsearch));
+    const uids = readSearchResult(result, useEsearch);
+    return Math.max(0, ...uids.slice(-10));
+  }
+
+  /**
+   * Uses RFC 4731 ESEARCH `RETURN (ALL COUNT)` when advertised. Some servers (notably Apple iCloud)
+   * omit the untagged `* SEARCH` line for empty plain searches, which violates `strict` plain SEARCH;
+   * ESEARCH returns an explicit `COUNT 0`, so silent `OK` responses without any answer still fail.
+   */
+  #rawSearch(criteria: Record<string, unknown>, useEsearch: boolean): Promise<unknown> {
+    return useEsearch
+      ? this.#client.search(criteria, { uid: true, returnOptions: ['ALL', 'COUNT'] })
+      : this.#client.search(criteria, { uid: true, strict: true });
   }
 
   async #call<T>(fn: () => Promise<T>): Promise<T> {
@@ -116,6 +130,28 @@ export class ImapSession implements MailSession {
       throw toSafeError(error, this.#connectionError());
     }
   }
+}
+
+function readSearchResult(result: unknown, useEsearch: boolean): number[] {
+  if (!useEsearch) {
+    if (!Array.isArray(result)) throw new MailtrixError('protocol_error', 'the server refused the search');
+    return result as number[];
+  }
+  if (!result || typeof result !== 'object' || Array.isArray(result)) {
+    throw new MailtrixError('protocol_error', 'the server refused the search');
+  }
+  const { all, count } = result as { all?: unknown; count?: unknown };
+  if (typeof count !== 'number' || !Number.isInteger(count) || count < 0 || count > MAX_ESEARCH_UIDS) {
+    throw new MailtrixError('protocol_error', 'the server refused the search');
+  }
+  if (count === 0) {
+    if (all !== undefined) throw new MailtrixError('protocol_error', 'the server returned an inconsistent search');
+    return [];
+  }
+  if (typeof all !== 'string') throw new MailtrixError('protocol_error', 'the server returned an incomplete search');
+  const uids = expandUidSet(all, count);
+  if (!uids || uids.length !== count) throw new MailtrixError('protocol_error', 'the server returned an incomplete search');
+  return uids;
 }
 
 /** A server may split the items of one message over several rows. Each row reports what it has. */
