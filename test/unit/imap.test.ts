@@ -5,7 +5,7 @@ import { Secret } from '../../src/domain/secret.ts';
 import type { EngineTimings, ImapAccountConfig } from '../../src/domain/types.ts';
 import { toSafeError, UncodedLoginRefusal } from '../../src/providers/imap/errors.ts';
 import { createImapProvider } from '../../src/providers/imap/provider.ts';
-import { compressUids } from '../../src/providers/imap/uid-set.ts';
+import { compressUids, expandUidSet } from '../../src/providers/imap/uid-set.ts';
 import { selfSignedCert } from '../support/certs.ts';
 import { FakeImapServer, type Fault, type FakeCommand } from '../support/fake-imap.ts';
 import { mail } from '../support/mail.ts';
@@ -13,9 +13,9 @@ import { mail } from '../support/mail.ts';
 const pair = selfSignedCert();
 const DAY = 86_400_000;
 
-async function setup(t: test.TestContext, options: { security?: 'tls' | 'starttls'; hideStarttls?: boolean; timings?: EngineTimings; cert?: string | null } = {}) {
+async function setup(t: test.TestContext, options: { security?: 'tls' | 'starttls'; hideStarttls?: boolean; timings?: EngineTimings; cert?: string | null; extensions?: ('MOVE' | 'UIDPLUS' | 'SPECIAL-USE' | 'ESEARCH')[] } = {}) {
   const security = options.security ?? 'tls';
-  const server = await FakeImapServer.start({ security, ...pair, ...(options.hideStarttls ? { hideStarttls: true } : {}) });
+  const server = await FakeImapServer.start({ security, ...pair, ...(options.hideStarttls ? { hideStarttls: true } : {}), ...(options.extensions ? { extensions: options.extensions } : {}) });
   t.after(() => server.stop());
   const account = { host: server.host, port: server.port, tlsMode: security, trustedCertPem: options.cert === undefined ? pair.cert : options.cert, username: server.user } as ImapAccountConfig;
   const connect = (signal = new AbortController().signal) => createImapProvider(options.timings).connect(account, new Secret(server.password), signal);
@@ -23,9 +23,15 @@ async function setup(t: test.TestContext, options: { security?: 'tls' | 'starttl
   return { server, connect, only };
 }
 
-test('uid sets are compact', () => {
+test('uid sets are compact and expand strictly', () => {
   assert.equal(compressUids([7, 1, 2, 3, 3, 9, 10]), '1:3,7,9:10');
   assert.equal(compressUids([]), '');
+  assert.deepEqual(expandUidSet('1:3,7,10:9', 10), [1, 2, 3, 7, 9, 10]);
+  assert.equal(expandUidSet('', 10), null);
+  assert.equal(expandUidSet('0:3', 10), null);
+  assert.equal(expandUidSet('1:*', 10), null);
+  assert.equal(expandUidSet('1:5', 3), null);
+  assert.equal(expandUidSet('1:2:3', 10), null);
 });
 
 test('a session reads and sends only allowed commands', async (t) => {
@@ -185,5 +191,35 @@ test('an abort drops the connection and every pending call', async (t) => {
   await assert.rejects(pending, { code: 'network_error' });
   await assert.rejects(session.openMailbox('INBOX'));
   await assert.rejects(connect(AbortSignal.abort()), { code: 'network_error' });
+  await session.close();
+});
+
+test('ESEARCH handles empty results cleanly and rejects missing or mismatched answers', async (t) => {
+  const { server, connect, only } = await setup(t, { extensions: ['ESEARCH'] });
+  server.inbox.append(mail(), { uid: 10 });
+  server.inbox.append(mail(), { uid: 11 });
+  server.inbox.append(mail(), { uid: 15 });
+  const session = await connect();
+  assert.deepEqual(await session.openMailbox('INBOX'), { uidValidity: '1000', uidNext: 16, exists: 3 });
+  assert.deepEqual(await session.searchUids({ fromUid: 1 }), [10, 11, 15]);
+  // Apple iCloud returns ESEARCH COUNT 0 with no ALL item when a range matches nothing.
+  assert.deepEqual(await session.searchUids({ fromUid: 16 }), []);
+  assert.deepEqual(await session.searchUids({ fromUid: 1, toUid: 1 }), []);
+  // Still splits limited ranges under ESEARCH.
+  const span = (args: string) => { const m = /(\d+):(\d+|\*)/.exec(args); return m ? (m[2] === '*' ? 15 : Number(m[2])) - Number(m[1]) + 1 : 1; };
+  only('UID SEARCH', (c) => (span(c.args) > 4 ? { kind: 'reply', tagged: 'NO [LIMIT] too many' } : undefined));
+  assert.deepEqual(await session.searchUids({ fromUid: 10, toUid: 15 }), [10, 11, 15]);
+  // Silent OK without ESEARCH, missing ALL, mismatched COUNT, or contradictory ALL on COUNT 0 all fail.
+  for (const fault of [
+    { kind: 'reply', tagged: 'OK done' },
+    { kind: 'reply', untagged: ['ESEARCH UID ALL 10:11'], tagged: 'OK done' },
+    { kind: 'reply', untagged: ['ESEARCH UID COUNT 2'], tagged: 'OK done' },
+    { kind: 'reply', untagged: ['ESEARCH UID ALL 10:11 COUNT 3'], tagged: 'OK done' },
+    { kind: 'reply', untagged: ['ESEARCH UID ALL 10 COUNT 0'], tagged: 'OK done' },
+    { kind: 'reply', untagged: ['ESEARCH UID ALL 1:* COUNT 3'], tagged: 'OK done' },
+  ] as Fault[]) {
+    only('UID SEARCH', fault);
+    await assert.rejects(session.searchUids({ fromUid: 1 }), { code: 'protocol_error' }, JSON.stringify(fault));
+  }
   await session.close();
 });

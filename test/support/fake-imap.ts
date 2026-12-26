@@ -4,6 +4,7 @@
  */
 import net from 'node:net';
 import tls from 'node:tls';
+import { compressUids } from '../../src/providers/imap/uid-set.ts';
 
 export interface FakeMessage { uid: number; source: Buffer; internalDate: Date; flags: Set<string> }
 
@@ -82,7 +83,7 @@ export interface FakeImapOptions {
   /** With `starttls`: do not advertise or accept STARTTLS. */
   hideStarttls?: boolean;
   /** Default: none. */
-  extensions?: ('MOVE' | 'UIDPLUS' | 'SPECIAL-USE')[];
+  extensions?: ('MOVE' | 'UIDPLUS' | 'SPECIAL-USE' | 'ESEARCH')[];
 }
 
 export class FakeImapServer {
@@ -256,10 +257,20 @@ export class FakeImapServer {
         }
         case 'UID SEARCH': {
           if (!box) return finish('BAD no mailbox');
-          const match = compileSearch(args, box);
+          const ret = /^RETURN\s*\(([^)]*)\)\s*([\s\S]*)$/i.exec(args);
+          if (ret && !this.extensions.has('ESEARCH')) return finish('BAD ESEARCH not supported');
+          const match = compileSearch(ret ? ret[2]! : args, box);
           if (!match) return finish('BAD unsupported search');
           const uids = box.messages.filter((m) => match(m) && !omitted.has(m.uid)).map((m) => m.uid);
-          untagged(`SEARCH${uids.map((u) => ` ${u}`).join('')}`);
+          if (ret) {
+            const opts = ret[1]!.toUpperCase().split(/\s+/).filter(Boolean);
+            const parts: string[] = [];
+            if (opts.includes('ALL') && uids.length > 0) parts.push(`ALL ${compressUids(uids)}`);
+            if (opts.includes('COUNT')) parts.push(`COUNT ${uids.length}`);
+            untagged(`ESEARCH (TAG "${tag}") UID${parts.length ? ` ${parts.join(' ')}` : ''}`);
+          } else {
+            untagged(`SEARCH${uids.map((u) => ` ${u}`).join('')}`);
+          }
           return finish(`OK ${okCode}done`);
         }
         case 'UID FETCH': {
