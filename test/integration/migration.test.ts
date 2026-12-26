@@ -160,9 +160,12 @@ test('MIG-02 daemon removes the backup after fourteen days on the injected clock
   await syncOnce(r);
   assert.ok(existsSync(r.backup));
   const abort = new AbortController();
-  const daemon = runDaemon(r, abort.signal);
+  const started = Promise.withResolvers<void>();
+  const daemon = runDaemon({ ...r, logger: { log(_level, event) { if (event === 'daemon.started') started.resolve(); } } }, abort.signal);
   void daemon.catch(() => {});
   try {
+    // The time has to pass for the running daemon, not before it opens the home.
+    await Promise.race([started.promise, daemon.then(() => assert.fail('daemon exited unexpectedly'))]);
     await r.clock.advance(2 * 86400_000);
     await Promise.race([eventually(() => !existsSync(r.backup)), daemon.then(() => assert.fail('daemon exited unexpectedly'))]);
   } finally {

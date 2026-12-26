@@ -117,7 +117,7 @@ for (const reason of ['authorization_declined', 'bad_verification_code', 'expire
       assert.equal(oauth.tokenRequests().length, 0);
       return;
     }
-    const outcome = reason === 'approve' ? login : assert.rejects(login, { code: reason === 'deadline' ? 'timeout' : 'oauth_failed' });
+    const outcome = reason === 'approve' ? login : assert.rejects(login, { code: reason === 'deadline' || reason === 'expired_token' ? 'timeout' : 'oauth_failed' });
     void outcome.catch(() => {});
     const code = await Promise.race([offered.promise, outcome.then(() => assert.fail('device flow ended before prompt'))]);
     const deviceGrant = 'urn:ietf:params:oauth:grant-type:device_code';
