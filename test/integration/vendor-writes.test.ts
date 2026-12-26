@@ -11,11 +11,12 @@ import { mail } from '../support/mail.ts';
 import { backToInbox, vendorRig } from './vendor-harness.ts';
 import { bounded, code, outgoing } from './write-harness.ts';
 
-async function setup(t: TestContext, provider: 'gmail' | 'outlook', logger?: { log: (...args: unknown[]) => void }) {
+async function setup(t: TestContext, provider: 'gmail' | 'outlook', logger?: { log: (...args: unknown[]) => void }, label?: string) {
   const r = vendorRig(t, { timings: { operationTimeoutMs: 2_000, socketIdleTimeoutMs: 500 }, ...(logger && { logger, clock: new FakeClock(Date.now()) }) });
   const { api, oauth } = await (provider === 'gmail' ? r.gmail() : r.graph());
-  await r.add(oauth, api.address);
-  const first = api.deliver(mail({ subject: 'Thread subject', to: api.address, messageId: '<original@example.test>' }));
+  const labels = label !== undefined && 'createLabel' in api ? ['INBOX', api.createLabel(label)] : undefined;
+  await r.add(oauth, api.address, label === undefined ? {} : { mailboxes: ['INBOX', label] });
+  const first = api.deliver(mail({ subject: 'Thread subject', to: api.address, messageId: '<original@example.test>' }), labels && { labels });
   const engine = await r.engine(logger ? { logger } : {});
   assert.ok((await engine.runOnce({ force: true })).accounts[0]?.ok);
   const id = String(r.rows("SELECT id FROM messages WHERE subject = 'Thread subject'")[0]?.id);
@@ -125,6 +126,20 @@ for (const [id, provider] of [['WGMAIL-01', 'gmail'], ['WGRAPH-01', 'outlook']] 
     assert.ok(api.messages.has(first.id));
   });
 }
+
+test('WGMAIL-01 mail that was archived after the request is left alone, although it keeps a synced label', bounded, async (t) => {
+  const r = await setup(t, 'gmail', undefined, 'Work');
+  const { api, first, services: { mail: actions } } = r;
+  assert.ok('createLabel' in api && 'labels' in first);
+  api.createLabel('Later');
+  assert.equal(r.rows('SELECT DISTINCT epoch_id FROM message_locations WHERE message_id = ?', Number(r.id)).length, 2);
+  const requests = [actions.label(r.id, 'Later'), actions.quarantine(r.id), actions.delete(r.id)];
+  api.removeLabels(first.id, 'INBOX');
+  const before = [...first.labels];
+  for (const { approvalId } of requests) assert.equal((await r.approve(approvalId)).outcome, 'gone');
+  assert.deepEqual(r.mutations(), []);
+  assert.deepEqual([...first.labels], before);
+});
 
 for (const [id, provider, endpoint] of [['WGMAIL-01', 'gmail', '/messages/send'], ['WGRAPH-01', 'outlook', '/sendMail']] as const) {
   test(`${id} certain status and unclear response faults never duplicate a send`, bounded, async (t) => {
