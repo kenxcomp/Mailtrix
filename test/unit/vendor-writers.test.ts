@@ -116,7 +116,7 @@ test('Gmail: what each action does to mail that was moved since the decision, or
   const none = { label: 'gone', archive: 'gone', quarantine: 'gone', trash: 'gone' };
   // Outside the inbox is where an archive would bring it.
   const outside = { ...none, archive: 'already_done' };
-  const cases: [string, boolean | null, string[], string[], typeof all][] = [
+  const cases: [string, boolean, string[], string[], typeof all][] = [
     ['unchanged', true, ['INBOX'], ['INBOX'], all],
     ['unchanged outside the inbox', false, ['Work', 'Other'], ['Work', 'Other'], { ...all, archive: 'already_done' }],
     ['only labels changed', true, ['INBOX', 'Work'], ['INBOX', 'Else'], all],
@@ -125,8 +125,6 @@ test('Gmail: what each action does to mail that was moved since the decision, or
     ['left the inbox', true, ['INBOX', 'Work'], ['Work'], outside],
     ['left the inbox and has the label that was asked for', true, ['INBOX', 'Work'], ['Work', 'L1'], outside],
     ['entered the inbox', false, ['Work'], ['INBOX', 'Work'], none],
-    ['inbox unknown, in it now', null, ['Work'], ['INBOX', 'Work'], all],
-    ['inbox unknown, no label left', null, ['Work'], ['Else'], outside],
     // Trash and spam keep the labels of the user, but the message is in no mailbox any more.
     ['spam', true, ['INBOX', 'Work'], ['Work', 'SPAM'], { ...none, quarantine: 'already_done' }],
     ['spam and the inbox', true, ['INBOX'], ['INBOX', 'SPAM'], none],

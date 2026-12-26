@@ -3,7 +3,7 @@ import test from 'node:test';
 import type { RemoteTarget } from '../../src/domain/contracts/write-schemas.ts';
 import { isMoved } from '../../src/domain/place.ts';
 
-const gmail = (inbox: boolean | null, ...places: string[]): RemoteTarget => ({ provider: 'gmail', id: 'm', places, inbox });
+const gmail = (inbox: boolean, ...places: string[]): RemoteTarget => ({ provider: 'gmail', id: 'm', places, inbox });
 const outlook = (...places: string[]): RemoteTarget => ({ provider: 'outlook', id: 'm', places });
 const imap = (...locations: [string, number, string?][]): RemoteTarget => ({ provider: 'imap', locations: locations.map(([mailbox, uid, uidValidity = '1']) => ({ mailbox, uidValidity, uid })), destination: 'Junk' });
 
@@ -18,9 +18,8 @@ test('what counts as moved', () => {
     ['one of the labels outside the inbox', gmail(false, 'Work', 'Other'), gmail(false, 'Other', 'Else'), false],
     ['none of the labels outside the inbox', gmail(false, 'Work'), gmail(false, 'Else'), true],
     ['in no mailbox, as spam or trash', gmail(false, 'Work'), gmail(false), true],
-    ['inbox not known then', gmail(null, 'Work'), gmail(true, 'INBOX', 'Work'), false],
-    ['inbox not known now', gmail(false, 'Work'), gmail(null, 'Work'), false],
-    ['inbox not known and no label left', gmail(null, 'Work'), gmail(true, 'INBOX'), true],
+    ['left the inbox and has the same label, though the inbox is not synced', gmail(true, 'Work'), gmail(false, 'Work'), true],
+    ['no synced label in the inbox', gmail(true), gmail(true), false],
     ['the same folder', outlook('in'), outlook('in'), false],
     ['one of two folders', outlook('in', 'work'), outlook('work'), false],
     ['another folder', outlook('in'), outlook('junk'), true],

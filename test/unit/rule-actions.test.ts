@@ -268,6 +268,32 @@ test('an open request for the place that the mail has left is not the question a
   assert.deepEqual([await approve(old.approvalId), await approve(String(fresh)), f.folder('Junk')], ['gone', 'done', 1]);
 });
 
+test('an open request for a Junk folder that is no longer the one of the account is not the question about the new one', async (t) => {
+  const f = await setup(t);
+  await f.rule('danger', { min_security_level: 'high' }, { quarantine: true });
+  let answer = 'NO later';
+  f.server.fault = ({ name, args }) => (name === 'UID MOVE' && args.includes('Junk') ? { kind: 'reply', tagged: answer } : undefined);
+  await f.pass({ subject: 'bad', ...MALWARE });
+  const old = f.services.mail.quarantine('1');
+  // The old folder has vanished, and the user names another one.
+  answer = 'NO [TRYCREATE] no such folder';
+  f.server.mailbox('Quarantine');
+  await f.services.accounts.setFolder('a', 'junk', 'Quarantine');
+  const requests = () => f.db.prepare('SELECT id, actor, content_json FROM approval_requests ORDER BY created_at, actor').all()
+    .map((row) => ({ id: String(row['id']), actor: row['actor'], to: (JSON.parse(String(row['content_json'])) as { target: { destination: string } }).target.destination }));
+  assert.deepEqual([f.operations(), requests()], [['quarantine pending'], [{ id: old.approvalId, actor: 'cli', to: 'Junk' }]]);
+  f.clock.advance(60_000);
+  await f.pass();
+  assert.deepEqual(f.operations(), ['quarantine failed:mailbox_missing']);
+  for (let i = 0; i < 2; i += 1) {
+    assert.deepEqual(requests().map(({ actor, to }) => `${actor} ${to}`), ['cli Junk', 'daemon Quarantine']);
+    await f.pass();
+  }
+  const fresh = requests().find(({ actor }) => actor === 'daemon')!;
+  const { outcome } = await f.services.approvals.approve(fresh.id, async ({ payloadSha256 }) => payloadSha256.slice(0, 6));
+  assert.deepEqual([outcome, f.folder('Quarantine'), f.folder('INBOX')], ['done', 1, 0]);
+});
+
 test('one decision whether a failed quarantine still needs a question, for every fate of the requests before it and after it', async (t) => {
   // Without the policy nothing is asked by itself.
   const f = await setup(t, { policy: 'drafts_only' });
@@ -276,9 +302,11 @@ test('one decision whether a failed quarantine still needs a question, for every
   const targetAt = (place: Place) => {
     const { target } = targetOf(f.db, { provider: 'imap' }, readWriteSettings(f.db, 'a'), readSource(f.db, 1)!, { action: 'quarantine' });
     assert.ok(target.provider === 'imap' && target.locations.length === 1);
+    if (place === 'other folder') return { ...target, destination: 'Old junk' };
     return place === 'same' ? target : { ...target, locations: [{ ...target.locations[0]!, mailbox: 'Work' }] };
   };
-  type Place = 'same' | 'other';
+  /** Compared with the present target: from another place, or into another Junk folder. */
+  type Place = 'same' | 'other' | 'other folder';
   type Fate = 'open' | 'rejected' | OperationOutcome | 'running' | null;
   /** `expires` counts only while there is no decision. */
   const request = (place: Place, at: number, fate: Fate, expires = 9_000) => {
@@ -307,7 +335,7 @@ test('one decision whether a failed quarantine still needs a question, for every
     } finally { f.db.exec('ROLLBACK'); }
   };
   const nothing = () => {};
-  const cases: [string, (place: Place) => [before: () => void, after: () => void], Record<Place, boolean>][] = [
+  const cases: [string, (place: Place) => [before: () => void, after: () => void], Record<'same' | 'other', boolean> & Partial<Record<Place, boolean>>][] = [
     ['no request', () => [nothing, nothing], { same: true, other: true }],
     ['open from before', (p) => [() => request(p, 500, 'open'), nothing], { same: false, other: true }],
     ['ran out before the failure', (p) => [() => request(p, 500, 'open', 800), nothing], { same: true, other: true }],
@@ -322,22 +350,24 @@ test('one decision whether a failed quarantine still needs a question, for every
     ]),
     ['approved before, failed', (p) => [() => request(p, 500, 'failed:protocol_error'), nothing], { same: true, other: true }],
     ['approved after, failed', (p) => [nothing, () => request(p, 1_200, 'failed:protocol_error')], { same: false, other: true }],
-    // For the present place the server has said that the mail is not there: the next sync comes first.
-    ['approved before, gone', (p) => [() => request(p, 500, 'gone'), nothing], { same: false, other: true }],
-    ['approved after, gone', (p) => [nothing, () => request(p, 1_200, 'gone')], { same: false, other: true }],
+    // For the present place the server has said that the mail is not there, wherever it was to go: the next sync comes first.
+    ['approved before, gone', (p) => [() => request(p, 500, 'gone'), nothing], { same: false, other: true, 'other folder': false }],
+    ['approved after, gone', (p) => [nothing, () => request(p, 1_200, 'gone')], { same: false, other: true, 'other folder': false }],
     ['the question was refused', () => [nothing, () => refuse('quarantine')], { same: false, other: false }],
     ['a question from before was refused', () => [() => refuse('quarantine'), nothing], { same: true, other: true }],
     ['a draft was refused', () => [nothing, () => refuse('save_draft')], { same: true, other: true }],
     ['the mail is in no mailbox', () => [nothing, () => f.db.exec('UPDATE message_locations SET removed_at = 1')], { same: false, other: false }],
     ['no Junk folder is known, which the attempt to ask will log', () => [nothing, () => f.db.exec("UPDATE accounts SET folders_json = '{}'")], { same: true, other: true }],
   ];
-  for (const [name, state, expected] of cases) for (const place of ['same', 'other'] as const) {
+  for (const [name, state, expected] of cases) for (const place of ['same', 'other', 'other folder'] as const) {
     const [before, after] = state(place);
-    assert.equal(asks('failed:timeout', 'same', before, after), expected[place], `${name}, ${place} place`);
+    // Another folder is as good as another place, unless the case says otherwise.
+    const needed = expected[place] ?? expected.other;
+    assert.equal(asks('failed:timeout', 'same', before, after), needed, `${name}, ${place}`);
     // It was not there, but a sync has found it elsewhere since.
-    assert.equal(asks('gone', 'other', before, after), expected[place], `${name}, ${place} place, gone from another one`);
+    assert.equal(asks('gone', 'other', before, after), needed, `${name}, ${place}, gone from another place`);
     if (name.startsWith('no Junk')) continue;
-    assert.equal(asks('gone', 'same', before, after), false, `${name}, ${place} place, gone from the present one`);
+    for (const from of ['same', 'other folder'] as const) assert.equal(asks('gone', from, before, after), false, `${name}, ${place}, gone from the present place, ${from}`);
   }
 });
 

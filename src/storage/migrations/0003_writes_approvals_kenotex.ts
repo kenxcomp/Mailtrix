@@ -37,8 +37,16 @@ ALTER TABLE messages ADD COLUMN reply_to_address TEXT;
 ALTER TABLE messages ADD COLUMN references_json TEXT CHECK (references_json IS NULL OR json_type(references_json) = 'array');
 
 -- Whether Gmail has the message in the inbox, which need not be synced. The same in every row of the message; null for
--- Outlook, and until the message is looked at again after the upgrade.
+-- Outlook, and until the state of the message is read.
 ALTER TABLE remote_items ADD COLUMN in_inbox INTEGER CHECK (in_inbox IN (0,1));
+-- For mail that the last sync found in the inbox it is known. The next sync reads the state of all other mail that is in
+-- a label or waits to be loaded into one, which leaves stored mail visible and loads none of it again.
+WITH gmail AS (SELECT b.account_id, b.path, i.epoch_id, i.remote_id, i.state FROM accounts a JOIN mailboxes b ON b.account_id = a.id
+  JOIN remote_items i ON i.epoch_id = b.current_epoch_id WHERE a.provider = 'gmail')
+UPDATE remote_items SET in_inbox = 1 WHERE (epoch_id, remote_id) IN (SELECT g.epoch_id, g.remote_id
+  FROM gmail inbox JOIN gmail g ON g.account_id = inbox.account_id AND g.remote_id = inbox.remote_id WHERE inbox.path = 'INBOX' AND inbox.state IN ('stored','pending'));
+UPDATE remote_items SET state = 'check' WHERE in_inbox IS NULL AND state IN ('stored','pending')
+  AND epoch_id IN (SELECT b.current_epoch_id FROM mailboxes b JOIN accounts a ON a.id = b.account_id WHERE a.provider = 'gmail');
 
 ALTER TABLE notifications ADD COLUMN topic TEXT CHECK (topic IS NULL OR (kind = 'system' AND topic IN ('quarantined','quarantine_failed','approval_waiting')));
 ALTER TABLE notifications ADD COLUMN topic_json TEXT CHECK (topic_json IS NULL OR json_type(topic_json) = 'object');

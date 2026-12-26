@@ -115,9 +115,8 @@ test('every row of a message has what the last state said about the inbox, which
     const [work] = f.epochs as [number];
     const inbox = () => wasInInbox(f.db, 'a', 'mail');
     const hear = () => f.page(work, [{ id: 'mail', state: null }]);
-    assert.equal(inbox(), null);
     await hear();
-    assert.equal(inbox(), null, 'nobody has asked for its state yet');
+    assert.equal(inbox(), false, 'nobody has asked for its state yet');
     await f.store.settle(f.account, 'mail', state(DAY, 'Work'));
     await f.finishCycle();
     assert.equal(inbox(), false);
@@ -139,7 +138,7 @@ test('every row of a message has what the last state said about the inbox, which
     await f.page(work, []);
     assert.deepEqual(f.store.toCheck('a').map(({ remoteId }) => remoteId), ['mail']);
     await f.store.settle(f.account, 'mail', null);
-    assert.equal(inbox(), null, 'it does not exist any more');
+    assert.equal(inbox(), false, 'it does not exist any more');
   });
   await t.test('three mailboxes', async (t) => {
     const f = await setup(t, ['INBOX', 'A', 'B']);
@@ -155,7 +154,7 @@ test('every row of a message has what the last state said about the inbox, which
     assert.deepEqual([inbox, a, b].map((epoch) => f.store.row(epoch, 'mail')?.state), ['skipped', 'pending', 'absent']);
     assert.deepEqual(facts(f, 'mail'), [1, 1, 1]);
     await f.store.settle(f.account, 'mail', { ...state(2 * DAY, 'A'), inInbox: null });
-    assert.deepEqual([facts(f, 'mail'), wasInInbox(f.db, 'a', 'mail')], [[null, null, null], null], 'a provider for which it means nothing');
+    assert.deepEqual([facts(f, 'mail'), wasInInbox(f.db, 'a', 'mail')], [[null, null, null], false], 'a provider for which it means nothing');
   });
 });
 

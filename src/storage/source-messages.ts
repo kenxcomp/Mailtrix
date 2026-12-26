@@ -30,8 +30,7 @@ export function messagePlaces(db: DatabaseSync, id: number): MessagePlace[] {
     ORDER BY b.path <> 'INBOX', b.path, l.uid`).all(id).map((r) => ({ mailbox: String(r['path']), uidValidity: String(r['uid_validity']), uid: Number(r['uid']), remoteId: r['remote_mailbox_id'] as string | null }));
 }
 
-/** Whether the message was in the inbox when Gmail was last asked, or null if that is not known. A row that waits for its first look knows nothing yet. */
-export function wasInInbox(db: DatabaseSync, accountId: string, remoteId: string): boolean | null {
-  const known = db.prepare('SELECT max(i.in_inbox) AS known FROM mailboxes b JOIN remote_items i ON i.epoch_id = b.current_epoch_id WHERE b.account_id = ? AND i.remote_id = ?').get(accountId, remoteId)!['known'];
-  return known === null ? null : known === 1;
+/** Whether Gmail said that the message is in the inbox when it was last asked. False also if that is not known. */
+export function wasInInbox(db: DatabaseSync, accountId: string, remoteId: string): boolean {
+  return db.prepare('SELECT 1 FROM mailboxes b JOIN remote_items i ON i.epoch_id = b.current_epoch_id WHERE b.account_id = ? AND i.remote_id = ? AND i.in_inbox = 1 LIMIT 1').get(accountId, remoteId) !== undefined;
 }

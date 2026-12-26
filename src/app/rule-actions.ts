@@ -84,8 +84,8 @@ function queue(db: DatabaseSync, source: SourceMessage, kind: Queued, rule: Stor
 /**
  * Whether the user is still to be asked about dangerous mail that a rule could not put in quarantine (`failed` is that
  * operation). Not if any request was rejected or has done it or may have; not if there was a question about the present
- * place after the failure or one is open; not if the question could not be made. And not yet while the last word of the
- * server is that the mail is not where the database has it: the next sync changes the place.
+ * place and Junk folder after the failure or one is open; not if the question could not be made. And not yet while the
+ * last word of the server is that the mail is not where the database has it: the next sync changes the place.
  */
 export function needsQuestion(db: DatabaseSync, failed: Operation, now: number): boolean {
   const source = readSource(db, failed.messageId!)!;
@@ -97,14 +97,19 @@ export function needsQuestion(db: DatabaseSync, failed: Operation, now: number):
   // It cannot be asked for either, and the attempt to do so leaves a refusal in the log.
   if (!present) return true;
   if (present.provider === 'imap' && present.locations.length === 0) return false;
-  const isPresent = (target: RemoteTarget) => !isMoved(target, present);
-  if (failed.outcome === 'gone' && isPresent(moveParams.parse(failed.params).target)) return false;
+  if (failed.outcome === 'gone' && !isMoved(moveParams.parse(failed.params).target, present)) return false;
   return !requests.some(({ request, status }) => {
-    const answers = status.state === 'pending' || request.created_at >= failed.finishedAt! || status.outcome === 'gone';
-    const seen = answers ? intactContent(request) : null;
-    return seen?.action === 'quarantine' && isPresent(seen.content.target);
+    const isGone = status.outcome === 'gone';
+    if (!isGone && status.state !== 'pending' && request.created_at < failed.finishedAt!) return false;
+    const seen = intactContent(request);
+    if (seen?.action !== 'quarantine' || isMoved(seen.content.target, present)) return false;
+    // A place that was wrong is wrong for every destination.
+    return isGone || destinationOf(seen.content.target) === destinationOf(present);
   });
 }
+
+/** Only an IMAP account has a Junk folder that the user can change. */
+const destinationOf = (target: RemoteTarget): string | null => (target.provider === 'imap' ? target.destination : null);
 
 /** Where the message would be moved from now, or null if that is not possible. */
 function quarantineTarget(db: DatabaseSync, source: SourceMessage): RemoteTarget | null {

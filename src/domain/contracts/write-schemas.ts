@@ -30,8 +30,8 @@ export const remoteTargetSchema = z.discriminatedUnion('provider', [
   }),
   z.strictObject({
     provider: z.literal('gmail'), id: z.string(), places,
-    /** Whether the message was in the inbox, as Gmail said at the last sync; null if it is not known, as for mail from before the upgrade. */
-    inbox: z.boolean().nullable(),
+    /** Whether the message was in the inbox, as Gmail said at the last sync. Not known counts as outside, so that mail in the inbox is then left alone. */
+    inbox: z.boolean(),
   }),
   z.strictObject({ provider: z.literal('outlook'), id: z.string(), places }),
 ]);
