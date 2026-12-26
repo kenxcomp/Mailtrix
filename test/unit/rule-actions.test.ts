@@ -10,6 +10,7 @@ import type { WritePolicy } from '../../src/domain/contracts/writes.ts';
 import { MailtrixError } from '../../src/domain/errors.ts';
 import { formatNotification } from '../../src/notify/format.ts';
 import { getAccount } from '../../src/storage/accounts.ts';
+import { writeAudit } from '../../src/storage/audit.ts';
 import { claimDraft, insertDraft } from '../../src/storage/drafts.ts';
 import { NoticeSearch } from '../../src/storage/notices.ts';
 import { failedQuarantines } from '../../src/storage/operations.ts';
@@ -239,6 +240,21 @@ test('a request that ran out before the quarantine failed was no answer, so the 
   const { finished_at: failedAt } = f.db.prepare('SELECT finished_at FROM operations').get()!;
   const asks = (now: number) => failedQuarantines(f.db, 'a', 0, now);
   assert.deepEqual([asks(Number(failedAt)), asks(Number(failedAt) + LIMITS.approvalLongMs + 1)], [[], []], 'open, then run out');
+});
+
+test('only a refused question about the quarantine ends the asking, not a refused draft for the same mail', async (t) => {
+  for (const [kind, asked] of [['save_draft', ['quarantine daemon 1']], ['quarantine', []]] as const) {
+    await t.test(kind, async (t) => {
+      const f = await setup(t);
+      await f.rule('danger', { min_security_level: 'high' }, { quarantine: true });
+      f.server.fault = ({ name }) => (name === 'UID MOVE' ? { kind: 'reply', tagged: 'NO refused' } : undefined);
+      await f.pass({ subject: 'bad', ...MALWARE });
+      writeAudit(f.db, { at: 1, actor: 'daemon', event: 'request.refused', accountId: 'a', messageId: 1, outcome: 'failed:conflict', detail: { kind } });
+      f.clock.advance(LIMITS.quarantineWaitMs + 1);
+      await f.pass();
+      assert.deepEqual([f.operations(), f.requests()], [['quarantine failed:timeout'], asked]);
+    });
+  }
 });
 
 test('an operation of a rule that died in its last attempt does not keep a new one from being made', async (t) => {

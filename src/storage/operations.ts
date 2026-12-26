@@ -178,7 +178,7 @@ export function failedQuarantines(db: DatabaseSync, accountId: string, since: nu
       AND NOT EXISTS (SELECT 1 FROM approval_requests q LEFT JOIN approval_decisions d ON d.request_id = q.id
         WHERE q.account_id = o.account_id AND q.target_message_id = o.message_id AND q.action = 'quarantine'
           AND (d.request_id IS NOT NULL OR q.expires_at > ? OR q.created_at >= o.finished_at))
-      AND NOT EXISTS (SELECT 1 FROM audit_log l WHERE l.event = 'request.refused' AND l.message_id = o.message_id AND l.actor = 'daemon')
+      AND NOT EXISTS (SELECT 1 FROM audit_log l WHERE l.event = 'request.refused' AND l.message_id = o.message_id AND l.actor = 'daemon' AND json_extract(l.detail_json, '$.kind') = 'quarantine')
     ORDER BY o.id`).all(accountId, since, now).map((row) => Number(row['message_id']));
 }
 
