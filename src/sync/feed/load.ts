@@ -1,21 +1,36 @@
 import { LIMITS } from '../../domain/contracts/limits.ts';
 import type { FeedContext } from './cycle.ts';
+import { latestFailureLast } from './failures.ts';
 import type { LoadedMessage, PendingMessage } from './ports.ts';
 
-/** Loads what waits, oldest first. Returns false when the budget of the cycle or a stop ended it before the last message. */
-export async function loadPending(context: FeedContext): Promise<boolean> {
-  const { deps, account, memory } = context;
-  const waiting = deps.store.toLoad(account.id);
-  const failedBefore = (message: PendingMessage) => message.failures > 0 || memory.failed.has(message.remoteId);
-  const batches = new Batches(context);
-  for (const message of waiting.filter((m) => !failedBefore(m))) if (!(await batches.add(message))) return false;
-  await batches.flush();
-  // One at a time, so that none of them takes others with it.
-  for (const message of waiting.filter(failedBefore)) {
-    if (!(await batches.add(message))) return false;
-    await batches.flush();
+/**
+ * Loads what waits, oldest first. Both steps share the budget of the cycle, and return false when that or a stop ended
+ * them before the last message.
+ */
+export class Loader {
+  readonly #context: FeedContext;
+  readonly #batches: Batches;
+  constructor(context: FeedContext) { this.#context = context; this.#batches = new Batches(context); }
+
+  /** Everything that did not fail before. */
+  async loadFresh(): Promise<boolean> {
+    for (const message of this.#waiting()) if (!this.#failedBefore(message) && !(await this.#batches.add(message))) return false;
+    await this.#batches.flush();
+    return true;
   }
-  return true;
+
+  /** What is left. What failed before comes last and one at a time, so that none of them takes others with it. */
+  async loadRest(): Promise<boolean> {
+    if (!(await this.loadFresh())) return false;
+    for (const message of latestFailureLast(this.#waiting(), this.#context.memory.failed)) {
+      if (!(await this.#batches.add(message))) return false;
+      await this.#batches.flush();
+    }
+    return true;
+  }
+
+  #waiting(): PendingMessage[] { return this.#context.deps.store.toLoad(this.#context.account.id); }
+  #failedBefore({ remoteId, failures }: PendingMessage): boolean { return failures > 0 || this.#context.memory.failed.has(remoteId); }
 }
 
 class Batches {

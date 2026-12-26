@@ -68,6 +68,9 @@ test('a time the server asked for outlasts the backoff and a wake from sleep', (
   assert.equal(statusAfterFailure(ok, { ...failure, committed: true }, 1000, 0.5).failures, 1);
   assert.deepEqual([statusAfterWake(asked, 2000).nextAttemptAt, statusAfterWake(asked, 2000).state], [3_601_000, 'backoff']);
   assert.deepEqual([statusAfterWake(asked, 3_601_000).nextAttemptAt, statusAfterWake(asked, 3_601_000).state], [null, 'ok']);
+  // Set back by days: no server can have asked for that. A whole day is still possible.
+  const longest = { ...asked, nextAttemptAt: 86_401_000, retryAfterUntil: 86_401_000 };
+  assert.deepEqual([statusAfterWake(longest, 1000).nextAttemptAt, statusAfterWake(longest, 999).nextAttemptAt, statusAfterWake(longest, 999).state], [86_401_000, null, 'ok']);
   const refused = statusAfterFailure(ok, { code: 'auth_temporarily_refused', uncodedLoginRefusal: false }, 1000, 0.5);
   assert.equal(statusAfterWake(refused, 2000), refused);
 });

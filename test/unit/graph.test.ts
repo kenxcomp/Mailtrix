@@ -133,3 +133,64 @@ test('an account that has to wait still triages and notifies in a forced run', a
   assert.equal(f.graph.host.requests.length, requests);
   assert.deepEqual([f.notifier.delivered.length, channels.webhook.requests.length], [1, 1]);
 });
+
+test('a 503 with Retry-After for one message makes the whole account wait', async (t) => {
+  for (const kind of ['state', 'source']) {
+    const f = await graphHome(t);
+    const engine = await f.engine();
+    await engine.runOnce();
+    const [first] = ['one', 'two'].map((subject) => f.graph.deliver(mail({ subject })));
+    const asks = ({ url }: { url: URL }) => url.pathname.endsWith(`/messages/${encodeURIComponent(first!.id)}${kind === 'source' ? '/$value' : ''}`);
+    f.graph.host.intercept = (request) => (asks(request) ? graphFailure(503, 'ServiceUnavailable', { 'retry-after': '7200' }) : undefined);
+    const forced = async () => (await engine.runOnce({ force: true })).accounts[0];
+    assert.equal((await forced())?.errorCode, 'network_error');
+    assert.equal(f.graph.host.count(asks), 1);
+    assert.equal(asks(f.graph.host.requests.at(-1)!), true);
+    assert.deepEqual(f.rows('SELECT retry_after_until FROM account_status'), [String(f.clock.now().getTime() + 7_200_000)]);
+    assert.deepEqual(f.rows('SELECT max(failures) FROM remote_items'), ['0']);
+
+    const requests = f.net.sent.length;
+    await f.clock.advance(7_199_000);
+    assert.deepEqual(await forced(), { accountId: 'a', ok: false, errorCode: 'network_error', stored: 0 });
+    assert.equal(f.net.sent.length, requests);
+    f.graph.host.intercept = () => undefined;
+    await f.clock.advance(1_000);
+    assert.equal((await forced())?.ok, true);
+    assert.deepEqual(f.visible().sort(), ['one', 'two']);
+    assert.equal(f.status(), 'ok -');
+  }
+});
+
+test('a clock that is set back does not prolong the time to wait', async (t) => {
+  const f = await graphHome(t);
+  const engine = await f.engine();
+  const failWith = (retryAfter: number | null) => { f.graph.host.intercept = () => graphFailure(503, 'ServiceUnavailable', retryAfter === null ? {} : { 'retry-after': String(retryAfter) }); };
+  const untilNextAttempt = () => f.rows('SELECT next_attempt_at FROM account_status').map((at) => Number(at) - f.clock.now().getTime())[0];
+  // A Retry-After holds back a forced run too, a backoff only an ordinary one.
+  for (const [retryAfter, force] of [[7200, true], [7200, false], [null, false]] as const) {
+    failWith(retryAfter);
+    await f.clock.advance(HOUR);
+    await engine.runOnce({ force: true });
+    await f.clock.advance(-3 * 24 * HOUR);
+    f.graph.host.intercept = () => undefined;
+    assert.equal(untilNextAttempt()! > 2 * 24 * HOUR, true);
+    assert.deepEqual(await engine.runOnce({ force }), { accounts: [{ accountId: 'a', ok: true, errorCode: null, stored: 0 }] });
+    // The poll interval is kept in memory, by the same clock.
+    await f.clock.advance(-3 * 24 * HOUR);
+    assert.equal((await engine.runOnce()).accounts.length, 1);
+  }
+
+  failWith(24 * 3600);
+  await engine.runOnce({ force: true });
+  assert.equal(untilNextAttempt(), 24 * HOUR);
+  f.graph.host.intercept = () => undefined;
+  const requests = f.net.sent.length;
+  for (const wait of [0, 24 * HOUR - 1]) {
+    await f.clock.advance(wait);
+    assert.equal((await engine.runOnce({ force: true })).accounts[0]?.errorCode, 'network_error');
+    assert.deepEqual(await engine.runOnce(), { accounts: [] });
+  }
+  assert.equal(f.net.sent.length, requests);
+  await f.clock.advance(1);
+  assert.equal((await engine.runOnce()).accounts[0]?.ok, true);
+});

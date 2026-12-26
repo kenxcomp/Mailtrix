@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { createContentParser, type ContentParser } from '../content/parser.ts';
 import type { ErrorCode, OAuthProviderKind } from '../domain/contracts/enums.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
+import { dueTime } from '../domain/deadline.ts';
 import { MailtrixError } from '../domain/errors.ts';
 import type { Clock, CredentialStore, Logger, MailProviderAdapter, SecurityAnalyzer } from '../domain/ports.ts';
 import type { AccountConfig, AccountCycleReport, ImapAccountConfig, OAuthAccountConfig } from '../domain/types.ts';
@@ -70,13 +71,14 @@ export class AccountWorker {
   dueAt(): number | null {
     const status = getStatus(this.#context.db, this.owner.id);
     if (needsUser(status.state)) return null;
-    return status.nextAttemptAt ?? this.#nextPollAt;
+    return dueTime(status.nextAttemptAt ?? this.#nextPollAt, this.#context.clock.now().getTime());
   }
 
   /** The report of an account whose server asked to wait and is not to be reached before that time, or null. */
   heldBack(): AccountCycleReport | null {
     const { errorCode, retryAfterUntil } = getStatus(this.#context.db, this.owner.id);
-    if (!retryAfterUntil || retryAfterUntil <= this.#context.clock.now().getTime()) return null;
+    const now = this.#context.clock.now().getTime();
+    if (!retryAfterUntil || dueTime(retryAfterUntil, now) <= now) return null;
     return { accountId: this.owner.id, ok: false, errorCode: (errorCode ?? 'rate_limited') as ErrorCode, stored: 0 };
   }
 

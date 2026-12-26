@@ -3,6 +3,7 @@ import {
   SEVERITIES, type Category, type NotificationFailureReason, type OAuthProviderKind, type SecurityLevel, type Severity, type SuppressionReason,
 } from '../domain/contracts/enums.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
+import { latestDeadline } from '../domain/deadline.ts';
 import type { ChannelConfig } from '../domain/types.ts';
 import { writeAudit } from './audit.ts';
 import { getChannel, isRouted, recordResult } from './channel-store.ts';
@@ -21,6 +22,9 @@ export type ClaimedNotification = Common & (
 /** `channel` is the setup under which the text is made. */
 export type ClaimResult = { kind: 'claimed'; notification: ClaimedNotification; channel: ChannelConfig } | { kind: 'suppressed' } | null;
 
+/** `dueTime` of a row, 0 when it need not wait. `:latest` is `latestDeadline`. */
+const DUE_AT = 'CASE WHEN not_before > :latest THEN 0 ELSE coalesce(not_before, 0) END';
+
 type IsMuted = (rules: StoredRule[], subject: StoredSubject, category: Category | null) => boolean;
 
 export class NotificationStorage {
@@ -37,7 +41,8 @@ export class NotificationStorage {
     return this.#writer.run(owner, (): ClaimResult => {
       const now = this.#now().getTime();
       const row = this.#db.prepare(`SELECT n.*, a.label, a.provider FROM notifications n JOIN accounts a ON a.id = n.account_id
-        WHERE n.account_id = ? AND n.channel = ? AND n.state = 'pending' AND (n.not_before IS NULL OR n.not_before <= ?) ORDER BY n.id LIMIT 1`).get(owner.id, channelId, now);
+        WHERE n.account_id = :account AND n.channel = :channel AND n.state = 'pending' AND ${DUE_AT} <= :now ORDER BY n.id LIMIT 1`)
+        .get({ account: owner.id, channel: channelId, now, latest: latestDeadline(now) });
       if (!row) return null;
       const id = Number(row['id']);
       const common = { id, key: String(row['dedup_key']), severity: row['severity'] as Severity, accountId: owner.id, accountLabel: String(row['label']), createdAt: new Date(Number(row['created_at'])) };
@@ -135,8 +140,8 @@ export class NotificationStorage {
 
   /** When the next waiting row of the channel is due, or null. */
   nextDue(accountId: string, channelId: string): number | null {
-    return (this.#db.prepare("SELECT min(coalesce(not_before, 0)) AS at FROM notifications WHERE account_id = ? AND channel = ? AND state = 'pending'")
-      .get(accountId, channelId)?.['at'] ?? null) as number | null;
+    return (this.#db.prepare(`SELECT min(${DUE_AT}) AS at FROM notifications WHERE account_id = :account AND channel = :channel AND state = 'pending'`)
+      .get({ account: accountId, channel: channelId, latest: latestDeadline(this.#now().getTime()) })?.['at'] ?? null) as number | null;
   }
 
   /** Every failure of one generation has an id of its own, because a receiver may drop one that it knows already. */

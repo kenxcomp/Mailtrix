@@ -15,12 +15,15 @@ import { telegram, telegramText } from '../../src/notify/channels/telegram.ts';
 import { parseChannelUrl, parseFeishuUrl } from '../../src/notify/channels/url.ts';
 import { webhook } from '../../src/notify/channels/webhook.ts';
 import { lastResult } from '../../src/storage/channel-store.ts';
+import { NotificationStorage } from '../../src/storage/notification-claim.ts';
+import { Writer } from '../../src/storage/writer.ts';
 import { FakeChannels, FEISHU_URL, feishuRefused, TELEGRAM_TOKEN, telegramLimited, WEBHOOK_URL } from '../support/fake-channels.ts';
 import { FakeClock } from '../support/fakes.ts';
 import { mail } from '../support/mail.ts';
 import { eventually } from '../support/system.ts';
 import { gmailHome } from './support.ts';
 
+const HOUR = 3_600_000;
 const message: NotificationPayload = {
   id: 'message:1:hook', kind: 'message', severity: 'important', title: 'Bob <b>', body: 'Hi @all /start', sound: false, accountId: 'a', accountLabel: 'Work', createdAt: new Date(5),
 };
@@ -170,6 +173,31 @@ test('waiting times are stored, and the attempts are limited', async (t) => {
   await f.clock.advance(120_000);
   await f.pass();
   assert.deepEqual(f.sent(), ['chat failed delivery_failed 3', 'native sent - 1']);
+});
+
+test('a clock that is set back does not prolong the wait of a delivery', async (t) => {
+  const f = await setup(t);
+  await f.services.channels.add({ id: 'chat', kind: 'telegram', chatId: '5' }, { token: TELEGRAM_TOKEN });
+  const store = new NotificationStorage(f.db, new Writer(f.db, () => {}), () => f.clock.now(), () => false);
+  const untilDue = () => store.nextDue('a', 'chat')! - f.clock.now().getTime();
+  f.vendors.telegram.intercept = () => telegramLimited(24 * 3600);
+  f.send('one');
+  await f.pass();
+  for (const wait of [0, 24 * HOUR - 1]) {
+    await f.clock.advance(wait);
+    assert.equal(untilDue(), 24 * HOUR - wait);
+    await f.pass();
+    assert.equal(f.vendors.telegram.requests.length, 1);
+  }
+  await f.clock.advance(1);
+  await f.pass();
+  assert.equal(f.vendors.telegram.requests.length, 2);
+
+  f.vendors.telegram.intercept = () => undefined;
+  await f.clock.advance(-3 * 24 * HOUR);
+  assert.equal(untilDue() <= 0, true);
+  await f.pass();
+  assert.deepEqual(f.sent(), ['chat sent - 3', 'native sent - 1']);
 });
 
 test('an unavailable keychain costs no attempt, a missing secret and a refusal end it', async (t) => {

@@ -6,6 +6,7 @@ import test from 'node:test';
 import { createServices, type ServiceCheckpoint } from '../../src/app/services.ts';
 import { HOME_FILES } from '../../src/domain/contracts/settings.ts';
 import { deleteBackupOf } from '../../src/storage/backup.ts';
+import { lastResult } from '../../src/storage/channel-store.ts';
 import { openDatabase, type OpenOptions, type UpgradeCheckpoint } from '../../src/storage/database.ts';
 import { tryLock } from '../../src/storage/lock.ts';
 import { MIGRATIONS, SCHEMA_VERSION } from '../../src/storage/migrations/index.ts';
@@ -124,4 +125,23 @@ test('an account removed by a Phase 1 process takes the backup with it, even whe
   open();
   assert.equal(existsSync(backup), false);
   phase1Process.close();
+});
+
+test('the native channel keeps the result of the notification that Phase 1 created last', async (t) => {
+  const failed = { state: 'failed', reason: 'delivery_failed' };
+  const sent = { state: 'sent', reason: null };
+  for (const [before, expected] of [[[failed], failed], [[sent], sent], [[sent, failed], failed], [[failed, sent], sent], [[], null]] as const) {
+    const { old, open } = await phase1(t);
+    const phase1Process = old.connect();
+    phase1Process.exec("DELETE FROM notifications WHERE state = 'sent'");
+    // A reason that a sent row may still carry is not a reason for its result.
+    const insert = phase1Process.prepare(`INSERT INTO notifications (dedup_key, account_id, kind, severity, channel, state, reason, created_at, sent_at)
+      VALUES (?, 'primary', 'storm', 'important', 'macos', ?, 'delivery_failed', ?, ?)`);
+    before.forEach(({ state }, index) => insert.run(`storm:primary:${index}`, state, index, state === 'sent' ? DAY - index : null));
+    // Neither of them has a result.
+    for (const state of ['pending', 'suppressed']) insert.run(`storm:primary:${state}`, state, DAY, null);
+    phase1Process.close();
+    const result = lastResult(open(), 'native');
+    assert.deepEqual(result && { ...result }, expected, before.map(({ state }) => state).join());
+  }
 });

@@ -82,6 +82,10 @@ CREATE TABLE notifier_channels (
   CHECK ((kind = 'native') = (id = 'native')), CHECK ((kind = 'native') = (credential_ref IS NULL))
 ) STRICT;
 INSERT INTO notifier_channels (id, kind, content, created_at) VALUES ('native', 'native', 'full', unixepoch() * 1000);
+-- Phase 1 did not store when a failed delivery ended, so the order of creation stands for the order of completion.
+UPDATE notifier_channels SET (last_result, last_reason) = (
+  SELECT state, CASE state WHEN 'failed' THEN reason END FROM notifications WHERE channel = 'native' AND state IN ('sent','failed') ORDER BY id DESC LIMIT 1)
+WHERE id = 'native';
 
 CREATE TABLE digest_sections (
   id TEXT PRIMARY KEY CHECK (length(id) BETWEEN 1 AND 64 AND id NOT GLOB '*[^a-z0-9-]*' AND id <> 'none'),

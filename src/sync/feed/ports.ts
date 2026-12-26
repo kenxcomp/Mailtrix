@@ -78,7 +78,7 @@ export interface FeedDeps extends Pick<SyncDeps, 'now' | 'read' | 'placeholder' 
 export interface FeedMemory {
   /** Cursors already used in the current listing or run of changes, by epoch. */
   used: Map<number, { phase: string; cursors: Set<string> }>;
-  /** Messages that failed before, counted or not. They are tried last. */
+  /** Messages that failed before, counted or not, in the order of their latest failure. They are tried last, in this order. */
   failed: Set<string>;
 }
 export const newFeedMemory = (): FeedMemory => ({ used: new Map(), failed: new Set() });

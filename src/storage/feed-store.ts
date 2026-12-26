@@ -110,7 +110,7 @@ export class FeedStorage {
       this.#writeState(epoch.id, id, 'stored', state);
       this.#writeFlags(epoch.id, Number(row['uid']), state);
     } else {
-      const wanted = wasAccepted(row) || state.receivedAt.getTime() >= epoch.since || this.#messageId(epoch, id) !== null;
+      const wanted = isWanted(row, { known: this.#messageId(epoch, id) !== null, receivedAt: state.receivedAt.getTime(), since: epoch.since });
       // Not remembered at all: a folder may hold many years of mail.
       if (!wanted && !row) return false;
       this.#writeState(epoch.id, id, wanted ? 'pending' : 'skipped', state);
@@ -153,7 +153,7 @@ export class FeedStorage {
           this.#writeState(epoch.id, remoteId, 'stored', state);
           this.#writeFlags(epoch.id, Number(row!['uid']), state);
         } else if (row?.['state'] !== 'skipped' || loses) {
-          const wanted = known || wasAccepted(row) || state.receivedAt.getTime() >= epoch.since;
+          const wanted = isWanted(row, { known, receivedAt: state.receivedAt.getTime(), since: epoch.since });
           if (wanted || row) this.#writeState(epoch.id, remoteId, wanted ? 'pending' : 'skipped', state);
         }
       }
@@ -330,5 +330,12 @@ function toItem(row: Row): Item {
   return { remoteId: String(row['remote_id']), state: row['state'] as ItemState, receivedAt: row['received_at'] as number | null, failures: Number(row['failures']), position: row['position'] as number | null };
 }
 
-/** `relist` turned a waiting item into this one. The window it was accepted under still counts. */
-function wasAccepted(row: Row | undefined): boolean { return row?.['state'] === 'check' && row['received_at'] !== null; }
+/**
+ * Whether a message that is in the mailbox, but not visible there, is loaded. The window decides only once: a row in
+ * `check` or `pending` with a receive time was accepted, and a later window does not take that back. Leaving the mailbox
+ * clears the receive time, so a message that returns is judged anew. Callers decide about `skipped` rows themselves.
+ */
+export function isWanted(row: Row | undefined, message: { known: boolean; receivedAt: number; since: number }): boolean {
+  const accepted = (row?.['state'] === 'check' || row?.['state'] === 'pending') && row['received_at'] !== null;
+  return accepted || message.known || message.receivedAt >= message.since;
+}

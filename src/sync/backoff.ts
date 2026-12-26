@@ -1,5 +1,6 @@
 import type { AccountState, ErrorCode } from '../domain/contracts/enums.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
+import { dueTime } from '../domain/deadline.ts';
 
 export interface SyncStatus { state: AccountState; errorCode: string | null; failures: number; nextAttemptAt: number | null; lastSuccessAt: number | null; retryAfterUntil?: number | null }
 /** `committed`: the cycle had stored something before it failed, so the backoff starts again at its first step. */
@@ -34,7 +35,7 @@ export function statusAfterWake(status: SyncStatus, now: number): SyncStatus {
   const { state, errorCode, retryAfterUntil } = status;
   if (state !== 'backoff' && state !== 'credential_unavailable') return status;
   if (errorCode === 'auth_failed' || errorCode === 'auth_temporarily_refused') return status;
-  if (retryAfterUntil && retryAfterUntil > now) return { ...status, nextAttemptAt: retryAfterUntil };
+  if (retryAfterUntil && dueTime(retryAfterUntil, now) > now) return { ...status, nextAttemptAt: retryAfterUntil };
   return { ...status, state: 'ok', errorCode: null, failures: 0, nextAttemptAt: null, retryAfterUntil: null };
 }
 

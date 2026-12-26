@@ -5,10 +5,10 @@ import type { OAuthAccountConfig } from '../../domain/types.ts';
 import type { CycleResult } from '../cycle.ts';
 import type { Owner } from '../ports.ts';
 import { Checker } from './check.ts';
-import { Failures } from './failures.ts';
+import { concernsAccount, Failures } from './failures.ts';
 import { readFeed } from './intake.ts';
 import { chooseNewest } from './listing.ts';
-import { loadPending } from './load.ts';
+import { Loader } from './load.ts';
 import type { FeedDeps, FeedMailbox, FeedMemory } from './ports.ts';
 
 /** What this cycle has stored, also when it fails in the end. */
@@ -74,7 +74,7 @@ async function run(context: FeedContext): Promise<boolean> {
       if (await readFeed(context, mailbox)) readToEnd.push(mailbox);
       else more = true;
     } catch (error) {
-      if (!(error instanceof MailtrixError) || context.signal.aborted || deps.refusesAccount(error)) throw error;
+      if (!(error instanceof MailtrixError) || context.signal.aborted || concernsAccount(error, deps)) throw error;
       // Removed from the account while it was being read.
       if (error.code === 'not_found') continue;
       if (error.code !== 'mailbox_missing' && error.code !== 'protocol_error') throw error;
@@ -91,8 +91,11 @@ async function run(context: FeedContext): Promise<boolean> {
     const epoch = store.epoch(mailbox.id);
     if (epoch) await chooseNewest(context, checker, epoch);
   }
+  // What is ready is loaded before anything that failed earlier, because that may end the cycle again.
+  const loader = new Loader(context);
+  const caughtUp = await loader.loadFresh();
   await checker.checkFailed();
-  if (!(await loadPending(context))) more = true;
+  if (!caughtUp || !(await loader.loadRest())) more = true;
   if (stop.aborted) return true;
 
   const unproven = await failures.conclude();

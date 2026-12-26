@@ -110,6 +110,7 @@ function setup(t: test.TestContext, { mailboxes = ['INBOX'], complete = false } 
   return {
     db, clock, service, cycle, progress, rows,
     restart: () => { memory = newFeedMemory(); },
+    failed: () => [...memory.failed],
     visible: () => rows(`SELECT substr(m.content_key, 7) FROM messages m WHERE ${IS_VISIBLE} ORDER BY m.id`),
     states: () => rows('SELECT remote_id, state FROM remote_items ORDER BY epoch_id, uid'),
     origins: () => rows('SELECT substr(content_key, 7), origin FROM messages ORDER BY id'),
@@ -234,6 +235,65 @@ test('login problems and limits end the cycle and never count, and what was load
   assert.deepEqual(f.visible(), [first]);
   assert.deepEqual(f.states(), [`${second} pending`, `${first} stored`]);
   assert.deepEqual(f.rows('SELECT max(failures) FROM remote_items'), ['0']);
+});
+
+const asksToWait = (code: ErrorCode = 'network_error') => new MailtrixError(code, code, { retryAfterMs: HOUR });
+
+test('a request to wait ends the cycle at once, whichever request it answers', async (t) => {
+  for (const kind of ['state', 'source']) {
+    const f = setup(t);
+    const stored = f.service.add(2 * HOUR);
+    await f.cycle();
+    const [first, second] = [f.service.add(HOUR), f.service.add()];
+    f.service.before = (call) => { if (call === `${kind} ${first}`) throw asksToWait('timeout'); };
+    f.service.calls.length = 0;
+    await assert.rejects(f.cycle(), { code: 'timeout', retryAfterMs: HOUR });
+    assert.equal(f.service.calls.at(-1), `${kind} ${first}`);
+    assert.deepEqual(f.failed(), [first]);
+    // It always gets this answer, and the others are loaded all the same.
+    await assert.rejects(f.cycle(), { code: 'timeout' });
+    assert.deepEqual(f.visible(), [stored, second], kind);
+    assert.deepEqual(f.rows('SELECT max(failures) FROM remote_items'), ['0']);
+    f.service.before = () => {};
+    await f.cycle();
+    assert.deepEqual(f.visible(), [stored, second, first]);
+
+    // Five failures in a row lead to a trial request for the stored message, which is not to blame for the answer.
+    const more = Array.from({ length: 6 }, () => f.service.add());
+    f.service.before = (call) => {
+      if (!call.startsWith(kind)) return;
+      throw more.some((id) => call.endsWith(` ${id}`)) ? new MailtrixError('network_error') : asksToWait();
+    };
+    f.service.calls.length = 0;
+    await assert.rejects(f.cycle(), { code: 'network_error', retryAfterMs: HOUR });
+    assert.equal(f.service.count(kind), 6);
+    assert.deepEqual(f.failed(), more.slice(0, 5));
+    assert.deepEqual(f.rows('SELECT max(failures) FROM remote_items'), ['0']);
+  }
+});
+
+test('a message that always gets a request to wait does not hold up others that failed', async (t) => {
+  for (const kind of ['state', 'source']) {
+    const f = setup(t);
+    f.service.add(3 * HOUR);
+    await f.cycle();
+    const [first, second] = [f.service.add(2 * HOUR), f.service.add(HOUR)];
+    const waiting = new Set([first, second]);
+    f.service.before = (call) => { const [name, id] = call.split(' '); if (name === kind && waiting.has(id!)) throw asksToWait(); };
+    for (let i = 0; i < 2; i += 1) await assert.rejects(f.cycle(), { retryAfterMs: HOUR });
+    waiting.delete(second);
+    // One that `first` ends, one that reads the state of `second`, and one that loads it.
+    for (let i = 0; i < 3; i += 1) await assert.rejects(f.cycle(), { retryAfterMs: HOUR });
+    assert.equal(f.visible().includes(second), true, kind);
+  }
+});
+
+test('a request to wait during a listing ends the cycle before the next mailbox', async (t) => {
+  const f = setup(t, { mailboxes: ['A', 'B'] });
+  f.service.before = (call) => { if (call === 'resolve A') throw asksToWait('protocol_error'); };
+  await assert.rejects(f.cycle(), { code: 'protocol_error', retryAfterMs: HOUR });
+  assert.deepEqual(f.service.calls, ['resolve A']);
+  assert.deepEqual(f.rows('SELECT error_code FROM mailboxes WHERE error_code IS NOT NULL'), []);
 });
 
 test('a missing mailbox marks only itself, and another remote id replaces the epoch', async (t) => {

@@ -111,3 +111,30 @@ test('refusals: a limit waits, a disabled API and an unknown label need the user
   assert.equal((await engine.runOnce({ force: true })).accounts[0]?.ok, true);
   assert.deepEqual(f.rows('SELECT error_code FROM mailboxes WHERE error_code IS NOT NULL'), ['mailbox_missing']);
 });
+
+test('a 503 with Retry-After for one message makes the whole account wait', async (t) => {
+  for (const kind of ['state', 'source']) {
+    const f = await gmailHome(t);
+    const engine = await f.engine();
+    await engine.runOnce();
+    const [first] = ['one', 'two'].map((subject) => f.gmail.deliver(mail({ subject })));
+    const asks = ({ url }: { url: URL }) => url.pathname.endsWith(`/messages/${first!.id}`) && (url.searchParams.get('format') === 'raw') === (kind === 'source');
+    f.gmail.host.intercept = (request) => (asks(request) ? { status: 503, headers: { 'retry-after': '7200' } } : undefined);
+    const forced = async () => (await engine.runOnce({ force: true })).accounts[0];
+    assert.equal((await forced())?.errorCode, 'network_error');
+    assert.equal(f.gmail.host.count(asks), 1);
+    assert.equal(asks(f.gmail.host.requests.at(-1)!), true);
+    assert.deepEqual(f.rows('SELECT retry_after_until FROM account_status'), [String(f.clock.now().getTime() + 7_200_000)]);
+    assert.deepEqual(f.rows('SELECT max(failures) FROM remote_items'), ['0']);
+
+    const requests = f.net.sent.length;
+    await f.clock.advance(7_199_000);
+    assert.deepEqual(await forced(), { accountId: 'a', ok: false, errorCode: 'network_error', stored: 0 });
+    assert.equal(f.net.sent.length, requests);
+    f.gmail.host.intercept = () => undefined;
+    await f.clock.advance(1_000);
+    assert.equal((await forced())?.ok, true);
+    assert.deepEqual(f.visible().sort(), ['one', 'two']);
+    assert.equal(f.status(), 'ok -');
+  }
+});

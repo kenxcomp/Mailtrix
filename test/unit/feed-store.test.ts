@@ -8,7 +8,7 @@ import type { FeedItem, FeedState, OAuthAccountConfig } from '../../src/domain/t
 import { createStaticSecurityAnalyzer } from '../../src/security/analyzer.ts';
 import { insertAccount } from '../../src/storage/accounts.ts';
 import { openDatabase } from '../../src/storage/database.ts';
-import { FeedStorage } from '../../src/storage/feed-store.ts';
+import { FeedStorage, isWanted } from '../../src/storage/feed-store.ts';
 import { IS_VISIBLE } from '../../src/storage/visibility.ts';
 import { Writer } from '../../src/storage/writer.ts';
 import { mail } from '../support/mail.ts';
@@ -150,4 +150,38 @@ test('a listing applies the window to an unknown message although its row exists
   const listed = (id: string, age: number) => ({ id, state: state(age, 'A') });
   await f.page(epoch, [listed('left', 20 * DAY), listed('named', 20 * DAY), listed('unheard', 20 * DAY), listed('wanted', 13 * DAY), listed('known', 13 * DAY)]);
   assert.deepEqual(['left', 'named', 'unheard', 'wanted', 'known'].map((id) => f.item(epoch, id)), ['skipped 2 1', 'skipped 2 2', undefined, 'pending 2 3', 'pending 2 4']);
+});
+
+test('waiting mail that was accepted stays so after a second look by a later window', async (t) => {
+  const f = await setup(t, ['A', 'B']);
+  const [a, b] = f.epochs as [number, number];
+  const wanted = state(13 * DAY, 'A');
+  await f.page(a, ['settled', 'listed'].map((id) => ({ id, state: wanted })));
+  await f.page(b, []);
+  for (const epoch of f.epochs) await f.store.finishByTime(f.account, epoch, 500);
+  await f.store.relist(f.account, a, { cursor: 'c', since: NOW - 10 * DAY, liveAfter: NOW });
+  await f.page(a, [], false);
+  for (const id of ['settled', 'listed']) {
+    await f.store.settle(f.account, id, wanted);
+    assert.equal(f.store.row(a, id)?.state, 'pending');
+  }
+  // Another mailbox names the one, and a later page of the same listing the other.
+  await f.page(b, [{ id: 'settled', state: null }]);
+  await f.store.settle(f.account, 'settled', wanted);
+  await f.page(a, [{ id: 'listed', state: wanted }], false);
+  assert.deepEqual(['settled', 'listed'].map((id) => f.store.row(a, id)?.state), ['pending', 'pending']);
+  assert.deepEqual((await f.finishCycle()).sort(), ['listed', 'settled']);
+});
+
+test('the window decides only about mail that was not accepted before', () => {
+  const inside = { known: false, receivedAt: SINCE, since: SINCE };
+  const outside = { ...inside, receivedAt: SINCE - 1 };
+  const accepted = ['check', 'pending', 'stored', 'absent', 'skipped'].flatMap((item) => [null, 1].flatMap((receivedAt) => {
+    const row = { state: item, received_at: receivedAt };
+    assert.equal(isWanted(row, inside), true);
+    assert.equal(isWanted(row, { ...outside, known: true }), true);
+    return isWanted(row, outside) ? [`${item} ${receivedAt}`] : [];
+  }));
+  assert.deepEqual(accepted, ['check 1', 'pending 1']);
+  assert.deepEqual([inside, outside, { ...outside, known: true }].map((message) => isWanted(undefined, message)), [true, false, true]);
 });

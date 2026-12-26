@@ -2,13 +2,26 @@ import { LIMITS } from '../../domain/contracts/limits.ts';
 import type { ErrorCode } from '../../domain/contracts/enums.ts';
 import { MailtrixError } from '../../domain/errors.ts';
 import type { FeedContext } from './cycle.ts';
+import type { FeedDeps } from './ports.ts';
 
 export type RequestKind = 'state' | 'source';
 
 /** After so many failures in a row a trial request decides whether it is worth going on. */
 const FAILURES_IN_A_ROW = 5;
-/** Everything else, such as a refused login or a request to wait, is about the account. */
+/** Everything else, such as a refused login, is about the account. */
 const ABOUT_ONE_REQUEST: ReadonlySet<ErrorCode> = new Set<ErrorCode>(['network_error', 'timeout', 'tls_error', 'protocol_error']);
+
+/** The provider refused the account or asks to wait. Neither ends by going on with another message or mailbox. */
+export function concernsAccount(error: MailtrixError, { refusesAccount }: Pick<FeedDeps, 'refusesAccount'>): boolean {
+  return error.retryAfterMs !== null || refusesAccount(error);
+}
+
+/** One message that ends every cycle is then never in the way of the others that failed. */
+export function latestFailureLast<T extends { remoteId: string }>(messages: T[], failed: ReadonlySet<string>): T[] {
+  const places = new Map([...failed].map((remoteId, place) => [remoteId, place]));
+  const placeOf = ({ remoteId }: T) => places.get(remoteId) ?? -1;
+  return messages.toSorted((a, b) => placeOf(a) - placeOf(b));
+}
 
 /**
  * Failed requests for single messages in one cycle. They do not stop the others, and they count for a message only
@@ -36,8 +49,11 @@ export class Failures {
       failed.delete(remoteId);
       return { value };
     } catch (error) {
+      const setBack = () => { failed.delete(remoteId); failed.add(remoteId); };
+      // Not counted, but tried last from now on. Otherwise one message that always gets this answer would hold up all others.
+      if (error instanceof MailtrixError && error.retryAfterMs !== null) setBack();
       this.#failed[kind].push({ remoteId, error: this.#aboutOneRequest(error) });
-      failed.add(remoteId);
+      setBack();
       this.#inARow[kind] += 1;
       if (this.#inARow[kind] % FAILURES_IN_A_ROW === 0 && !(await this.#works(kind))) this.#broken.add(kind);
       return null;
@@ -76,7 +92,7 @@ export class Failures {
 
   #aboutOneRequest(error: unknown): MailtrixError {
     const { signal, deps } = this.#context;
-    if (signal.aborted || !(error instanceof MailtrixError) || !ABOUT_ONE_REQUEST.has(error.code) || deps.refusesAccount(error)) throw error;
+    if (signal.aborted || !(error instanceof MailtrixError) || !ABOUT_ONE_REQUEST.has(error.code) || concernsAccount(error, deps)) throw error;
     return error;
   }
 }
