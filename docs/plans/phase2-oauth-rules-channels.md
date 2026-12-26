@@ -497,6 +497,28 @@ Without a client secret option there is a hidden prompt, for `reauth` only if no
 
 **MCP.** Additive fields and the new tool as in 6.7. Existing inputs stay valid. `list_rules` shows the new fields.
 
+### 8.1 Notes to the contract commit
+
+These settle names and observable details that the sections above leave open. Types and comments in `src/domain/**`, `src/app/{services,engine,login,token-source}.ts`, `src/credentials/{keychain,redactor}.ts`, `src/app/http.ts` and `src/storage/database.ts` are part of the contract.
+
+**Injection.** Vendor addresses are constants (`contracts/oauth.ts`). Tests replace only the `HttpTransport` (`http` of the services and the engine), and for the address guard the `lookup` of `createHttpTransport`. All requests to vendors and channels go through that transport.
+
+**Time.** Everything scheduled uses the injected `Clock`: login waits and deadlines, device-code polls, token expiry, Gmail pacing, backoff, `Retry-After`, the 30-minute run limit, channel retries and the daily backup check. Real timers limit single requests only (`EngineTimings`; `channelTimeoutMs` for channels).
+
+**Checkpoints.** `sync.before_commit` and `sync.after_commit` enclose every transaction of the feed engine, so a test can stop at the n-th one. A checkpoint that throws ends the engine as in Phase 1. `openDatabase` takes `OpenOptions` as its fourth argument; its checkpoint is synchronous.
+
+**Keychain.** Items of a bundle are named `<ref>-0`, `<ref>-1`, … A single item keeps the plain ref. `CredentialStore.setParts` writes all parts of a bundle in one call.
+
+**Notifications.** Dedup keys: `message:<message id>:<channel>`, `auth:<account>:<generation>:<channel>`, `storm:<account>:<window start>:<channel>`. `reason` of a `failed` row: `delivery_failed` (attempts used up), `crash_exhausted`, `channel_rejected`, `credential_missing`. A row that waits is `pending` with `not_before`.
+
+**Audit.** `detail_json` of `channel.request` is `{"channel", "kind", "content", "notification"}` with the row id of the notification; `account_id` is set. `channel test` writes the row with `notification` null and no account. `credential.refreshed` and `credential.stored` carry `{"ref", "kind"}`. `digest.changed` covers adding, renaming, removing and assigning sections.
+
+**Errors of the services.** An id that exists already is `conflict`; an unknown account, channel, section, subscription or profile is `not_found`; a wrong value, an operation that does not fit the kind of account or channel, and `TRASH`, `SPAM` or `DRAFT` as a Gmail mailbox are `invalid_input`; a label or folder that the vendor does not know is `mailbox_missing` (at sync and `accounts.test`, not when it is added). `channels.test` rejects with `channel_rejected` for a definite refusal and with the retryable code otherwise.
+
+**Backup age** is the clock's time minus the modification time of the file.
+
+**CLI.** The login URL or device code is a line of its own on stderr. `channel list --json` prints `{"channels": [{"id", "kind", "enabled", "min_severity", "content", "accounts", "host"}]}` with `accounts` null for all and `host` null where there is none. `section list` prints the result of `list_digest_sections`, `subscriptions` that of `list_subscriptions`. `account list` is unchanged.
+
 ## 9. Acceptance tests
 
 Rules of P1 section 9 apply. All servers are local fakes. The 57 Phase 1 IDs stay and must pass; `CRED-04` is rewritten as in 6.1, `STORE-03` also triggers the new audit events, and `MCP-02` also forbids the new modules. No other Phase 1 integration test changes its meaning. The fake servers take the `Date` header from the test clock and return Graph links in the parenthesized form. `expectedTestIds` is the Phase 1 list plus the following.
