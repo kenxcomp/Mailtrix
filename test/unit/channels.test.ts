@@ -136,27 +136,32 @@ test('an unavailable keychain costs no attempt, a missing secret and a refusal e
 
 test('a change between claim and request is respected, and a removal withdraws what waits', async (t) => {
   const f = await setup(t);
-  await f.hook({ content: 'full', accountIds: null });
+  await f.hook({ content: 'minimal' });
   let once = true;
   const engine = await f.start({
     checkpoint: (name, { channelId }) => {
       if (name !== 'notify.before_authorize' || !once) return;
       once = false;
       assert.equal(channelId, 'hook');
-      f.services.channels.update('hook', { content: 'minimal' });
+      f.services.channels.update('hook', { content: 'metadata', accountIds: null });
     },
   });
   f.send('secret subject');
   await engine.runOnce({ force: true });
-  assert.deepEqual(f.vendors.webhook.requests.map(({ body }) => JSON.parse(body).body), ['New important mail']);
+  assert.deepEqual(f.vendors.webhook.requests.map(({ body }) => JSON.parse(body).body), ['secret subject']);
   assert.deepEqual(f.sent(), ['hook sent - 1', 'native sent - 1']);
 
   f.vendors.webhook.intercept = () => ({ status: 503 });
   f.send('two');
   await engine.runOnce({ force: true });
   assert.equal(f.sent()[2], 'hook pending - 1');
-  f.services.channels.update('hook', { minSeverity: 'urgent' });
+  f.services.channels.update('hook', { content: 'minimal' });
   assert.equal(f.sent()[2], 'hook suppressed obsolete 1');
+  f.send('three');
+  await engine.runOnce({ force: true });
+  assert.equal(f.sent()[4], 'hook pending - 1');
+  f.services.channels.update('hook', { minSeverity: 'urgent' });
+  assert.equal(f.sent()[4], 'hook suppressed obsolete 1');
   await f.services.channels.remove('hook');
   assert.deepEqual(f.rows("SELECT count(*) FROM credential_refs WHERE kind = 'channel'"), ['0']);
   assert.equal([...f.credentials.items.keys()].length, f.rows('SELECT parts FROM credential_refs').map(Number).reduce((a, b) => a + b));

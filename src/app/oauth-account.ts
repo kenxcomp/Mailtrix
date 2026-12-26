@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { assertStorable } from '../credentials/keychain.ts';
+import { LIMITS } from '../domain/contracts/limits.ts';
 import type { TokenBundle } from '../domain/contracts/oauth.ts';
 import { MailtrixError } from '../domain/errors.ts';
 import { Secret } from '../domain/secret.ts';
@@ -95,7 +96,8 @@ function sameMailbox(account: Target, identity: string): boolean {
 async function askSecret({ redactor }: ServiceContext, slot: string, login: OAuthLogin): Promise<Secret | null> {
   const secret = await login.clientSecret?.() ?? null;
   if (secret === null) return null;
-  assertStorable(secret);
+  // It becomes part of a bundle, which is stored in several items.
+  assertStorable(secret, LIMITS.bundleMaxBytes);
   redactor.register(secret, `${slot}:client_secret`);
   return secret;
 }

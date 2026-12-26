@@ -26,12 +26,12 @@ const REF = /^[A-Za-z0-9-]{1,64}$/;
 const UNQUOTABLE = /["\\\r\n]/;
 
 /** `security -i` limits a line and mail passwords are short, so a cap is stated instead of a silent cut. */
-export function assertStorable(secret: Secret): void {
+export function assertStorable(secret: Secret, maxBytes: number = LIMITS.secretMaxBytes): void {
   const value = secret.reveal();
   if (value === '') throw new MailtrixError('invalid_input', 'the secret is empty');
   if (!value.isWellFormed()) throw new MailtrixError('invalid_input', 'the secret is not valid text');
-  if (Buffer.byteLength(value) > LIMITS.secretMaxBytes) {
-    throw new MailtrixError('credential_too_large', `the secret is longer than ${LIMITS.secretMaxBytes} bytes`);
+  if (Buffer.byteLength(value) > maxBytes) {
+    throw new MailtrixError('credential_too_large', `the secret is longer than ${maxBytes} bytes`);
   }
 }
 

@@ -1,5 +1,5 @@
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
-import type { ChannelContent, ChannelKind, ChannelSeverity, Severity } from '../domain/contracts/enums.ts';
+import { CHANNEL_CONTENTS, type ChannelContent, type ChannelKind, type ChannelSeverity, type Severity } from '../domain/contracts/enums.ts';
 import type { ChannelConfig, ChannelSettings } from '../domain/types.ts';
 
 /** Condition on a row `c` of `notifier_channels`: it is enabled and covers the account that the SQL expression names. */
@@ -27,8 +27,15 @@ export function insertChannel(db: DatabaseSync, channel: ChannelConfig, now: num
     .run(channel.id, channel.kind, channel.credentialRef, channel.enabled ? 1 : 0, channel.minSeverity, channel.content, accountsJson(channel), JSON.stringify(channel.settings), now);
 }
 
-/** What was waiting for the channel and no longer belongs to it is withdrawn in the same transaction. */
+/**
+ * What was waiting for the channel and no longer belongs to it is withdrawn in the same transaction. That is all mail
+ * when the channel may show less than before. Storm summaries and account problems contain no mail text.
+ */
 export function updateChannel(db: DatabaseSync, channel: ChannelConfig): void {
+  const before = getChannel(db, channel.id);
+  if (before && CHANNEL_CONTENTS.indexOf(channel.content) < CHANNEL_CONTENTS.indexOf(before.content)) {
+    db.prepare("UPDATE notifications SET state = 'suppressed', reason = 'obsolete' WHERE channel = ? AND kind = 'message' AND state IN ('pending', 'sending')").run(channel.id);
+  }
   db.prepare('UPDATE notifier_channels SET enabled = ?, min_severity = ?, content = ?, account_ids = ? WHERE id = ?')
     .run(channel.enabled ? 1 : 0, channel.minSeverity, channel.content, accountsJson(channel), channel.id);
   withdraw(db, channel.id);
