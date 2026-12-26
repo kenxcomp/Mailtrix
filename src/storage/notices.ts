@@ -26,22 +26,37 @@ export class NoticeSearch {
   readonly #now: () => number;
   /** Up to here the log holds nothing for a topic. Only spares reading it again: the log is append-only. */
   readonly #nothingUntil = new Map<NoticeTopic, number>();
+  /** When the last search began. */
+  #lookedAt = 0;
   constructor(db: DatabaseSync, writer: Writer, owner: Owner, now: () => number) { this.#db = db; this.#writer = writer; this.#owner = owner; this.#now = now; }
 
   /** True if there is something new to deliver. */
   async run(): Promise<boolean> {
     let found = false;
+    this.#lookedAt = this.#now();
     // The write lock is taken only if there is something to store.
     for (const topic of NOTICE_TOPICS) if (this.#search(topic)) found = (await this.#writer.run(this.#owner, () => this.#store(topic))) || found;
     return found;
   }
 
-  #search(topic: NoticeTopic): { facts: NoticeFacts; upto: number } | null {
-    const cursor = this.#db.prepare('SELECT upto, at FROM notice_cursors WHERE account_id = ? AND topic = ?').get(this.#owner.id, topic);
+  /** The end of the next pause that the last search met or began, because what came during it is counted then. Null without one. */
+  nextDue(): number | null {
     const now = this.#now();
-    if (cursor && dueTime(Number(cursor['at']) + LIMITS.noticeIntervalMs, now, now + LIMITS.noticeIntervalMs) > now) return null;
+    const ends = NOTICE_TOPICS.map((topic) => this.#cursor(topic, now).pausedUntil).filter((end) => end > this.#lookedAt);
+    return ends.length === 0 ? null : Math.min(...ends);
+  }
+
+  #cursor(topic: NoticeTopic, now: number): { upto: number; pausedUntil: number } {
+    const row = this.#db.prepare('SELECT upto, at FROM notice_cursors WHERE account_id = ? AND topic = ?').get(this.#owner.id, topic);
+    return row ? { upto: Number(row['upto']), pausedUntil: dueTime(Number(row['at']) + LIMITS.noticeIntervalMs, now, now + LIMITS.noticeIntervalMs) } : { upto: 0, pausedUntil: 0 };
+  }
+
+  #search(topic: NoticeTopic): { facts: NoticeFacts; upto: number } | null {
+    const now = this.#now();
+    const { upto, pausedUntil } = this.#cursor(topic, now);
+    if (pausedUntil > now) return null;
     const newest = Number(this.#db.prepare('SELECT coalesce(max(id), 0) AS id FROM audit_log').get()!['id']);
-    const from = Math.max(Number(cursor?.['upto'] ?? 0), this.#nothingUntil.get(topic) ?? 0);
+    const from = Math.max(upto, this.#nothingUntil.get(topic) ?? 0);
     if (newest <= from) return null;
     const rows = this.#db.prepare(`${COUNTED[topic]} ORDER BY l.id DESC`).all(...(topic === 'approval_waiting' ? [this.#owner.id, from, now] : [this.#owner.id, from]));
     if (rows.length === 0) { this.#nothingUntil.set(topic, newest); return null; }

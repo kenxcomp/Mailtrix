@@ -7,8 +7,8 @@ import { immediateBlocking, immediateWithRetry, readTransaction } from '../stora
 import { Writer } from '../storage/writer.ts';
 import { finishedBody } from '../compose/body.ts';
 import { MailtrixError } from '../domain/errors.ts';
-import { writeOut } from './draft-worker.ts';
-import { aboutNew, prepareDraft, queueSave, refusable, viewDraft, written } from './drafts.ts';
+import { queueSave, writeOut } from './draft-worker.ts';
+import { aboutNew, prepareDraft, refusable, viewDraft, written } from './drafts.ts';
 import { commandRunner } from './model-runner.ts';
 import { assertReady, requestSending, toReceipt } from './requests.ts';
 import { required, type ServiceContext } from './service-context.ts';

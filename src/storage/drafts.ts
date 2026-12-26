@@ -90,6 +90,11 @@ export function nextUnwritten(db: DatabaseSync, accountId: string, now: number):
   const row = db.prepare(`SELECT ${COLUMNS} FROM drafts d WHERE d.account_id = ? AND d.state = 'generating' AND (d.claim IS NULL OR d.claimed_until <= ?) ORDER BY d.created_at, d.id LIMIT 1`).get(accountId, now);
   return row ? toDraft(row) : null;
 }
+/** When the next claim of a draft runs out, or null without one. Not later than any claim lasts, because the clock may have been set back since. */
+export function nextDraftClaimEnd(db: DatabaseSync, accountId: string, now: number): number | null {
+  const row = db.prepare("SELECT min(claimed_until, ?) AS at FROM drafts WHERE account_id = ? AND state = 'generating' AND claim IS NOT NULL ORDER BY claimed_until LIMIT 1").get(now + LIMITS.operationClaimMs, accountId);
+  return row ? Number(row['at']) : null;
+}
 export function claimDraft(db: DatabaseSync, id: string, claim: string, claimedUntil: number): void {
   db.prepare('UPDATE drafts SET claim = ?, claimed_until = ?, starts = starts + 1 WHERE id = ?').run(claim, claimedUntil, id);
 }

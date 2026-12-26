@@ -1,22 +1,28 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { outgoingMessage } from '../compose/outgoing.ts';
 import { DRAFT_JSON_SCHEMA, draftPrompt, type Notes } from '../compose/prompt.ts';
 import { cleanText } from '../compose/text.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
 import { draftAnswerSchema } from '../domain/contracts/write-schemas.ts';
+import { dedupKey } from '../domain/contracts/writes.ts';
 import { MailtrixError } from '../domain/errors.ts';
 import type { Clock } from '../domain/ports.ts';
 import type { AccountConfig } from '../domain/types.ts';
+import { getAccount } from '../storage/accounts.ts';
 import {
-  claimDraft, finishDraft, getDraft, markSaveQueued, nextUnwritten, recoverDrafts, releaseDraft, unsavedDrafts, type StoredDraft, type WrittenText,
+  claimDraft, finishDraft, getDraft, markSaveQueued, nextDraftClaimEnd, nextUnwritten, recoverDrafts, releaseDraft, unsavedDrafts, type StoredDraft, type WrittenText,
 } from '../storage/drafts.ts';
-import { endWorkOfWithdrawnRules } from '../storage/operations.ts';
+import { endExpiredClaims, endWorkOfWithdrawnRules, isTaken, queueOperation } from '../storage/operations.ts';
 import { readSource } from '../storage/source-messages.ts';
+import { readWriteSettings } from '../storage/write-settings.ts';
 import type { Owner, Writer } from '../storage/writer.ts';
+import { backoffDelay } from '../sync/backoff.ts';
 import { invalidOutput, parseJson } from '../triage/llm/answer.ts';
 import type { Question } from '../triage/ports.ts';
 import type { LlmRunner } from '../triage/runner.ts';
-import { queueSave, refusable } from './drafts.ts';
+import { draftsFolder, refusable } from './drafts.ts';
+import { required } from './service-context.ts';
 
 const question = (messageId: number | null, notes: Notes): Question<string> => ({
   purpose: 'draft', messageId, schema: DRAFT_JSON_SCHEMA,
@@ -36,6 +42,21 @@ export async function writeOut(runner: LlmRunner, owner: Owner, messageId: numbe
   return fallback(notes.intent, result.reason === null || result.reason === 'backfill' ? 'no_model' : result.reason);
 }
 const fallback = (intent: string, reason: NonNullable<WrittenText['fallbackReason']>): WrittenText => ({ text: intent, engine: 'template', fallbackReason: reason });
+
+/** Queues the revision as it is. The operation holds its own copy. May throw a `Refusal`. */
+export function queueSave(db: DatabaseSync, actor: 'cli' | 'daemon', draft: StoredDraft, now: number): void {
+  const account = required(getAccount(db, draft.accountId), 'account');
+  const folder = draftsFolder(account, readWriteSettings(db, account.id));
+  const key = dedupKey.save(draft.id, draft.revision);
+  // A save of a dead process may still hold the key.
+  endExpiredClaims(db, actor, account.id, now, (op) => now + backoffDelay(op.attempts, Math.random()));
+  if (isTaken(db, account.id, key, now)) throw new MailtrixError('conflict', 'this revision is saved already, waits for it, or it is not known whether it was');
+  const source = draft.messageId === null ? null : required(readSource(db, draft.messageId), 'message');
+  const { content, recipients, subject } = outgoingMessage(draft, account, source, { sent_copy: 'provider', sent_folder: null }, { id: randomUUID(), now });
+  // What the user saves is not the rule's any more.
+  queueOperation(db, actor, { accountId: account.id, kind: 'save_draft', params: { content, recipients, subject, folder }, rule: actor === 'daemon' ? draft.rule : null, draftId: draft.id, messageId: draft.messageId, dedupKey: key }, now);
+  markSaveQueued(db, draft.id);
+}
 
 /** Writes the drafts of agents and rules for one account, and queues the saves they asked for. */
 export class DraftWorker {
@@ -63,6 +84,9 @@ export class DraftWorker {
     await this.#writer.run(this.#owner, () => { for (const draft of unsavedDrafts(this.#db, id)) this.#save(draft); });
     return true;
   }
+
+  /** When time alone makes a draft due, or null: its claim runs out. That needs a claim that could not be given back after a failure. */
+  nextDue(): number | null { return nextDraftClaimEnd(this.#db, this.#owner.id, this.#now()); }
 
   #now(): number { return this.#clock.now().getTime(); }
 

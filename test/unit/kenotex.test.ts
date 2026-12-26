@@ -292,3 +292,24 @@ test('a rule may create an item whose approved operation died, although nobody h
   immediate(f.db, () => actOnMail(f.db, 1, loadRulebook(f.db).rules, f.clock.now().getTime()));
   assert.deepEqual(f.operations(), ['kenotex_todo failed:timeout', 'kenotex_todo pending']);
 });
+
+test('an item of a rule that died in its last attempt does not block a proposal, one that is tried again or may exist does', async (t) => {
+  const f = await setup(t);
+  await f.enable();
+  await f.rule('todo');
+  f.kenotex.intercept = () => 'drop';
+  await f.pass({ subject: 'todo' });
+  f.kenotex.intercept = () => undefined;
+  const now = f.clock.now().getTime();
+  const claimed = f.db.prepare("UPDATE operations SET state = 'running', claim = 'c', claimed_until = ?, attempts = ? WHERE state IN ('pending','running')");
+  const propose = () => f.services.kenotex.propose('1', { title: 'Pay' });
+  claimed.run(now, LIMITS.operationMaxAttempts - 1);
+  await assert.rejects(propose(), { code: 'conflict' }, 'it is tried again');
+  claimed.run(now + 1, LIMITS.operationMaxAttempts);
+  await assert.rejects(propose(), { code: 'conflict' }, 'its claim still runs');
+  claimed.run(now, LIMITS.operationMaxAttempts);
+  const { approvalId } = await propose();
+  f.db.exec('UPDATE operations SET dispatched_at = 1');
+  await assert.rejects(f.approve(approvalId), { code: 'conflict' }, 'it may exist');
+  await assert.rejects(propose(), { code: 'conflict' });
+});

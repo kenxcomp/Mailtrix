@@ -18,25 +18,27 @@ export function createGmailWriter(deps: ApiDeps, policy: WritePolicy): MailWrite
   const post = (path: string, body: object, cost: number, dispatch: Dispatch) =>
     write({ method: 'POST', url: `${API}/${path}`, body: JSON.stringify(body), contentType: 'application/json', cost }, dispatch);
 
-  /** Reads the message first: one that is as wanted needs no change, and one that was moved since the decision gets none. */
-  const change = async (target: RemoteTarget, isDone: (labels: ReadonlySet<string>) => boolean, act: (path: string) => Promise<void>): Promise<ActionResult> => {
+  /** Reads the message first: one that has arrived where it should go needs no change, and one that was moved elsewhere since the decision gets none. */
+  const change = async (
+    target: RemoteTarget, hasArrived: (labels: ReadonlySet<string>) => boolean, act: (path: string, labels: ReadonlySet<string>) => Promise<ActionResult>,
+  ): Promise<ActionResult> => {
     if (target.provider !== 'gmail') throw new MailtrixError('invalid_input', 'the message belongs to another provider');
     const path = `messages/${encodeURIComponent(target.id)}`;
     try {
       const { data } = await read.json(`${API}/${path}?format=minimal`, message, { cost: COST.get });
-      if (isDone(new Set(data.labelIds))) return 'already_done';
-      if (!mailboxesOf(data.labelIds).some((label) => target.places.includes(label))) return 'gone';
-      await act(path);
-      return 'done';
+      const labels = new Set(data.labelIds);
+      if (hasArrived(labels)) return 'already_done';
+      if (isMoved(target.places, data.labelIds)) return 'gone';
+      return await act(path, labels);
     } catch (error) {
       if (isRefused(error, 404)) return 'gone';
       throw error;
     }
   };
-  const modify = (target: RemoteTarget, add: string[], remove: string[], dispatch: Dispatch) => change(
-    target, (labels) => add.every((label) => labels.has(label)) && !remove.some((label) => labels.has(label)),
-    (path) => post(`${path}/modify`, { ...(add.length > 0 ? { addLabelIds: add } : {}), ...(remove.length > 0 ? { removeLabelIds: remove } : {}) }, COST.modify, dispatch),
-  );
+  const modify = async (path: string, labels: { addLabelIds?: string[]; removeLabelIds?: string[] }, dispatch: Dispatch): Promise<ActionResult> => {
+    await post(`${path}/modify`, labels, COST.modify, dispatch);
+    return 'done';
+  };
 
   return {
     async applyLabel(target, label, dispatch) {
@@ -45,11 +47,14 @@ export function createGmailWriter(deps: ApiDeps, policy: WritePolicy): MailWrite
       if (!found) throw new MailtrixError('not_found', 'Gmail has no label with this name');
       // A system label is a folder in disguise: applying it would move the mail.
       if (found.type !== 'user') throw new MailtrixError('invalid_input', 'this is a system label of Gmail');
-      return modify(target, [found.id], [], dispatch);
+      return change(target, () => false, async (path, has) => (has.has(found.id) ? 'already_done' : modify(path, { addLabelIds: [found.id] }, dispatch)));
     },
-    archive: (target, dispatch) => modify(target, [], ['INBOX'], dispatch),
-    quarantine: (target, dispatch) => modify(target, ['SPAM'], ['INBOX'], dispatch),
-    trash: (target, dispatch) => change(target, (labels) => labels.has('TRASH'), (path) => post(`${path}/trash`, {}, COST.trash, dispatch)),
+    archive: (target, dispatch) => change(target, (labels) => !['INBOX', 'SPAM', 'TRASH'].some((label) => labels.has(label)), (path) => modify(path, { removeLabelIds: ['INBOX'] }, dispatch)),
+    quarantine: (target, dispatch) => change(target, (labels) => labels.has('SPAM') && !labels.has('INBOX'), (path) => modify(path, { addLabelIds: ['SPAM'], removeLabelIds: ['INBOX'] }, dispatch)),
+    trash: (target, dispatch) => change(target, (labels) => labels.has('TRASH'), async (path) => {
+      await post(`${path}/trash`, {}, COST.trash, dispatch);
+      return 'done';
+    }),
     erase: () => Promise.reject(new MailtrixError('unsupported', 'Gmail offers only the trash with the permissions that Mailtrix asks for')),
     saveDraft: (outgoing, dispatch) => post('drafts', { message: raw(outgoing) }, COST.draft, dispatch),
     async send(outgoing, dispatch) {
@@ -58,6 +63,15 @@ export function createGmailWriter(deps: ApiDeps, policy: WritePolicy): MailWrite
     },
     close: async () => {},
   };
+}
+
+/**
+ * Whether the message has left the place in which it was at the decision. Mail that is archived keeps the user's labels,
+ * so they do not show that it is still in the inbox. Without the inbox at the decision, any label of then is enough.
+ */
+function isMoved(places: readonly string[], labelIds: string[]): boolean {
+  const current = mailboxesOf(labelIds);
+  return places.includes('INBOX') ? !current.includes('INBOX') : !current.some((label) => places.includes(label));
 }
 
 const raw = ({ mime, thread }: OutgoingMessage) => ({ raw: Buffer.from(mime).toString('base64url'), ...(thread === null ? {} : { threadId: thread }) });

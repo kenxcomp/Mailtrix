@@ -14,7 +14,7 @@ import { proposeItem } from '../kenotex/proposal.ts';
 import { getStatus } from '../storage/accounts.ts';
 import { kenotexCovers, readKenotexSettings } from '../storage/kenotex-settings.ts';
 import {
-  audit, claimOperation, endExpiredClaims, endOperation, endWorkOfWithdrawnRules, failedQuarantines, hasOpenOperations, pendingOperations, type Operation,
+  audit, claimOperation, endExpiredClaims, endOperation, endWorkOfWithdrawnRules, failedQuarantines, hasOpenOperations, nextClaimEnd, pendingOperations, type Operation,
 } from '../storage/operations.ts';
 import { readSource } from '../storage/source-messages.ts';
 import { readWriteSettings } from '../storage/write-settings.ts';
@@ -36,6 +36,8 @@ export interface ActionContext {
   actionTimings: { operationMs: number; quarantineMs: number };
   reach: (name: EngineCheckpoint, accountId: string) => Promise<void>;
 }
+/** Nothing of the account is tried before `until`, which is infinite if only the user can end it. `code` says why. */
+interface Hold { code: string; until: number }
 interface Claim { claimed: Claimed; work: Work; settings: WriteSettings }
 
 const isRuleQuarantine = (op: Operation): boolean => op.kind === 'quarantine' && op.rule !== null;
@@ -72,18 +74,20 @@ export class ActionWorker {
     return changed;
   }
 
-  /** When the next operation is due, or null without one. */
+  /** When time alone gives this worker something to do, or null: an operation is due, also after a hold, or a claim runs out. */
   nextDue(): number | null {
+    const { db } = this.#context;
     const now = this.#now();
-    const held = this.#heldBack(now) !== null;
-    const times = pendingOperations(this.#context.db, this.#owner.id).flatMap((op) => (!held || isItem(op) ? [this.#dueAt(op, now)] : isRuleQuarantine(op) ? [deadlineOf(op, now)] : []));
-    return times.length === 0 ? null : Math.min(...times);
+    const hold = this.#heldBack(now);
+    const due = Math.min(nextClaimEnd(db, this.#owner.id, now) ?? Infinity, ...pendingOperations(db, this.#owner.id).map((op) => this.#dueAt(op, now, hold)));
+    return due === Infinity ? null : due;
   }
 
   #now(): number { return this.#context.clock.now().getTime(); }
 
-  #dueAt(op: Operation, now: number): number {
-    const due = dueTime(op.notBefore ?? 0, now);
+  /** Kenotex does not depend on the mail service. */
+  #dueAt(op: Operation, now: number, hold: Hold | null): number {
+    const due = Math.max(dueTime(op.notBefore ?? 0, now), isItem(op) ? 0 : hold?.until ?? 0);
     return isRuleQuarantine(op) ? Math.min(due, deadlineOf(op, now)) : due;
   }
 
@@ -94,13 +98,12 @@ export class ActionWorker {
       const now = this.#now();
       endWorkOfWithdrawnRules(db, 'daemon', now, { running: false });
       endExpiredClaims(db, 'daemon', this.#owner.id, now, (op) => now + backoffDelay(op.attempts, random()));
-      const held = this.#heldBack(now);
+      const hold = this.#heldBack(now);
       for (const op of pendingOperations(db, this.#owner.id)) {
         // An alert waits for the end of this one, so it does not wait for long.
-        if (isRuleQuarantine(op) && deadlineOf(op, now) <= now && (held !== null || op.attempts > 0)) { endOperation(db, 'daemon', op, `failed:${held ?? 'timeout'}`, now); continue; }
-        // Kenotex does not depend on the mail service. An item without content waits for `#proposeNext`.
-        if (isItem(op) ? op.params === null : held !== null) continue;
-        if (this.#dueAt(op, now) > now) continue;
+        if (isRuleQuarantine(op) && deadlineOf(op, now) <= now && (hold !== null || op.attempts > 0)) { endOperation(db, 'daemon', op, `failed:${hold?.code ?? 'timeout'}`, now); continue; }
+        // An item without content waits for `#proposeNext`.
+        if ((isItem(op) && op.params === null) || this.#dueAt(op, now, hold) > now) continue;
         const claim = this.#take(op, now);
         if (claim) return claim;
       }
@@ -147,12 +150,13 @@ export class ActionWorker {
     return true;
   }
 
-  /** Why nothing of this account is to be tried now, as in sync, or null. */
-  #heldBack(now: number): string | null {
+  /** Whether nothing of this account is to be tried now, as in sync, or null. */
+  #heldBack(now: number): Hold | null {
     const { state, errorCode, retryAfterUntil } = getStatus(this.#context.db, this.#owner.id);
-    if (needsUser(state)) return state;
-    if (dueTime(this.#heldUntil, now) > now) return 'rate_limited';
-    return retryAfterUntil && dueTime(retryAfterUntil, now) > now ? errorCode ?? 'rate_limited' : null;
+    if (needsUser(state)) return { code: state, until: Infinity };
+    const own = dueTime(this.#heldUntil, now);
+    const until = Math.max(own, dueTime(retryAfterUntil ?? 0, now));
+    return until > now ? { code: own > now ? 'rate_limited' : errorCode ?? 'rate_limited', until } : null;
   }
 
   #retryAt(op: Operation, error: MailtrixError, attempts: number): number | null {
@@ -168,7 +172,7 @@ export class ActionWorker {
   /** The rule could not move a dangerous mail, so the user decides. Not after an unclear end, which may have moved it. */
   async #askAboutFailed(): Promise<void> {
     const { db, writer } = this.#context;
-    const find = () => failedQuarantines(db, this.#owner.id, this.#now() - ASK_WITHIN_MS).map((id) => readSource(db, id)!).filter(isThreat);
+    const find = () => failedQuarantines(db, this.#owner.id, this.#now() - ASK_WITHIN_MS, this.#now()).map((id) => readSource(db, id)!).filter(isThreat);
     const mayAsk = () => policyCovers(readWriteSettings(db, this.#owner.id).policy, NEEDED_POLICY.quarantine);
     // The write lock is taken only if there is something to store.
     if (!mayAsk() || find().length === 0) return;

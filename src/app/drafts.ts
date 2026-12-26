@@ -3,20 +3,18 @@ import type { DatabaseSync } from 'node:sqlite';
 import { messageWarnings } from '../approval/warnings.ts';
 import { finishedBody } from '../compose/body.ts';
 import { subjectFor } from '../compose/headers.ts';
-import { outgoingMessage, senderOf } from '../compose/outgoing.ts';
+import { senderOf } from '../compose/outgoing.ts';
 import { answerRecipients, checked, namedRecipients, withOrigins, type Recipients } from '../compose/recipients.ts';
 import type { SourceMessage } from '../compose/source.ts';
 import { givenText } from '../compose/text.ts';
 import { dayBounds, localDay } from '../digest/catalog.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
 import type { RuleAction } from '../domain/contracts/schemas.ts';
-import { dedupKey } from '../domain/contracts/writes.ts';
 import { MailtrixError } from '../domain/errors.ts';
 import type { AccountConfig, WriteSettings } from '../domain/types.ts';
 import { getAccount } from '../storage/accounts.ts';
 import { writeAudit, type AuditActor } from '../storage/audit.ts';
-import { countDrafts, insertDraft, markSaveQueued, type NewDraftRow, type StoredDraft } from '../storage/drafts.ts';
-import { isTaken, queueOperation } from '../storage/operations.ts';
+import { countDrafts, insertDraft, type NewDraftRow, type StoredDraft } from '../storage/drafts.ts';
 import type { StoredRule } from '../storage/rulebook.ts';
 import { readSource } from '../storage/source-messages.ts';
 import { readWriteSettings } from '../storage/write-settings.ts';
@@ -25,9 +23,9 @@ import { required, rowId } from './service-context.ts';
 import type { Draft, NewDraft } from './write-services.ts';
 
 /**
- * Makes drafts and queues their saves (plan 3, section 6.3). The MCP process uses this module, so it must not import anything
- * that knows a credential, a provider, the network, the bytes of a message or the executor. Everything here runs inside a
- * transaction of the caller.
+ * Makes drafts (plan 3, section 6.3). The MCP process uses this module, so it must not import anything that knows a
+ * credential, a provider, the network, the bytes of a message or the executor. Everything here runs inside a transaction
+ * of the caller.
  */
 
 /** Checks what the user or an agent asked for and fills in the rest. Nothing is stored yet. May throw a `Refusal`. */
@@ -80,7 +78,7 @@ export function notes(intent: string): string {
 }
 
 /** Where the provider keeps drafts: null means that it knows itself. */
-function draftsFolder(account: AccountConfig, settings: WriteSettings): string | null {
+export function draftsFolder(account: AccountConfig, settings: WriteSettings): string | null {
   assertPolicy(settings, 'save_draft');
   if (account.provider !== 'imap') return null;
   const folder = settings.folders.drafts?.path;
@@ -126,19 +124,6 @@ export function insertRuleDraft(db: DatabaseSync, source: SourceMessage, rule: S
   if ('refused' in made) return;
   const saves = wish.save === 'provider' && 'value' in refusable(db, about, () => assertPolicy(readWriteSettings(db, source.accountId), 'save_draft'));
   insertDraft(db, { ...made.value, saveTo: saves ? 'provider' : 'local' }, now);
-}
-
-/** Queues the revision as it is. The operation holds its own copy. May throw a `Refusal`. */
-export function queueSave(db: DatabaseSync, actor: 'cli' | 'daemon', draft: StoredDraft, now: number): void {
-  const account = required(getAccount(db, draft.accountId), 'account');
-  const folder = draftsFolder(account, readWriteSettings(db, account.id));
-  const key = dedupKey.save(draft.id, draft.revision);
-  if (isTaken(db, account.id, key, now)) throw new MailtrixError('conflict', 'this revision is saved already, waits for it, or it is not known whether it was');
-  const source = draft.messageId === null ? null : required(readSource(db, draft.messageId), 'message');
-  const { content, recipients, subject } = outgoingMessage(draft, account, source, { sent_copy: 'provider', sent_folder: null }, { id: randomUUID(), now });
-  // What the user saves is not the rule's any more.
-  queueOperation(db, actor, { accountId: account.id, kind: 'save_draft', params: { content, recipients, subject, folder }, rule: actor === 'daemon' ? draft.rule : null, draftId: draft.id, messageId: draft.messageId, dedupKey: key }, now);
-  markSaveQueued(db, draft.id);
 }
 
 /** The draft as it would be sent. */

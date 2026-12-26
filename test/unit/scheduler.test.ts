@@ -12,6 +12,8 @@ import { tempDir } from '../support/system.ts';
 
 const TICK = 5_000;
 const LOOKS = { write: 1, act: 1, search: 1 };
+const NONE = { write: 0, act: 0, search: 0 };
+type Work = keyof typeof LOOKS;
 
 /** The real scheduler and database, with a worker that only counts how often it is asked to look. */
 function setup(t: TestContext) {
@@ -21,17 +23,17 @@ function setup(t: TestContext) {
   const vitals = new Vitals();
   const looks = { write: 0, act: 0, search: 0 };
   const logged: string[] = [];
-  const state = { due: null as number | null, reload: () => {}, daily: async () => {} };
+  const state = { due: { write: null, act: null, search: null } as Record<Work, number | null>, reload: () => {}, daily: async () => {}, clockSet: 0 };
+  const look = (work: Work) => async () => { looks[work] += 1; const due = state.due[work]; if (due !== null && due <= clock.now().getTime()) state.due[work] = null; };
   const worker = {
     owner: { id: 'a', generation: 'g' }, stopping: vitals.stop, onFollowup: () => {}, dueAt: () => null, triage: async () => {}, wake: async () => {},
-    write: async () => { looks.write += 1; },
-    act: async () => { looks.act += 1; if (state.due !== null && state.due <= clock.now().getTime()) state.due = null; },
-    searchNotices: async () => { looks.search += 1; }, nextOperationAt: () => state.due,
+    write: look('write'), act: look('act'), searchNotices: look('search'), nextDue: (work: Work) => state.due[work],
   } as unknown as AccountWorker;
   const tasks: Promise<void>[] = [];
   t.after(async () => { vitals.requestStop(); await Promise.all(tasks); db.close(); other.close(); });
   startScheduler({
-    clock, vitals, logger: { log: (_level, event) => { logged.push(event); } }, reloadMs: TICK, reload: () => { state.reload(); return [worker]; },
+    // A clock that the user sets moves no timer.
+    clock: { now: () => new Date(clock.now().getTime() + state.clockSet), sleep: (ms, signal) => clock.sleep(ms, signal) }, vitals, logger: { log: (_level, event) => { logged.push(event); } }, reloadMs: TICK, reload: () => { state.reload(); return [worker]; },
     channels: { enabled: () => [], deliver: async () => {}, nextDue: () => null }, changed: watchChanges(db), daily: () => state.daily(), track: (task) => { tasks.push(task); },
   });
   /** What the worker was asked for during `ms`. */
@@ -40,13 +42,24 @@ function setup(t: TestContext) {
 }
 const change = 'INSERT INTO preferences (text) VALUES (\'x\')';
 
-test('a worker looks once at its start, and idle ticks ask it for nothing until a minute has passed', async (t) => {
+test('a worker looks once at its start, and idle ticks ask it for nothing', async (t) => {
   const f = setup(t);
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(f.looks, LOOKS);
-  assert.deepEqual(await f.during(55_000), { write: 0, act: 0, search: 0 });
-  assert.deepEqual(await f.during(TICK), LOOKS);
-  assert.deepEqual(await f.during(60 * 60_000), { write: 60, act: 60, search: 60 });
+  assert.deepEqual(await f.during(60 * 60_000), NONE);
+});
+
+test('after a sleep, or when the clock was set, every worker looks again within one tick, and once', async (t) => {
+  const f = setup(t);
+  await f.during(TICK);
+  // Shorter than what counts as a wake.
+  for (const ms of [90_000, -90_000]) {
+    f.state.clockSet += ms;
+    assert.deepEqual([await f.during(TICK), await f.during(60_000)], [LOOKS, NONE]);
+  }
+  await f.clock.jump(60 * 60_000);
+  assert.deepEqual(f.logged, ['daemon.woke']);
+  assert.deepEqual([{ ...f.looks }, await f.during(60_000)], [LOOKS, NONE]);
 });
 
 test('what another connection or this one has stored is found within one tick, and once', async (t) => {
@@ -69,13 +82,15 @@ test('a tick that fails keeps the change for the next one', async (t) => {
   assert.deepEqual(await f.during(TICK), LOOKS);
 });
 
-test('an operation that becomes due is looked at on time, without a tick', async (t) => {
-  const f = setup(t);
-  await f.during(TICK);
-  f.state.due = f.clock.now().getTime() + 7_000;
-  f.other.exec(change);
-  await f.during(TICK);
-  assert.deepEqual([await f.during(1_000), await f.during(1_000)], [{ write: 0, act: 0, search: 0 }, { write: 0, act: 1, search: 0 }]);
+test('work that becomes due is looked at on time, without a tick, and only its own loop wakes', async (t) => {
+  for (const work of ['write', 'act', 'search'] as const) {
+    const f = setup(t);
+    await f.during(TICK);
+    f.state.due[work] = f.clock.now().getTime() + 7_000;
+    f.other.exec(change);
+    await f.during(TICK);
+    assert.deepEqual([await f.during(1_000), await f.during(1_000), await f.during(60 * 60_000)], [NONE, { ...NONE, [work]: 1 }, NONE]);
+  }
 });
 
 test('housekeeping that fails is logged and runs again the next day', async (t) => {

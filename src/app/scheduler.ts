@@ -6,8 +6,6 @@ import type { ChannelDelivery } from './channel-worker.ts';
 import type { Vitals } from './vitals.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** How long work that only the time makes due may go unnoticed: a claim that ran out, the end of a pause between notices or of a hold. */
-const LOOK_ANYWAY_MS = 60 * 1000;
 
 export interface SchedulerDeps {
   clock: Clock; logger: Logger; vitals: Vitals; reloadMs: number;
@@ -78,14 +76,15 @@ export function startScheduler(deps: SchedulerDeps): void {
     });
     // As the loops of the channels, it starts with work that an earlier process left behind.
     loop('triage', async () => { await worker.triage(); await bells.triage.wait(deps.clock, null, worker.stopping); });
-    // The next three have no timer of their own. Commands and the MCP server leave work in the database without a word, and the supervisor rings when it has changed.
-    loop('drafts', async () => { await worker.write(); await bells.write.wait(deps.clock, null, worker.stopping); });
-    loop('actions', async () => {
-      await worker.act();
-      const due = worker.nextOperationAt();
-      await bells.act.wait(deps.clock, due === null ? null : due - now(), worker.stopping);
+    // The next three sleep until something is due. Commands and the MCP server leave work in the database without a word, and the supervisor rings when it has changed.
+    const loopWhenDue = (name: string, work: 'write' | 'act' | 'search', run: () => Promise<void>) => loop(name, async () => {
+      await run();
+      const due = worker.nextDue(work);
+      await bells[work].wait(deps.clock, due === null ? null : due - now(), worker.stopping);
     });
-    loop('notices', async () => { await worker.searchNotices(); await bells.search.wait(deps.clock, null, worker.stopping); });
+    loopWhenDue('drafts', 'write', () => worker.write());
+    loopWhenDue('actions', 'act', () => worker.act());
+    loopWhenDue('notices', 'search', () => worker.searchNotices());
   };
 
   /** Brings the loops of one worker in line with the enabled channels. */
@@ -123,19 +122,20 @@ export function startScheduler(deps: SchedulerDeps): void {
   };
 
   const supervise = async () => {
-    let expected = Infinity;
+    let expected = now();
     /** Kept until every worker was told, so that a tick that fails loses nothing. */
     let news = false;
-    let toldAt = now();
-    let daily = deps.clock.now().getTime() + DAY_MS;
+    let daily = now() + DAY_MS;
     while (!deps.vitals.stop.aborted) {
-      const woke = deps.clock.now().getTime() - expected > LIMITS.wakeGapMs;
+      const gap = now() - expected;
+      const woke = gap > LIMITS.wakeGapMs;
       if (woke) deps.logger.log('info', 'daemon.woke');
+      // The timers of the loops stood still while the computer slept, and do not notice when the clock is set.
+      if (Math.abs(gap) > deps.reloadMs) news = true;
       try {
         const workers = deps.reload();
         const enabled = deps.channels.enabled();
-        // Either way, because the clock may have been set back.
-        if (deps.changed() || Math.abs(now() - toldAt) >= LOOK_ANYWAY_MS) news = true;
+        if (deps.changed()) news = true;
         for (const worker of workers) {
           // A new one looks by itself when it starts.
           if (!running.has(worker)) begin(worker);
@@ -145,7 +145,7 @@ export function startScheduler(deps: SchedulerDeps): void {
           }
           attach(worker, enabled);
         }
-        if (news) { news = false; toldAt = now(); }
+        news = false;
         if (now() >= daily) {
           daily = now() + DAY_MS;
           deps.track(deps.daily().catch((error: unknown) => { if (!deps.vitals.stop.aborted) logFailure(deps.logger, 'daily', error); }));
@@ -153,7 +153,7 @@ export function startScheduler(deps: SchedulerDeps): void {
       } catch (error) {
         logFailure(deps.logger, 'supervisor', error);
       }
-      expected = deps.clock.now().getTime() + deps.reloadMs;
+      expected = now() + deps.reloadMs;
       await deps.clock.sleep(deps.reloadMs, deps.vitals.stop).catch(() => {});
     }
   };

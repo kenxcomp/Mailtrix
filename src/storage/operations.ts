@@ -32,14 +32,19 @@ export function getOperation(db: DatabaseSync, id: number): Operation | null {
   return row ? toOperation(row) : null;
 }
 
+/** A certain failure of this attempt is the end: a person approved it for one attempt, or it has used all of them. */
+const isLastAttempt = ({ approvalId, attempts }: Operation): boolean => approvalId !== null || attempts >= LIMITS.operationMaxAttempts;
+
 /**
- * True while an operation with this key exists that has not failed: the same thing must not be done again. An approved one
- * whose claim ran out before it was dispatched has failed, although no daemon may have said so yet. Whoever then inserts
- * an operation with the key calls `endExpiredClaims` first, because the schema looks at the stored state.
+ * True while an operation with this key exists that has not failed: the same thing must not be done again. One whose claim
+ * ran out in its last attempt before it was dispatched has failed, although no daemon may have said so yet. Whoever then
+ * inserts an operation with the key calls `endExpiredClaims` first, because the schema looks at the stored state.
  */
 export function isTaken(db: DatabaseSync, accountId: string, dedupKey: string, now: number): boolean {
-  return db.prepare(`SELECT 1 FROM operations WHERE account_id = ? AND dedup_key = ? AND state <> 'failed'
-    AND NOT (approval_id IS NOT NULL AND state = 'running' AND dispatched_at IS NULL AND claimed_until <= ?)`).get(accountId, dedupKey, now) !== undefined;
+  const row = db.prepare("SELECT * FROM operations WHERE account_id = ? AND dedup_key = ? AND state <> 'failed'").get(accountId, dedupKey);
+  if (!row) return false;
+  const op = toOperation(row);
+  return !(op.state === 'running' && op.dispatchedAt === null && op.claimedUntil! <= now && isLastAttempt(op));
 }
 
 export interface NewOperation {
@@ -87,7 +92,7 @@ export function endOperation(db: DatabaseSync, actor: AuditActor, op: Operation,
 
 /** A certain failure. Work that no person approved is tried again a few times, unless `notBefore` is null. */
 export function failOperation(db: DatabaseSync, actor: AuditActor, op: Operation, code: string, now: number, notBefore: number | null, detail: AuditDetail = {}): void {
-  if (op.approvalId !== null || notBefore === null || op.attempts >= LIMITS.operationMaxAttempts) { endOperation(db, actor, op, `failed:${code}`, now, detail); return; }
+  if (notBefore === null || isLastAttempt(op)) { endOperation(db, actor, op, `failed:${code}`, now, detail); return; }
   db.prepare("UPDATE operations SET state = 'pending', claim = NULL, claimed_until = NULL, dispatched_at = NULL, not_before = ? WHERE id = ?").run(notBefore, op.id);
   audit(db, actor, 'operation.queued', op, now, `failed:${code}`, { ...detail, attempt: op.attempts });
 }
@@ -138,6 +143,12 @@ export function hasOpenOperations(db: DatabaseSync, accountId: string, now: numb
   return db.prepare("SELECT 1 FROM operations WHERE account_id = ? AND state IN ('pending','running') AND (state = 'pending' OR claimed_until <= ?) LIMIT 1").get(accountId, now) !== undefined;
 }
 
+/** When the next claim runs out, or null without one. Not later than any claim lasts, because the clock may have been set back since. */
+export function nextClaimEnd(db: DatabaseSync, accountId: string, now: number): number | null {
+  const row = db.prepare("SELECT min(claimed_until, ?) AS at FROM operations WHERE account_id = ? AND state = 'running' ORDER BY claimed_until LIMIT 1").get(now + LIMITS.operationClaimMs, accountId);
+  return row ? Number(row['at']) : null;
+}
+
 /** Ends what nobody works on any more, also of an approved request. `retryAt`: when work that no person approved may be tried again. */
 export function endExpiredClaims(db: DatabaseSync, actor: AuditActor, accountId: string, now: number, retryAt: (op: Operation) => number | null): void {
   for (const row of db.prepare("SELECT * FROM operations WHERE account_id = ? AND state = 'running' AND claimed_until <= ? ORDER BY id").all(accountId, now)) {
@@ -157,13 +168,18 @@ export function claimOperation(db: DatabaseSync, op: Operation, claim: string, c
   return { ...getOperation(db, op.id)!, claim };
 }
 
-/** Messages with level `high` whose quarantine by rule failed since `since`, and for which nobody has asked the user yet. */
-export function failedQuarantines(db: DatabaseSync, accountId: string, since: number): number[] {
+/**
+ * Messages with level `high` whose quarantine by rule failed since `since` and is still a question to the user: no request
+ * for it is open, was decided, or was made after the failure. One that ran out before was no answer.
+ */
+export function failedQuarantines(db: DatabaseSync, accountId: string, since: number, now: number): number[] {
   return db.prepare(`SELECT o.message_id FROM operations o JOIN messages m ON m.id = o.message_id
     WHERE o.account_id = ? AND o.kind = 'quarantine' AND o.state = 'failed' AND o.rule_id IS NOT NULL AND o.finished_at > ? AND json_extract(m.security_json, '$.level') = 'high'
-      AND NOT EXISTS (SELECT 1 FROM approval_requests q WHERE q.account_id = o.account_id AND q.target_message_id = o.message_id AND q.action = 'quarantine')
+      AND NOT EXISTS (SELECT 1 FROM approval_requests q LEFT JOIN approval_decisions d ON d.request_id = q.id
+        WHERE q.account_id = o.account_id AND q.target_message_id = o.message_id AND q.action = 'quarantine'
+          AND (d.request_id IS NOT NULL OR q.expires_at > ? OR q.created_at >= o.finished_at))
       AND NOT EXISTS (SELECT 1 FROM audit_log l WHERE l.event = 'request.refused' AND l.message_id = o.message_id AND l.actor = 'daemon')
-    ORDER BY o.id`).all(accountId, since).map((row) => Number(row['message_id']));
+    ORDER BY o.id`).all(accountId, since, now).map((row) => Number(row['message_id']));
 }
 
 /** The user discarded the draft. A save that is on its way already cannot be recalled. */

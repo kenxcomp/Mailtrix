@@ -181,3 +181,20 @@ test('the limits of drafts by rules and agents, and what is old goes', async (t)
   await f.newEngine();
   assert.deepEqual(f.services.drafts.list(), []);
 });
+
+test('a save that died in its last attempt does not block a new one, one that is tried again or may have happened does', async (t) => {
+  const f = await setup(t, { policy: 'drafts_only', model: false });
+  const { id } = await f.services.drafts.create({ accountId: 'a', kind: 'reply', messageId: '1', body: 'x', saveTo: 'provider' });
+  const claimed = f.db.prepare("UPDATE operations SET state = 'running', claim = 'c', claimed_until = ?, attempts = ? WHERE state = 'pending'");
+  const now = f.clock.now().getTime();
+  claimed.run(now, LIMITS.operationMaxAttempts - 1);
+  assert.throws(() => f.services.drafts.save(id), { code: 'conflict' });
+  f.db.prepare('UPDATE operations SET claimed_until = ?, attempts = ?').run(now + 1, LIMITS.operationMaxAttempts);
+  assert.throws(() => f.services.drafts.save(id), { code: 'conflict' }, 'its claim still runs');
+  f.db.prepare('UPDATE operations SET claimed_until = ?').run(now);
+  f.services.drafts.save(id);
+  assert.deepEqual(f.saves(), ['failed:timeout', 'pending']);
+  claimed.run(now, LIMITS.operationMaxAttempts);
+  f.db.exec("UPDATE operations SET dispatched_at = 1 WHERE state = 'running'");
+  assert.throws(() => f.services.drafts.save(id), { code: 'conflict' });
+});

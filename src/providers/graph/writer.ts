@@ -41,8 +41,8 @@ export function createGraphWriter(deps: ApiDeps, policy: WritePolicy): MailWrite
     applyLabel: (target, label, dispatch) => change(target, async (url, isMoved) => {
       for (let attempt = 1; ; attempt += 1) {
         const { categories, parentFolderId, '@odata.etag': etag } = (await read.json(`${url}?$select=categories,parentFolderId`, categorized)).data;
-        if (categories.some((category) => category.toLowerCase() === label.toLowerCase())) return 'already_done';
         if (isMoved(parentFolderId)) return 'gone';
+        if (categories.some((category) => category.toLowerCase() === label.toLowerCase())) return 'already_done';
         try {
           await write({ method: 'PATCH', url, body: JSON.stringify({ categories: [...categories, label] }), contentType: 'application/json', headers: { 'if-match': etag } }, dispatch);
           return 'done';

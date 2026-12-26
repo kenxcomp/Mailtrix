@@ -63,8 +63,8 @@ export const isThreat = ({ security }: Pick<SourceMessage, 'security'>): boolean
 function queue(db: DatabaseSync, source: SourceMessage, kind: Queued, rule: StoredRule, now: number, prepare: () => object | null): boolean {
   const isItem = kind === 'kenotex_todo' || kind === 'kenotex_event';
   const key = isItem ? dedupKey.kenotex(kind, source.contentKey) : dedupKey.rule(kind, source.id);
-  // An approved item of a dead process may still hold the key.
-  if (isItem) endExpiredClaims(db, 'daemon', source.accountId, now, (op) => now + backoffDelay(op.attempts, Math.random()));
+  // An operation of a dead process may still hold the key.
+  endExpiredClaims(db, 'daemon', source.accountId, now, (op) => now + backoffDelay(op.attempts, Math.random()));
   if (isTaken(db, source.accountId, key, now)) return true;
   try {
     queueOperation(db, 'daemon', { accountId: source.accountId, kind, params: prepare(), rule: refOf(rule), messageId: source.id, dedupKey: key }, now);

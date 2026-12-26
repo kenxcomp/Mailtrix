@@ -124,7 +124,8 @@ export class AccountWorker {
 
   #askForSync(): void { this.#nextPollAt = 0; this.#syncAgain = true; }
 
-  nextOperationAt(): number | null { return this.#actions.nextDue(); }
+  /** When time alone, without a change in the database, gives `write`, `act` or `searchNotices` something to do, or null. */
+  nextDue(work: 'write' | 'act' | 'search'): number | null { return { write: this.#drafts, act: this.#actions, search: this.#notices }[work].nextDue(); }
 
   /** Looks for events that the user should hear about. */
   async searchNotices(): Promise<void> {
