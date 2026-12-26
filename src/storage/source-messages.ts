@@ -29,3 +29,13 @@ export function messagePlaces(db: DatabaseSync, id: number): MessagePlace[] {
       WHERE l2.message_id = ?1 AND e2.mailbox_id = e.mailbox_id AND e2.id > e.id)
     ORDER BY b.path <> 'INBOX', b.path, l.uid`).all(id).map((r) => ({ mailbox: String(r['path']), uidValidity: String(r['uid_validity']), uid: Number(r['uid']), remoteId: r['remote_mailbox_id'] as string | null }));
 }
+
+/**
+ * Whether it is certain that a message of a provider with a feed was outside the inbox at the last sync. It is not while
+ * the inbox is not synced or being listed, nor for a message there that was too old to be loaded: that has a row of its
+ * own only if the limit left it out, and none if it is older than the window.
+ */
+export function isOutsideInbox(db: DatabaseSync, id: number, remoteId: string): boolean {
+  return db.prepare(`SELECT 1 FROM messages m JOIN mailboxes b ON b.account_id = m.account_id AND b.path = 'INBOX' JOIN mailbox_epochs e ON e.id = b.current_epoch_id AND e.listing = 'done'
+    LEFT JOIN remote_items i ON i.epoch_id = e.id AND i.remote_id = ?2 WHERE m.id = ?1 AND CASE WHEN i.state IS NULL THEN m.received_at >= e.since ELSE i.state = 'absent' END`).get(id, remoteId) !== undefined;
+}

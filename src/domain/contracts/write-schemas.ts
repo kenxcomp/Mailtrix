@@ -28,7 +28,11 @@ export const remoteTargetSchema = z.discriminatedUnion('provider', [
     /** The stored folder; null for a label and for erasing. */
     destination: z.string().nullable(),
   }),
-  z.strictObject({ provider: z.literal('gmail'), id: z.string(), places }),
+  z.strictObject({
+    provider: z.literal('gmail'), id: z.string(), places,
+    /** Whether the message was in the inbox; null if Mailtrix could not know, as when the inbox is not synced. */
+    inbox: z.boolean().nullable(),
+  }),
   z.strictObject({ provider: z.literal('outlook'), id: z.string(), places }),
 ]);
 export type RemoteTarget = z.infer<typeof remoteTargetSchema>;

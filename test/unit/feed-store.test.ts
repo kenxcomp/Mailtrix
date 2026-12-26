@@ -9,6 +9,7 @@ import { createStaticSecurityAnalyzer } from '../../src/security/analyzer.ts';
 import { insertAccount } from '../../src/storage/accounts.ts';
 import { openDatabase } from '../../src/storage/database.ts';
 import { FeedStorage, isWanted } from '../../src/storage/feed-store.ts';
+import { isOutsideInbox } from '../../src/storage/source-messages.ts';
 import { IS_VISIBLE } from '../../src/storage/visibility.ts';
 import { Writer } from '../../src/storage/writer.ts';
 import { mail } from '../support/mail.ts';
@@ -34,7 +35,7 @@ async function setup(t: test.TestContext, mailboxes: string[]) {
   for (const { id, path } of store.mailboxes('a')) epochs.push((await store.openEpoch(account, id, { remoteMailboxId: path, cursor: 'c', since: SINCE, liveAfter: NOW }, NOW)).id);
   const { read } = createMessageReader(parser, createStaticSecurityAnalyzer());
   return {
-    store, account, epochs,
+    db, store, account, epochs,
     page: (epochId: number, items: FeedItem[], done = true) => store.commitPage(account, epochId, { items, next: 'c', done }),
     /** Loads what is pending and publishes removals, as the end of a cycle does. */
     finishCycle: async () => {
@@ -105,6 +106,32 @@ test('a skipped message that was loaded elsewhere shows up again wherever it ret
   assert.deepEqual(await settle('B'), ['new', 'old']);
   assert.deepEqual(await settle('elsewhere'), ['new']);
   assert.deepEqual(await settle('A'), ['new', 'old']);
+});
+
+test('a message counts as outside the inbox only if the inbox would show it otherwise', async (t) => {
+  const f = await setup(t, ['INBOX', 'B']);
+  const [inbox, b] = f.epochs as [number, number];
+  const ages = { both: DAY, labelled: 2 * DAY, limited: 3 * DAY, ancient: 20 * DAY };
+  const outside = () => Object.keys(ages).filter((subject) => isOutsideInbox(f.db, Number(f.db.prepare('SELECT id FROM messages WHERE subject = ?').get(subject)?.['id']), subject));
+  // B goes further back than the inbox.
+  f.db.prepare('UPDATE mailbox_epochs SET since = 0 WHERE id = ?').run(b);
+  await f.page(b, [
+    { id: 'both', state: state(ages.both, 'INBOX', 'B') }, { id: 'labelled', state: state(ages.labelled, 'B') },
+    { id: 'limited', state: state(ages.limited, 'INBOX', 'B') }, { id: 'ancient', state: state(ages.ancient, 'INBOX', 'B') },
+  ]);
+  await f.store.finishByTime(f.account, b, 10);
+  await f.page(inbox, [{ id: 'both', state: state(ages.both, 'INBOX', 'B') }, { id: 'limited', state: state(ages.limited, 'INBOX', 'B') }, { id: 'ancient', state: state(ages.ancient, 'INBOX', 'B') }]);
+  assert.deepEqual(outside(), [], 'still being listed');
+  await f.store.finishByTime(f.account, inbox, 1);
+  await f.finishCycle();
+  assert.deepEqual([f.item(inbox, 'limited')?.split(' ')[0], f.item(inbox, 'ancient')], ['skipped', undefined]);
+  assert.deepEqual(outside(), ['labelled']);
+  await f.page(b, [{ id: 'both', state: null }]);
+  await f.page(inbox, [{ id: 'both', state: null }]);
+  assert.deepEqual(outside(), ['labelled'], 'a change that was not read yet');
+  await f.store.settle(f.account, 'both', state(ages.both, 'B'));
+  await f.finishCycle();
+  assert.deepEqual(outside(), ['both', 'labelled']);
 });
 
 test('mail that was accepted is loaded although the window has moved on', async (t) => {

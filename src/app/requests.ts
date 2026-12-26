@@ -14,7 +14,7 @@ import { getAccount } from '../storage/accounts.ts';
 import { countOpen, insertRequest, openRequests, type StoredRequest } from '../storage/approvals.ts';
 import { writeAudit } from '../storage/audit.ts';
 import type { StoredDraft } from '../storage/drafts.ts';
-import { messagePlaces, readSource } from '../storage/source-messages.ts';
+import { isOutsideInbox, messagePlaces, readSource } from '../storage/source-messages.ts';
 import { readWriteSettings, smtpOf } from '../storage/write-settings.ts';
 import { required } from './service-context.ts';
 import type { RequestReceipt } from './write-services.ts';
@@ -105,7 +105,10 @@ export function targetOf(db: DatabaseSync, account: Pick<AccountConfig, 'provide
   // The content key of a provider with a feed is its name and the id of the message.
   if (account.provider !== 'imap') {
     const id = source.contentKey.slice(source.contentKey.indexOf(':') + 1);
-    return { target: { provider: account.provider, id, places: places.flatMap(({ remoteId }) => remoteId ?? []) }, mailboxes };
+    const target = { id, places: places.flatMap(({ remoteId }) => remoteId ?? []) };
+    if (account.provider === 'outlook') return { target: { provider: 'outlook', ...target }, mailboxes };
+    const inbox = mailboxes.includes('INBOX') || (isOutsideInbox(db, source.id, id) ? false : null);
+    return { target: { provider: 'gmail', ...target, inbox }, mailboxes };
   }
   const folder = move.action === 'label' || (move.action === 'delete' && move.permanent) ? null : DESTINATIONS[move.action];
   const destination = folder === null ? null : folders[folder]?.path;

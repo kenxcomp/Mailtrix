@@ -170,16 +170,17 @@ export function claimOperation(db: DatabaseSync, op: Operation, claim: string, c
 
 /**
  * Messages with level `high` whose quarantine by rule failed since `since` and is still a question to the user: no request
- * for it is open, was decided, or was made after the failure. One that ran out before was no answer.
+ * for it was decided or made after the failure. An open one from before may be about a place that the message has left, so
+ * the caller looks at it.
  */
-export function failedQuarantines(db: DatabaseSync, accountId: string, since: number, now: number): number[] {
+export function failedQuarantines(db: DatabaseSync, accountId: string, since: number): number[] {
   return db.prepare(`SELECT o.message_id FROM operations o JOIN messages m ON m.id = o.message_id
     WHERE o.account_id = ? AND o.kind = 'quarantine' AND o.state = 'failed' AND o.rule_id IS NOT NULL AND o.finished_at > ? AND json_extract(m.security_json, '$.level') = 'high'
       AND NOT EXISTS (SELECT 1 FROM approval_requests q LEFT JOIN approval_decisions d ON d.request_id = q.id
         WHERE q.account_id = o.account_id AND q.target_message_id = o.message_id AND q.action = 'quarantine'
-          AND (d.request_id IS NOT NULL OR q.expires_at > ? OR q.created_at >= o.finished_at))
+          AND (d.request_id IS NOT NULL OR q.created_at >= o.finished_at))
       AND NOT EXISTS (SELECT 1 FROM audit_log l WHERE l.event = 'request.refused' AND l.message_id = o.message_id AND l.actor = 'daemon' AND json_extract(l.detail_json, '$.kind') = 'quarantine')
-    ORDER BY o.id`).all(accountId, since, now).map((row) => Number(row['message_id']));
+    ORDER BY o.id`).all(accountId, since).map((row) => Number(row['message_id']));
 }
 
 /** The user discarded the draft. A save that is on its way already cannot be recalled. */

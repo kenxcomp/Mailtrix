@@ -23,7 +23,7 @@ import { backoffDelay, needsUser } from '../sync/backoff.ts';
 import type { LlmRunner } from '../triage/runner.ts';
 import type { EngineCheckpoint } from './engine.ts';
 import { isItem, settleItem, type ItemOperation } from './rule-items.ts';
-import { isThreat, requestQuarantine } from './rule-actions.ts';
+import { asksForQuarantine, isThreat, requestQuarantine } from './rule-actions.ts';
 import type { Vitals } from './vitals.ts';
 
 /** How long after a failed quarantine by rule the user is still asked about the message. */
@@ -172,7 +172,7 @@ export class ActionWorker {
   /** The rule could not move a dangerous mail, so the user decides. Not after an unclear end, which may have moved it. */
   async #askAboutFailed(): Promise<void> {
     const { db, writer } = this.#context;
-    const find = () => failedQuarantines(db, this.#owner.id, this.#now() - ASK_WITHIN_MS, this.#now()).map((id) => readSource(db, id)!).filter(isThreat);
+    const find = () => failedQuarantines(db, this.#owner.id, this.#now() - ASK_WITHIN_MS).map((id) => readSource(db, id)!).filter((source) => isThreat(source) && !asksForQuarantine(db, source, this.#now()));
     const mayAsk = () => policyCovers(readWriteSettings(db, this.#owner.id).policy, NEEDED_POLICY.quarantine);
     // The write lock is taken only if there is something to store.
     if (!mayAsk() || find().length === 0) return;

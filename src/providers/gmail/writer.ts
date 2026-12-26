@@ -28,7 +28,7 @@ export function createGmailWriter(deps: ApiDeps, policy: WritePolicy): MailWrite
       const { data } = await read.json(`${API}/${path}?format=minimal`, message, { cost: COST.get });
       const labels = new Set(data.labelIds);
       if (hasArrived(labels)) return 'already_done';
-      if (isMoved(target.places, data.labelIds)) return 'gone';
+      if (isMoved(target, data.labelIds)) return 'gone';
       return await act(path, labels);
     } catch (error) {
       if (isRefused(error, 404)) return 'gone';
@@ -66,12 +66,13 @@ export function createGmailWriter(deps: ApiDeps, policy: WritePolicy): MailWrite
 }
 
 /**
- * Whether the message has left the place in which it was at the decision. Mail that is archived keeps the user's labels,
- * so they do not show that it is still in the inbox. Without the inbox at the decision, any label of then is enough.
+ * Whether the message is not where it was at the decision: it went into the inbox or out of it, or it has none of the
+ * other labels of then. In the inbox those do not count, because mail that is archived keeps the labels of the user.
  */
-function isMoved(places: readonly string[], labelIds: string[]): boolean {
+function isMoved({ places, inbox }: Extract<RemoteTarget, { provider: 'gmail' }>, labelIds: string[]): boolean {
   const current = mailboxesOf(labelIds);
-  return places.includes('INBOX') ? !current.includes('INBOX') : !current.some((label) => places.includes(label));
+  if (inbox !== null && current.includes('INBOX') !== inbox) return true;
+  return !inbox && !current.some((label) => places.includes(label));
 }
 
 const raw = ({ mime, thread }: OutgoingMessage) => ({ raw: Buffer.from(mime).toString('base64url'), ...(thread === null ? {} : { threadId: thread }) });

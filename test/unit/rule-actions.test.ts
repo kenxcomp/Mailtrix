@@ -221,7 +221,7 @@ test('a request of anybody for the quarantine that failed is the question to the
   const { approvalId } = f.services.mail.quarantine('1');
   f.clock.advance(LIMITS.quarantineWaitMs + 1);
   await f.pass();
-  assert.deepEqual([f.operations(), failedQuarantines(f.db, 'a', 0, f.clock.now().getTime())], [['quarantine failed:timeout'], []]);
+  assert.deepEqual([f.operations(), f.requests()], [['quarantine failed:timeout'], ['quarantine cli 1']]);
   f.services.approvals.reject(approvalId);
   await f.pass();
   assert.deepEqual(f.requests(), ['quarantine cli 1']);
@@ -237,9 +237,27 @@ test('a request that ran out before the quarantine failed was no answer, so the 
   f.clock.advance(LIMITS.approvalLongMs + 1);
   await f.pass();
   assert.deepEqual([f.operations(), f.requests()], [['quarantine failed:timeout'], ['quarantine cli 1', 'quarantine daemon 1']]);
-  const { finished_at: failedAt } = f.db.prepare('SELECT finished_at FROM operations').get()!;
-  const asks = (now: number) => failedQuarantines(f.db, 'a', 0, now);
-  assert.deepEqual([asks(Number(failedAt)), asks(Number(failedAt) + LIMITS.approvalLongMs + 1)], [[], []], 'open, then run out');
+  assert.deepEqual(failedQuarantines(f.db, 'a', 0), [], 'whether the new one is open or has run out');
+});
+
+test('an open request for the place that the mail has left is not the question about where it is now', async (t) => {
+  const f = await setup(t, { mailboxes: ['INBOX', 'Work'] });
+  await f.rule('danger', { min_security_level: 'high' }, { quarantine: true });
+  f.server.fault = ({ name }) => (name === 'UID MOVE' ? { kind: 'reply', tagged: 'NO refused' } : undefined);
+  await f.pass({ subject: 'bad', ...MALWARE });
+  const old = f.services.mail.quarantine('1');
+  const inbox = f.server.mailbox('INBOX');
+  inbox.moveTo(inbox.messages[0]!.uid, f.server.mailbox('Work'));
+  await f.engine.runOnce({ force: true });
+  f.clock.advance(LIMITS.quarantineWaitMs + 1);
+  await f.pass();
+  assert.deepEqual([f.operations(), f.requests()], [['quarantine failed:timeout'], ['quarantine cli 1', 'quarantine daemon 1']]);
+  await f.pass();
+  assert.equal(f.requests().length, 2);
+  f.server.fault = () => undefined;
+  const [fresh] = f.rows("SELECT id FROM approval_requests WHERE actor = 'daemon'");
+  const approve = async (id: string) => (await f.services.approvals.approve(id, async ({ payloadSha256 }) => payloadSha256.slice(0, 6))).outcome;
+  assert.deepEqual([await approve(old.approvalId), await approve(String(fresh)), f.folder('Junk')], ['gone', 'done', 1]);
 });
 
 test('only a refused question about the quarantine ends the asking, not a refused draft for the same mail', async (t) => {

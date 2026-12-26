@@ -11,11 +11,11 @@ import { mail } from '../support/mail.ts';
 import { backToInbox, vendorRig } from './vendor-harness.ts';
 import { bounded, code, outgoing } from './write-harness.ts';
 
-async function setup(t: TestContext, provider: 'gmail' | 'outlook', logger?: { log: (...args: unknown[]) => void }, label?: string) {
+async function setup(t: TestContext, provider: 'gmail' | 'outlook', logger?: { log: (...args: unknown[]) => void }, label?: string, mailboxes = ['INBOX', ...(label === undefined ? [] : [label])]) {
   const r = vendorRig(t, { timings: { operationTimeoutMs: 2_000, socketIdleTimeoutMs: 500 }, ...(logger && { logger, clock: new FakeClock(Date.now()) }) });
   const { api, oauth } = await (provider === 'gmail' ? r.gmail() : r.graph());
   const labels = label !== undefined && 'createLabel' in api ? ['INBOX', api.createLabel(label)] : undefined;
-  await r.add(oauth, api.address, label === undefined ? {} : { mailboxes: ['INBOX', label] });
+  await r.add(oauth, api.address, { mailboxes });
   const first = api.deliver(mail({ subject: 'Thread subject', to: api.address, messageId: '<original@example.test>' }), labels && { labels });
   const engine = await r.engine(logger ? { logger } : {});
   assert.ok((await engine.runOnce({ force: true })).accounts[0]?.ok);
@@ -139,6 +139,27 @@ test('WGMAIL-01 mail that was archived after the request is left alone, although
   for (const { approvalId } of requests) assert.equal((await r.approve(approvalId)).outcome, 'gone');
   assert.deepEqual(r.mutations(), []);
   assert.deepEqual([...first.labels], before);
+});
+
+test('WGMAIL-01 mail that came back to the inbox after the request is left alone, unless the inbox is not synced', bounded, async (t) => {
+  for (const mailboxes of [['INBOX', 'Work'], ['Work']]) {
+    await t.test(mailboxes.join(' and '), bounded, async (sub) => {
+      const r = await setup(sub, 'gmail', undefined, 'Work', mailboxes);
+      const { api, first, services: { mail: actions } } = r;
+      assert.ok('createLabel' in api && 'labels' in first);
+      api.createLabel('Later');
+      api.removeLabels(first.id, 'INBOX');
+      assert.ok((await r.engine.runOnce({ force: true })).accounts[0]?.ok);
+      const make = [() => actions.label(r.id, 'Later'), () => actions.archive(r.id), () => actions.quarantine(r.id), () => actions.delete(r.id)];
+      const requests = make.map((request) => request());
+      const isSynced = mailboxes.includes('INBOX');
+      for (const { approvalId } of requests) {
+        backToInbox(api, first.id);
+        assert.equal((await r.approve(approvalId)).outcome, isSynced ? 'gone' : 'done');
+      }
+      assert.equal(r.mutations().length, isSynced ? 0 : 4);
+    });
+  }
 });
 
 for (const [id, provider, endpoint] of [['WGMAIL-01', 'gmail', '/messages/send'], ['WGRAPH-01', 'outlook', '/sendMail']] as const) {

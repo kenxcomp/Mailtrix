@@ -1,8 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { isDeepStrictEqual } from 'node:util';
+import { intactContent } from '../approval/content.ts';
 import type { SourceMessage } from '../compose/source.ts';
 import { dedupKey, NEEDED_POLICY, policyCovers, type OperationKind } from '../domain/contracts/writes.ts';
 import { MailtrixError } from '../domain/errors.ts';
 import { getAccount } from '../storage/accounts.ts';
+import { openRequests } from '../storage/approvals.ts';
 import { writeAudit } from '../storage/audit.ts';
 import { kenotexCovers, readKenotexSettings } from '../storage/kenotex-settings.ts';
 import { endExpiredClaims, isTaken, queueOperation, type RuleRef } from '../storage/operations.ts';
@@ -73,6 +76,21 @@ function queue(db: DatabaseSync, source: SourceMessage, kind: Queued, rule: Stor
     if (!(error instanceof MailtrixError)) throw error;
     auditRefusal(db, 'operation.refused', source, kind, error.code, now, rule.id);
     return false;
+  }
+}
+
+/** Whether an open request of anybody would put the message in quarantine from where it is now. */
+export function asksForQuarantine(db: DatabaseSync, source: SourceMessage, now: number): boolean {
+  const { accountId } = source;
+  const open = openRequests(db, accountId, 'quarantine', source.id, now);
+  if (open.length === 0) return false;
+  try {
+    const { target } = targetOf(db, getAccount(db, accountId)!, readWriteSettings(db, accountId), source, { action: 'quarantine' });
+    return open.some((request) => { const seen = intactContent(request); return seen?.action === 'quarantine' && isDeepStrictEqual(seen.content.target, target); });
+  } catch (error) {
+    // Then it cannot be asked for either, and the attempt to do so leaves a refusal in the log.
+    if (error instanceof MailtrixError) return false;
+    throw error;
   }
 }
 
