@@ -31,3 +31,13 @@ test('the logger drops unknown fields', () => {
   const { at: _at, ...rest } = JSON.parse(lines[0]!) as Record<string, unknown>;
   assert.deepEqual(rest, { level: 'info', event: 'e', accountId: 'a', count: 2 });
 });
+
+test('a log line stays valid JSON when a secret looks like one of its values', () => {
+  const lines: string[] = [];
+  const redactor = createRedactor();
+  for (const secret of ['7', 'count', 'tail-secret']) redactor.register(new Secret(secret));
+  const logger = createLogger((l) => lines.push(l), redactor);
+  logger.log('info', 'e', { accountId: `${'x'.repeat(95)}tail-secret`, code: 'count', count: 7, durationMs: 12 } as object);
+  const { at: _at, ...rest } = JSON.parse(lines[0]!) as Record<string, unknown>;
+  assert.deepEqual(rest, { level: 'info', event: 'e', accountId: `${'x'.repeat(95)}[REDA`, code: '[REDACTED]', count: '[REDACTED]', durationMs: 12 });
+});

@@ -11,7 +11,7 @@ import type { Command, CommandContext } from '../context.ts';
 import { AccountFailure } from '../exit-code.ts';
 
 const engineDeps = (context: CommandContext) => ({
-  home: ensureHome(context.env), clock: systemClock, credentials: context.credentials, notifier: createNotifierFromEnv(context.env),
+  home: ensureHome(context.env), clock: systemClock, credentials: context.credentials, notifier: createNotifierFromEnv(context.env), redactor: context.redactor,
 });
 
 export const daemonCommands: Record<string, Command> = {

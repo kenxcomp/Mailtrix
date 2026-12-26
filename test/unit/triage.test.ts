@@ -26,8 +26,8 @@ import { tempDir } from '../support/system.ts';
 
 const signals = (level: SecurityLevel): SecuritySignals => ({ level, codes: level === 'high' ? ['attachment_dangerous', 'auth_unverified'] : ['auth_unverified'], verifiedAuthentication: [] });
 const subject: TriageSubject = {
-  accountId: 'a', accountAddress: 'me@corp.test', subject: 'Invoice 42', fromAddress: 'Bob@mail.shop.test', to: ['ME@corp.test'], bodyText: 'full Body\n> quoted', bodyMain: 'full Body',
-  isBulk: false, hasAttachment: false, security: signals('none'),
+  accountId: 'a', accountAddress: 'me@corp.test', subject: 'Invoice 42', fromName: 'Bob from Sales', fromAddress: 'Bob@mail.shop.test', to: ['ME@corp.test'], bodyText: 'full Body\n> quoted', bodyMain: 'full Body',
+  isBulk: false, hasAttachment: false, security: signals('none'), priority: null, listKey: null, threadSeverity: null, threadFlagged: false,
 };
 const rule = (match: Rule['match'], action: Rule['action'], enabled = true): Rule => ({ name: 'r', enabled, match, action });
 const answer = { category: 'work', severity: 'urgent', summary: 'model summary', reason: 'model reason' } as const;
@@ -38,9 +38,9 @@ test('rule matching', () => {
     { is_bulk: false }, { has_attachment: false }, { min_security_level: 'none' }, { account_id: 'a', subject_contains: '42' },
   ];
   const no: Rule['match'][] = [{ account_id: 'b' }, { from_domain: 'hop.test' }, { from_domain: 'test.shop' }, { is_bulk: true }, { has_attachment: true }, { min_security_level: 'suspicious' }, { account_id: 'a', subject_contains: 'x' }];
-  for (const m of yes) assert.ok(matches(m, subject), JSON.stringify(m));
-  for (const m of no) assert.ok(!matches(m, subject), JSON.stringify(m));
-  assert.ok(!matches({ from_domain: 'test' }, { ...subject, fromAddress: null }));
+  for (const m of yes) assert.ok(matches(m, subject, null), JSON.stringify(m));
+  for (const m of no) assert.ok(!matches(m, subject, null), JSON.stringify(m));
+  assert.ok(!matches({ from_domain: 'test' }, { ...subject, fromAddress: null }, null));
 });
 
 test('precedence is decided field by field', () => {
@@ -129,7 +129,7 @@ async function setup(t: test.TestContext, options: Setup = {}) {
   const db = openDatabase(prepareHome(join(tempDir(t), 'home')), 'readwrite');
   t.after(async () => { db.close(); await mock.stop(); });
   mock.reply = () => ({ body: JSON.stringify(REPLIES['openai-compatible']) });
-  db.exec("INSERT INTO credential_refs VALUES ('r', 'imap', 'active', 0), ('key', 'llm', 'active', 0)");
+  db.exec("INSERT INTO credential_refs (ref, kind, state, updated_at) VALUES ('r', 'imap', 'active', 0), ('key', 'llm', 'active', 0)");
   insertProfile(db, { ...profileFor(options.provider ?? 'openai-compatible', options.baseUrl ?? `${mock.url}/v1`), runsLocally: options.runsLocally ?? true, dailyLimit: options.dailyLimit ?? 500 });
   const owner = { id: 'a', generation: 'g' };
   const clock = new FakeClock();
@@ -153,7 +153,7 @@ async function setup(t: test.TestContext, options: Setup = {}) {
   await add();
   const credentials = new MemoryCredentialStore();
   credentials.items.set('key', options.key ?? 'the-key');
-  const store = new TriageStorage(db, writer, () => clock.now(), 'test');
+  const store = new TriageStorage(db, writer, () => clock.now());
   const hook = { at: (_name: TriageCheckpoint): void => {} };
   const checkpoint = async (name: TriageCheckpoint) => hook.at(name);
   const makeRunner = () => new LlmRunner({ store, credentials, createClient: createLlmClient, http: options.http ?? createHttpTransport(), clock, timings: options.timings ?? { attemptMs: 400, totalMs: 5000 }, checkpoint });

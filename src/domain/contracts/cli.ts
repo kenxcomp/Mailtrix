@@ -4,8 +4,9 @@
  * Output: human text by default. With `--json`, read commands print exactly the matching TOOL_SCHEMAS
  * result; commands that change something print `{"ok":true}` plus `"id"` when they create something.
  * Failures print `error: <code>: <message>` to stderr, or errorResultSchema JSON with `--json`.
- * Secrets are read from a hidden prompt, or from stdin with `--password-stdin` / `--key-stdin` (one
- * trailing newline is removed). Any attempt to pass a secret as an argument is a usage error.
+ * Secrets are read from a hidden prompt, or from stdin with `--password-stdin`, `--key-stdin`,
+ * `--client-secret-stdin` or `--secrets-stdin` (one trailing newline is removed). Any attempt to pass a
+ * secret as an argument is a usage error. The progress of a login goes to stderr, also with `--json`.
  */
 export const CLI_USAGE = `mailtrix <command>
 
@@ -13,6 +14,11 @@ account add --id <id> --address <email> [--label <text>] [--username <name>] [--
             [--host <host>] [--port <n>] [--tls tls|starttls] [--mailbox <path>...] [--trust-cert <pem-file>]
             [--trusted-authserv-id <id>...] [--poll-seconds <60-300>] [--egress local_only|cloud_metadata|cloud_full]
             [--llm <profile-id>] [--password-stdin]
+account add --provider gmail --id <id> --address <email> --client-id <id> [--client-secret-stdin | --no-client-secret]
+            [--no-browser] [common options: --label --mailbox --trusted-authserv-id --poll-seconds --egress --llm]
+account add --provider outlook --id <id> --address <email> --client-id <id> [--tenant <tenant>]
+            [--device-code | --no-browser] [common options]
+account reauth <id> [--device-code | --no-browser] [--client-secret-stdin | --no-client-secret]
 account list | test <id> | resume <id> | remove <id>
 account set-password <id> [--password-stdin]
 account set-policy <id> <local_only|cloud_metadata|cloud_full>
@@ -27,11 +33,21 @@ rule add --name <text> --match <json> --action <json> [--position <n>]
 rule list | enable <id> | disable <id> | remove <id>
 pref add <text> | list | remove <id>
 
+channel add --id <id> --kind webhook|telegram|feishu [--chat-id <id>] [--topic-id <n>]
+            [--min-severity important|urgent] [--content minimal|metadata|full]
+            [--account <id>... | --all-accounts] [--allow-local-network] [--secrets-stdin]
+channel update <id> [--min-severity <s>] [--content <c>] [--account <id>... | --all-accounts]
+channel list | test <id> | enable <id> | disable <id> | remove <id>
+
+section add --id <id> --title <text> [--position <n>]
+section list | rename <id> <title> | remove <id> | assign <subscription-id> <section-id|none>
+
 sync --once
 unread [--account <id>] [--min-severity <level>] [--limit <n>] [--cursor <c>]
 search <query> [--account <id>] [--from <text>] [--after <epoch-ms>] [--before <epoch-ms>] [--limit <n>] [--cursor <c>]
 thread <id> [--max-tokens <n>] [--include-quoted]
-digest [--date <yyyy-mm-dd>] [--account <id>]
+digest [--date <yyyy-mm-dd>] [--account <id>] [--section <id|none>]
+subscriptions [--account <id>] [--section <id|none>] [--limit <n>] [--cursor <c>]
 doctor
 
 daemon run | install | uninstall | status

@@ -1,10 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { MailtrixError } from '../domain/errors.ts';
-import type { CredentialStore, HttpTransport } from '../domain/ports.ts';
+import type { Clock, CredentialStore, HttpTransport } from '../domain/ports.ts';
+import type { Redactor } from '../credentials/redactor.ts';
 import type { CredentialLifecycle } from './credential-lifecycle.ts';
+import type { TokenSource } from './token-source.ts';
 
 export interface ServiceContext {
-  db: DatabaseSync; lifecycle: CredentialLifecycle; credentials: CredentialStore; http: HttpTransport; now: () => number;
+  home: string; db: DatabaseSync; lifecycle: CredentialLifecycle; credentials: CredentialStore; http: HttpTransport; redactor: Redactor; tokens: TokenSource;
+  clock: Clock; now: () => number;
 }
 
 export function required<T>(value: T | null, what: string): T {

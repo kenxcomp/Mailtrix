@@ -2,8 +2,15 @@ import type { ErrorCode } from './contracts/enums.ts';
 
 const RETRYABLE: ReadonlySet<ErrorCode> = new Set<ErrorCode>([
   'network_error', 'timeout', 'tls_error', 'starttls_unavailable', 'protocol_error',
-  'auth_temporarily_refused', 'credential_unavailable', 'llm_unavailable',
+  'auth_temporarily_refused', 'credential_unavailable', 'llm_unavailable', 'rate_limited',
 ]);
+
+export interface ErrorDetails {
+  /** How long the server asked to wait. */
+  retryAfterMs?: number;
+  /** Whether the request had been written completely, so the server may have acted on it. */
+  requestSent?: boolean;
+}
 
 /**
  * The only error that crosses a module boundary. `message` is always safe to log and show.
@@ -12,11 +19,15 @@ const RETRYABLE: ReadonlySet<ErrorCode> = new Set<ErrorCode>([
 export class MailtrixError extends Error {
   readonly code: ErrorCode;
   readonly retryable: boolean;
-  constructor(code: ErrorCode, safeMessage: string = code) {
+  readonly retryAfterMs: number | null;
+  readonly requestSent: boolean | null;
+  constructor(code: ErrorCode, safeMessage: string = code, details: ErrorDetails = {}) {
     super(safeMessage);
     this.name = 'MailtrixError';
     this.code = code;
     this.retryable = RETRYABLE.has(code);
+    this.retryAfterMs = details.retryAfterMs ?? null;
+    this.requestSent = details.requestSent ?? null;
   }
   get safeMessage(): string { return this.message; }
 }

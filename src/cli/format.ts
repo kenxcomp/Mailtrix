@@ -46,15 +46,27 @@ export function threadText(thread: ToolResult<'get_thread'>): string {
   return messages.join('\n\n');
 }
 
+type Subscription = ToolResult<'list_subscriptions'>['subscriptions'][number];
+const subscriptionName = (s: Pick<Subscription, 'display_name' | 'sender_address' | 'list_key'>) => plain(s.display_name) || plain(s.sender_address) || plain(s.list_key);
+
+export function subscriptionsText({ subscriptions, next_cursor: next }: ToolResult<'list_subscriptions'>): string {
+  if (subscriptions.length === 0) return 'No newsletters or mailing lists.';
+  const rows = table([
+    ['ID', 'ACCOUNT', 'SECTION', 'MESSAGES', 'LAST MESSAGE', 'NAME'],
+    ...subscriptions.map((s) => [s.id, s.account_id, s.section?.id ?? '-', s.message_count, time(s.last_seen_at), subscriptionName(s)]),
+  ]);
+  return next === null ? rows : `${rows}\n\nMore: --cursor ${next}`;
+}
+
 export function digestText({ date, subscriptions }: ToolResult<'get_digest'>): string {
   if (subscriptions.length === 0) return `No newsletters on ${date}.`;
   return [`Newsletters on ${date}`, ...subscriptions.map((s) => [
-    `${plain(s.display_name) || plain(s.sender_address) || plain(s.list_key)} (${s.message_count}, account ${s.account_id})`,
+    `${subscriptionName(s)} (${s.message_count}, account ${s.account_id}${s.section === null ? '' : `, section ${singleLine(s.section.title, MAX_LINE)}`})`,
     ...s.messages.map((m) => `  [${m.id}] ${time(m.received_at)}  ${plain(m.subject) || '(no subject)'}`),
   ].join('\n'))].join('\n\n');
 }
 
-/** Columns for values without mail text. */
+/** Columns. Every cell becomes one sanitized line. */
 export function table(rows: (string | number)[][]): string {
   const text = rows.map((row) => row.map((cell) => singleLine(String(cell), MAX_LINE)));
   const widths = (text[0] ?? []).map((_, column) => Math.max(...text.map((row) => row[column]!.length)));

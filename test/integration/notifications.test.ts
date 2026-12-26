@@ -27,6 +27,7 @@ test('NOTIF-01 macOS channel passes hostile text as stdin data', { ...bounded, s
   const canary = 'literal hostile "quote" \\ \u001b[31m fixture';
   const result = await notifier.deliver({
     id: 'fixture', kind: 'message', severity: 'urgent', title: canary, body: 'body-canary', sound: true,
+    accountId: 'primary', accountLabel: 'primary', createdAt: new Date(0),
   }, AbortSignal.timeout(3000));
   assert.equal(result, 'sent');
   const calls = wrapper.calls();

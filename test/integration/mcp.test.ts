@@ -85,7 +85,7 @@ test('MCP-02 all calls preserve data and the MCP process denies feature imports 
     '};',
     'registerHooks({resolve(specifier, context, next) {',
     '  const resolved = next(specifier, context);',
-    '  if (/\\/src\\/(credentials|providers\\/imap|triage\\/llm)\\/|\\/node_modules\\/imapflow\\//.test(resolved.url))',
+    '  if (/\\/src\\/(credentials|oauth|providers|notify|triage\\/llm)\\/|\\/src\\/app\\/http\\.ts$|\\/node_modules\\/imapflow\\//.test(resolved.url))',
     '    throw Error("MCP imported a forbidden component: " + resolved.url);',
     '  return resolved;',
     '}});',

@@ -1,6 +1,6 @@
 import type {
-  Category, EgressPolicy, ErrorCode, FallbackReason, LlmProviderKind, ParseStatus, SecurityLevel,
-  Severity, SignalCode, TlsMode,
+  Category, ChannelContent, ChannelKind, ChannelSeverity, EgressPolicy, ErrorCode, FallbackReason, LlmProviderKind,
+  OAuthProviderKind, ParseStatus, Priority, SecurityLevel, Severity, SignalCode, TlsMode,
 } from './contracts/enums.ts';
 import type { LIMITS } from './contracts/limits.ts';
 import type { PromptText, UntrustedText } from './text.ts';
@@ -8,24 +8,35 @@ import type { PromptText, UntrustedText } from './text.ts';
 /** Random UUID naming one Keychain item. */
 export type CredentialRef = string;
 
-export interface AccountConfig {
+interface AccountBase {
   id: string;
   generation: string;
   credentialRef: CredentialRef;
   label: string;
-  provider: 'imap';
   address: string;
-  host: string;
-  port: number;
-  tlsMode: TlsMode;
-  trustedCertPem: string | null;
-  username: string;
   pollSeconds: number;
   trustedAuthservIds: string[];
   egressPolicy: EgressPolicy;
   llmProfileId: string | null;
   enabled: boolean;
 }
+export interface ImapAccountConfig extends AccountBase {
+  provider: 'imap';
+  host: string;
+  port: number;
+  tlsMode: TlsMode;
+  trustedCertPem: string | null;
+  username: string;
+}
+export interface OAuthAccountConfig extends AccountBase {
+  provider: OAuthProviderKind;
+  clientId: string;
+  /** Set exactly for `outlook`. */
+  tenant: string | null;
+  /** The Gmail address or the id of the Outlook inbox folder. A login for another mailbox is refused. */
+  remoteIdentity: string | null;
+}
+export type AccountConfig = ImapAccountConfig | OAuthAccountConfig;
 
 export interface LlmProfile {
   id: string;
@@ -39,6 +50,42 @@ export interface LlmProfile {
 }
 
 export interface MailboxSnapshot { uidValidity: string; uidNext: number; exists: number }
+/** The current state of one message at a provider with a change feed. */
+export interface FeedState {
+  threadId: string | null;
+  receivedAt: Date;
+  size: number | null;
+  seen: boolean;
+  flagged: boolean;
+  /** Labels or folder it is in. Empty for drafts and, with Gmail, for spam and trash. */
+  mailboxIds: string[];
+}
+/** `state` only in a listing, for a complete item. Otherwise the id is a hint and the engine asks for the state. */
+export interface FeedItem { id: string; state: FeedState | null }
+
+/** Not secret: everything secret is in the Keychain bundle of `credentialRef`. */
+export interface ChannelSettings {
+  chatId?: string;
+  topicId?: number;
+  /** Host name for display. */
+  displayHost?: string;
+  allowLocalNetwork?: boolean;
+}
+export interface ChannelConfig {
+  id: string;
+  kind: ChannelKind;
+  /** Null exactly for `native`. */
+  credentialRef: CredentialRef | null;
+  enabled: boolean;
+  minSeverity: ChannelSeverity;
+  content: ChannelContent;
+  /** Null means all accounts, an empty list none. */
+  accountIds: string[] | null;
+  settings: ChannelSettings;
+}
+
+export interface DigestSection { id: string; title: string; position: number }
+
 export interface MessageMeta { uid: number; size: number; receivedAt: Date; seen: boolean; flagged: boolean }
 
 export interface ParsedAttachment {
@@ -75,6 +122,8 @@ export interface ParsedMessage {
   authenticationResults: AuthenticationResultsHeader[];
   list: { key: UntrustedText; displayName: UntrustedText | null; hasUnsubscribe: boolean } | null;
   isBulk: boolean;
+  /** From the priority headers (plan 2, section 8). Null without a known value. */
+  priority: Priority | null;
 }
 
 export interface SecurityContext { trustedAuthservIds: string[] }
@@ -112,6 +161,11 @@ export interface NotificationPayload {
   title: string;
   body: string;
   sound: boolean;
+  /** Null only for `channel test`. */
+  accountId: string | null;
+  accountLabel: string | null;
+  /** When the notification was created, not when it is sent. */
+  createdAt: Date;
 }
 
 export interface AccountCycleReport { accountId: string; ok: boolean; errorCode: ErrorCode | null; stored: number }
@@ -119,5 +173,5 @@ export interface AccountCycleReport { accountId: string; ok: boolean; errorCode:
 /** Limits a test may shorten. Real timers apply to I/O limits; `Clock` applies to everything scheduled. */
 export type EngineTimings = Partial<Record<
   'connectTimeoutMs' | 'greetingTimeoutMs' | 'socketIdleTimeoutMs' | 'parseTimeoutMs' | 'llmTimeoutMs'
-  | 'llmTotalMs' | 'notifyTimeoutMs' | 'cycleDeadlineMs' | 'shutdownMs' | 'accountReloadMs'
+  | 'llmTotalMs' | 'notifyTimeoutMs' | 'channelTimeoutMs' | 'cycleDeadlineMs' | 'shutdownMs' | 'accountReloadMs'
   & keyof typeof LIMITS, number>>;

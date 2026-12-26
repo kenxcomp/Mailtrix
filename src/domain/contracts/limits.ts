@@ -1,6 +1,9 @@
 /** Frozen limits (plan sections 5 and 6). */
 export const LIMITS = {
   secretMaxBytes: 1024,
+  /** A bundle is JSON text, stored in parts of at most `bundlePartBytes`. */
+  bundleMaxBytes: 16 * 1024,
+  bundlePartBytes: 1024,
   pollSecondsMin: 60,
   pollSecondsMax: 300,
   pollSecondsDefault: 120,
@@ -59,4 +62,27 @@ export const LIMITS = {
   outSummary: 500,
   outAttachmentName: 100,
   outAttachmentsPerMessage: 20,
+  /** Phase 2. */
+  tokenRefreshMarginMs: 5 * 60 * 1000,
+  credentialLockWaitMs: 30_000,
+  loopbackWaitMs: 5 * 60 * 1000,
+  deviceCodeWaitMs: 15 * 60 * 1000,
+  deviceCodeIntervalMs: 5_000,
+  deviceCodeSlowDownMs: 5_000,
+  oauthResponseMaxBytes: 256 * 1024,
+  retryAfterCapMs: 24 * 60 * 60 * 1000,
+  feedPagesPerCycle: 50,
+  feedRunMaxMs: 30 * 60 * 1000,
+  gmailUnitsPerMinute: 5_000,
+  channelTimeoutMs: 10_000,
+  channelMaxAttempts: 3,
+  channelRetryDelaysMs: [30_000, 120_000],
+  channelCredentialWaitMs: 60_000,
+  channelUrlMaxChars: 2048,
+  telegramMaxChars: 4096,
+  ruleKeywordsMax: 20,
+  ruleTextMaxChars: 200,
+  digestSectionsMax: 100,
+  upgradeLockWaitMs: 30_000,
+  backupKeepMs: 14 * 24 * 60 * 60 * 1000,
 } as const;

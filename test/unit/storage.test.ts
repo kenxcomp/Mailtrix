@@ -25,7 +25,7 @@ const account: AccountConfig = {
 };
 const parsed: ParsedMessage = {
   status: 'ok', messageIdHeader: null, references: [], subject: u('s'), fromName: null, fromAddress: u('x@y.test'), replyToAddress: null, to: [], cc: [],
-  sentAt: null, bodyText: u('b'), bodyMain: u('b'), hiddenTextRemoved: false, unchecked: 'none', links: [], attachments: [], authenticationResults: [], list: null, isBulk: false,
+  sentAt: null, bodyText: u('b'), bodyMain: u('b'), hiddenTextRemoved: false, unchecked: 'none', links: [], attachments: [], authenticationResults: [], list: null, isBulk: false, priority: null,
 };
 const item = (uid: number, key: string, more: Partial<ParsedMessage> = {}, seen = false): BatchItem => ({
   uid,
@@ -39,7 +39,7 @@ function setup(t: test.TestContext) {
   const db = openDatabase(prepareHome(join(tempDir(t), 'home')), 'readwrite');
   t.after(() => db.close());
   immediate(db, () => {
-    db.exec("INSERT INTO credential_refs VALUES ('r1', 'imap', 'active', 0)");
+    db.exec("INSERT INTO credential_refs (ref, kind, state, updated_at) VALUES ('r1', 'imap', 'active', 0)");
     insertAccount(db, account, ['INBOX'], NOW);
   });
   return { db, store: new MailStore(db, new Writer(db, () => {})), owner: { id: 'a', generation: 'g1' }, mailbox: 1 };

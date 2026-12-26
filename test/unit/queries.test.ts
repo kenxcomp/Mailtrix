@@ -29,7 +29,7 @@ function setup(t: test.TestContext) {
   const now = clock.now().getTime();
   let uid = 0;
   for (const id of ['a', 'b']) {
-    db.prepare("INSERT INTO credential_refs VALUES (?, 'imap', 'active', 0)").run(id);
+    db.prepare("INSERT INTO credential_refs (ref, kind, state, updated_at) VALUES (?, 'imap', 'active', 0)").run(id);
     insertAccount(db, {
       id, generation: 'g', credentialRef: id, label: id, provider: 'imap', address: 'me@example.test', host: 'h', port: 1, tlsMode: 'tls', trustedCertPem: null, username: 'x',
       pollSeconds: 60, trustedAuthservIds: [], egressPolicy: 'local_only', llmProfileId: null, enabled: true,

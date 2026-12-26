@@ -1,12 +1,16 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { wrapTruncated } from '../content/boundary.ts';
 import { dayBounds, localDay } from '../digest/catalog.ts';
+import { compareSections, createSectionResolver } from '../digest/sections.ts';
 import { SEVERITIES, type AccountState, type Category, type Severity } from '../domain/contracts/enums.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
+import { NO_SECTION } from '../domain/contracts/settings.ts';
 import { TOOL_SCHEMAS, type ToolInput, type ToolName, type ToolResult } from '../domain/contracts/schemas.ts';
 import { MailtrixError } from '../domain/errors.ts';
 import type { Clock } from '../domain/ports.ts';
+import type { DigestSection } from '../domain/types.ts';
 import { loadRulebook } from '../storage/rulebook.ts';
+import { listSections, sectionBasis } from '../storage/section-store.ts';
 import { loadSubject } from '../storage/subjects.ts';
 import { readTransaction } from '../storage/transaction.ts';
 import { IS_UNREAD, IS_VISIBLE } from '../storage/visibility.ts';
@@ -42,6 +46,23 @@ export function createQueries(db: DatabaseSync, options: { accounts?: string[]; 
     const found = db.prepare(`SELECT ${MESSAGE_COLUMNS} FROM ${MESSAGE_TABLES} WHERE ${filter.sql} ORDER BY ${NEWEST_FIRST} LIMIT ?`).all(...filter.params, limit + 1);
     const { rows, next } = page(found, limit, (r) => ({ at: Number(r['received_at']), id: Number(r['id']) }));
     return { messages: rows.map((r) => toMessageRow(r)), next_cursor: next };
+  };
+
+  /** One per call, because rules and mail may change between two calls. */
+  const sectionResolver = () => {
+    const rules = loadRulebook(db).rules.filter((rule) => rule.enabled);
+    const usesSections = rules.some(({ action }) => action.digest_section !== undefined);
+    return createSectionResolver(listSections(db), (id) => sectionBasis(db, id), (messageId) => {
+      if (!usesSections) return null;
+      const category = (db.prepare('SELECT category FROM triage_results WHERE message_id = ?').get(messageId)?.['category'] ?? null) as Category | null;
+      return applyRules(rules, loadSubject(db, messageId)!, category).digestSection;
+    });
+  };
+  /** The section that a filter selects. */
+  const wantedSection = (id: string): string | null => {
+    if (id === NO_SECTION) return null;
+    if (!listSections(db).some((section) => section.id === id)) throw new MailtrixError('not_found', 'no such section');
+    return id;
   };
 
   const list: Queries = {
@@ -90,7 +111,7 @@ export function createQueries(db: DatabaseSync, options: { accounts?: string[]; 
       if (!subject) throw new MailtrixError('not_found', 'no such message');
       const rulebook = loadRulebook(db);
       const stored = db.prepare('SELECT * FROM triage_results WHERE message_id = ?').get(id);
-      const user = applyRules(rulebook.rules, subject);
+      const user = applyRules(rulebook.rules, subject, (stored?.['category'] ?? null) as Category | null);
       const result = stored ? {
         engine: stored['engine'] as 'llm' | 'rules', summary: String(stored['summary']), reason: stored['reason'],
         category: user.category ?? (stored['category'] as Category), severity: user.severity ?? (stored['severity'] as Severity),
@@ -112,32 +133,55 @@ export function createQueries(db: DatabaseSync, options: { accounts?: string[]; 
       };
     },
 
-    get_digest({ date = localDay(options.clock.now()), account_id }) {
+    get_digest({ date = localDay(options.clock.now()), account_id, section }) {
+      const sectionOf = sectionResolver();
+      const wanted = section === undefined ? undefined : wantedSection(section);
       const { start, end } = dayBounds(date);
       const filter = scope(new Filter().add('d.received_at >= ? AND d.received_at < ?', start, end).add(IS_VISIBLE), 'm.account_id', account_id);
       const rows = db.prepare(`SELECT ${MESSAGE_COLUMNS}, d.subscription_id FROM ${MESSAGE_TABLES} JOIN digest_entries d ON d.message_id = m.id
         WHERE ${filter.sql} ORDER BY ${NEWEST_FIRST}`).all(...filter.params);
       const newest = (messages: SqlRow[]) => Number(messages[0]!['received_at']);
-      const groups = [...Map.groupBy(rows, (r) => Number(r['subscription_id']))].sort(([a, x], [b, y]) => newest(y) - newest(x) || b - a);
+      const groups = [...Map.groupBy(rows, (r) => Number(r['subscription_id']))]
+        .filter(([id]) => wanted === undefined || (sectionOf(id)?.id ?? null) === wanted)
+        .sort(([a, x], [b, y]) => compareSections(sectionOf(a), sectionOf(b)) || newest(y) - newest(x) || b - a);
       const read = db.prepare('SELECT * FROM subscriptions WHERE id = ?');
       return {
         date,
         subscriptions: groups.map(([id, messages]) => ({
-          ...toSubscription({ ...read.get(id), message_count: messages.length, first_seen_at: messages.at(-1)!['received_at'], last_seen_at: newest(messages) }),
+          ...toSubscription({ ...read.get(id), message_count: messages.length, first_seen_at: messages.at(-1)!['received_at'], last_seen_at: newest(messages) }, sectionOf(id)),
           messages: messages.map((r) => toMessageRow(r)),
         })),
       };
     },
 
-    list_subscriptions({ account_id, limit = LIMITS.listLimitDefault, cursor }) {
+    list_subscriptions({ account_id, section, limit = LIMITS.listLimitDefault, cursor }) {
+      const sectionOf = sectionResolver();
       const filter = scope(new Filter(), 's.account_id', account_id);
+      if (section !== undefined) {
+        const wanted = wantedSection(section);
+        const all = db.prepare(`SELECT s.id FROM subscriptions s WHERE ${filter.sql}`).all(...filter.params).map((r) => Number(r['id']));
+        filter.add('s.id IN (SELECT value FROM json_each(?))', JSON.stringify(all.filter((id) => (sectionOf(id)?.id ?? null) === wanted)));
+      }
       const position = cursor === undefined ? null : decodeCursor(cursor);
       const found = db.prepare(`SELECT s.*, count(*) AS message_count, min(d.received_at) AS first_seen_at, max(d.received_at) AS last_seen_at
         FROM subscriptions s JOIN digest_entries d ON d.subscription_id = s.id WHERE ${filter.sql} GROUP BY s.id
         ${position ? 'HAVING (max(d.received_at), s.id) < (?, ?)' : ''} ORDER BY last_seen_at DESC, s.id DESC LIMIT ?`)
         .all(...filter.params, ...(position ? [position.at, position.id] : []), limit + 1);
       const { rows, next } = page(found, limit, (r) => ({ at: Number(r['last_seen_at']), id: Number(r['id']) }));
-      return { subscriptions: rows.map(toSubscription), next_cursor: next };
+      return { subscriptions: rows.map((r) => toSubscription(r, sectionOf(Number(r['id'])))), next_cursor: next };
+    },
+
+    list_digest_sections({ account_id }) {
+      const sectionOf = sectionResolver();
+      const filter = scope(new Filter(), 's.account_id', account_id);
+      const rows = db.prepare(`SELECT s.id, count(CASE WHEN ${IS_UNREAD} THEN 1 END) AS unread FROM subscriptions s
+        JOIN digest_entries d ON d.subscription_id = s.id JOIN messages m ON m.id = d.message_id WHERE ${filter.sql} GROUP BY s.id`).all(...filter.params);
+      const groups = Map.groupBy(rows, (r) => sectionOf(Number(r['id']))?.id ?? null);
+      const counts = (id: string | null) => {
+        const found = groups.get(id) ?? [];
+        return { subscription_count: found.length, unread_count: found.reduce((sum, r) => sum + Number(r['unread']), 0) };
+      };
+      return { sections: listSections(db).map((section) => ({ ...section, ...counts(section.id) })), unsorted: counts(null) };
     },
   };
 
@@ -158,11 +202,11 @@ function describe(issue: { code: string; path: PropertyKey[] } | undefined): str
 /** Anything but a row id names nothing. */
 function rowId(id: string): number { return /^\d{1,15}$/.test(id) ? Number(id) : -1; }
 
-function toSubscription(row: SqlRow): ToolResult<'list_subscriptions'>['subscriptions'][number] {
+function toSubscription(row: SqlRow, section: DigestSection | null): ToolResult<'list_subscriptions'>['subscriptions'][number] {
   return {
     id: String(row['id']), account_id: String(row['account_id']), list_key: wrapTruncated(String(row['list_key']), LIMITS.outAddress).text,
     display_name: wrapNullable(row['display_name'], LIMITS.outName), sender_address: wrapNullable(row['sender_address'], LIMITS.outAddress),
     has_unsubscribe: row['has_unsubscribe'] === 1, message_count: Number(row['message_count']),
-    first_seen_at: Number(row['first_seen_at']), last_seen_at: Number(row['last_seen_at']),
+    first_seen_at: Number(row['first_seen_at']), last_seen_at: Number(row['last_seen_at']), section: section && { id: section.id, title: section.title },
   };
 }

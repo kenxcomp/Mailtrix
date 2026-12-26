@@ -21,7 +21,7 @@ async function setup(t: test.TestContext) {
   const pem = join(dirname(env.MAILTRIX_HOME), 'cert.pem');
   writeFileSync(pem, pair.cert);
   const cli = (args: string[], stdin?: string) => runCli(env, args, stdin === undefined ? {} : { stdin });
-  const add = (id = 'work') => cli(['account', 'add', '--id', id, '--address', server.user, '--host', server.host, '--port', String(server.port), '--trust-cert', pem, '--password-stdin', '--json'], `${server.password}\n`);
+  const add = (id = 'work', password = server.password) => cli(['account', 'add', '--id', id, '--address', server.user, '--host', server.host, '--port', String(server.port), '--trust-cert', pem, '--password-stdin', '--json'], `${password}\n`);
   return { env, server, cli, add };
 }
 
@@ -56,6 +56,8 @@ test('from the first account to a read message', { skip: NOT_MACOS }, async (t) 
   const added = await add();
   assert.deepEqual([added.code, JSON.parse(added.stdout)], [0, { ok: true, id: 'work' }], added.stderr);
   assert.equal((await add()).code, 1);
+  // A password that looks like a word of the answer changes nothing but the message.
+  assert.deepEqual(Object.keys(JSON.parse((await add('work', 'error')).stderr) as object), ['error']);
   const files = () => readdirSync(env.MAILTRIX_HOME).map((name) => [name, readFileSync(join(env.MAILTRIX_HOME, name)).toString('base64')]);
   const before = files();
   assert.equal((await cli(['doctor'])).code, 0);

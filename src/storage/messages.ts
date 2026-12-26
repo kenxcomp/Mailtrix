@@ -5,6 +5,8 @@ import { catalog } from '../digest/catalog.ts';
 export interface NewMessage {
   contentKey: string; receivedAt: number; size: number; origin: 'live' | 'backfill';
   parsed: ParsedMessage; inReplyTo: string | null; security: SecuritySignals;
+  /** Set for accounts with a change feed. The provider's thread alone decides then, and mail without one starts its own. */
+  providerThread?: { id: string | null };
 }
 
 /** Inserts the message with everything derived from it, unless the account already has this content. */
@@ -14,11 +16,13 @@ export function insertMessage(db: DatabaseSync, accountId: string, message: NewM
   const { parsed } = message;
   const threadId = resolveThread(db, accountId, message);
   const id = Number(db.prepare(`INSERT INTO messages (account_id, content_key, thread_id, message_id_header, subject, from_name, from_address,
-      to_json, cc_json, sent_at, received_at, size, body_text, body_main, parse_status, origin, is_bulk, security_json)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      to_json, cc_json, sent_at, received_at, size, body_text, body_main, parse_status, origin, is_bulk, security_json,
+      provider_thread_id, priority)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
     accountId, message.contentKey, threadId, parsed.messageIdHeader, parsed.subject, parsed.fromName, parsed.fromAddress,
     JSON.stringify(parsed.to), JSON.stringify(parsed.cc), parsed.sentAt?.getTime() ?? null, message.receivedAt, message.size,
     parsed.bodyText, parsed.bodyMain, parsed.status, message.origin, parsed.isBulk ? 1 : 0, JSON.stringify(message.security),
+    message.providerThread?.id ?? null, parsed.priority,
   ).lastInsertRowid);
   const reference = db.prepare('INSERT OR IGNORE INTO message_refs (account_id, ref, message_id) VALUES (?, ?, ?)');
   for (const ref of parsed.references) reference.run(accountId, ref, id);
@@ -31,6 +35,11 @@ export function insertMessage(db: DatabaseSync, accountId: string, message: NewM
 
 /** Plan section 5, "Threads". Existing threads never merge. */
 function resolveThread(db: DatabaseSync, accountId: string, message: NewMessage): number {
+  if (message.providerThread) {
+    const { id } = message.providerThread;
+    const row = id === null ? undefined : db.prepare('SELECT thread_id FROM messages WHERE account_id = ? AND provider_thread_id = ? LIMIT 1').get(accountId, id);
+    return row ? touch(db, Number(row['thread_id']), message.receivedAt) : newThread(db, accountId, message.receivedAt);
+  }
   const own = message.parsed.messageIdHeader;
   const byHeader = db.prepare('SELECT thread_id FROM messages WHERE account_id = ? AND message_id_header = ? ORDER BY id LIMIT 1');
   for (const ref of nearestFirst(message.parsed.references, message.inReplyTo)) {
@@ -44,7 +53,11 @@ function resolveThread(db: DatabaseSync, accountId: string, message: NewMessage)
       WHERE r.account_id = ? AND r.ref = ?`).get(accountId, own);
     if (typeof row?.['thread_id'] === 'number') return touch(db, row['thread_id'], message.receivedAt);
   }
-  return Number(db.prepare('INSERT INTO threads (account_id, last_message_at) VALUES (?, ?)').run(accountId, message.receivedAt).lastInsertRowid);
+  return newThread(db, accountId, message.receivedAt);
+}
+
+function newThread(db: DatabaseSync, accountId: string, at: number): number {
+  return Number(db.prepare('INSERT INTO threads (account_id, last_message_at) VALUES (?, ?)').run(accountId, at).lastInsertRowid);
 }
 
 /** `References` from last to first, then `In-Reply-To`, which is null when `References` contained it. */

@@ -1,13 +1,13 @@
 import { X509Certificate } from 'node:crypto';
 import tls from 'node:tls';
-import type { AccountConfig } from '../../domain/types.ts';
+import type { ImapAccountConfig } from '../../domain/types.ts';
 
 /**
  * Plan section 6.3. A stored certificate replaces the system roots for its account. The host name must
  * match unless the server presents exactly a stored certificate, so a self-signed one works without
  * ever turning verification off.
  */
-export function tlsOptions(account: Pick<AccountConfig, 'host' | 'trustedCertPem'>): tls.ConnectionOptions {
+export function tlsOptions(account: Pick<ImapAccountConfig, 'host' | 'trustedCertPem'>): tls.ConnectionOptions {
   const base = { minVersion: 'TLSv1.2', rejectUnauthorized: true } as const;
   if (account.trustedCertPem === null) return base;
   const stored = account.trustedCertPem.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) ?? [];

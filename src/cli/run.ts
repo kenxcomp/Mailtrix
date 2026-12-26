@@ -3,16 +3,18 @@ import { packageVersion } from '../app/version.ts';
 import { CLI_USAGE } from '../domain/contracts/cli.ts';
 import { Args, usage } from './args.ts';
 import { accountCommands } from './commands/account.ts';
+import { channelCommands } from './commands/channel.ts';
 import { daemonCommands } from './commands/daemon.ts';
 import { doctorCommand } from './commands/doctor.ts';
 import { llmCommands } from './commands/llm.ts';
 import { readCommands } from './commands/read.ts';
 import { rulebookCommands } from './commands/rulebook.ts';
+import { sectionCommands } from './commands/section.ts';
 import { CommandContext, type Command } from './context.ts';
 import { exitCodeOf } from './exit-code.ts';
 
 const COMMANDS: Readonly<Record<string, Command>> = {
-  ...accountCommands, ...llmCommands, ...rulebookCommands, ...readCommands, ...daemonCommands, doctor: doctorCommand,
+  ...accountCommands, ...llmCommands, ...rulebookCommands, ...channelCommands, ...sectionCommands, ...readCommands, ...daemonCommands, doctor: doctorCommand,
 };
 const LONGEST_NAME = 3;
 
@@ -28,9 +30,10 @@ export async function runCommand(argv: string[], env: NodeJS.ProcessEnv): Promis
     const options = { ...command.options, ...(command.json === false ? {} : { json: { type: 'boolean' as const } }) };
     return (await command.run(context, new Args(rest, options, command.positionals))) ?? 0;
   } catch (error) {
-    const safe = toSafeResult(error);
-    const line = context.json ? JSON.stringify({ error: safe }) : `error: ${safe.code}: ${safe.message}`;
-    process.stderr.write(`${context.redactor.redact(line)}\n`);
+    const { code, message } = toSafeResult(error);
+    // Before it is serialized: a secret that looks like a key or the code must not change the form of the answer.
+    const safe = { code, message: context.redactor.redact(message) };
+    process.stderr.write(`${context.json ? JSON.stringify({ error: safe }) : `error: ${safe.code}: ${safe.message}`}\n`);
     return exitCodeOf(error);
   }
 }

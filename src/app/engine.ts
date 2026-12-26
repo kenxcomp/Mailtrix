@@ -1,13 +1,16 @@
 import { LIMITS } from '../domain/contracts/limits.ts';
 import { MailtrixError } from '../domain/errors.ts';
 import type { Clock, CredentialStore, HttpTransport, Logger, NotifierChannel } from '../domain/ports.ts';
+import { createRedactor, type Redactor } from '../credentials/redactor.ts';
 import type { AccountCycleReport, EngineTimings } from '../domain/types.ts';
 import { createImapProvider } from '../providers/imap/provider.ts';
 import { createStaticSecurityAnalyzer } from '../security/analyzer.ts';
 import { listAccounts } from '../storage/accounts.ts';
+import { sweepBackup } from '../storage/backup.ts';
 import { openDatabase } from '../storage/database.ts';
 import { MailStore } from '../storage/mail-store.ts';
-import { NotificationStorage, recoverNotifications } from '../storage/notification-store.ts';
+import { NotificationStorage } from '../storage/notification-claim.ts';
+import { recoverNotifications } from '../storage/notification-store.ts';
 import { immediateWithRetry } from '../storage/transaction.ts';
 import { recoverJobs, TriageStorage } from '../storage/triage-store.ts';
 import { Writer } from '../storage/writer.ts';
@@ -15,11 +18,14 @@ import { createLlmClient } from '../triage/llm/clients.ts';
 import { applyRules } from '../triage/rule-engine.ts';
 import { LlmRunner } from '../triage/runner.ts';
 import { AccountWorker } from './account-worker.ts';
+import { createChannelDelivery } from './channel-worker.ts';
 import { CredentialLifecycle } from './credential-lifecycle.ts';
+import { createFeedProviders, REQUEST_TIMEOUT_MS } from './feed-sessions.ts';
 import { createHttpTransport } from './http.ts';
 import { silentLogger } from './logger.ts';
 import { prepareHome } from './paths.ts';
 import { startScheduler } from './scheduler.ts';
+import { createTokenSource, type TokenCheckpoint } from './token-source.ts';
 import { Vitals } from './vitals.ts';
 
 /** How long a stop waits for work that was cut off. */
@@ -30,23 +36,31 @@ export type EngineCheckpoint =
   | 'sync.before_commit' | 'sync.after_commit' | 'sync.epoch_activated'
   | 'triage.started' | 'triage.before_commit' | 'triage.after_commit'
   | 'llm.before_authorize' | 'llm.after_authorize'
-  | 'notify.claimed' | 'notify.delivered' | 'notify.suppressed';
+  /** The `authorize` pair only for outbound channels, before and after the transaction directly before the request. */
+  | 'notify.claimed' | 'notify.before_authorize' | 'notify.after_authorize' | 'notify.delivered' | 'notify.suppressed'
+  | TokenCheckpoint;
 
 export interface EngineDeps {
   home: string;
   clock: Clock;
   credentials: CredentialStore;
+  /** Shows the notifications of the channel `native`. Outbound channels come from the database. */
   notifier: NotifierChannel;
   http?: HttpTransport;
   logger?: Logger;
+  /** Learns every secret the engine receives or reads. Share it with the logger. */
+  redactor?: Redactor;
+  /** The caller holds the daemon lock of this home, so an upgrade of the database does not take it. */
+  holdsDaemonLock?: boolean;
   timings?: EngineTimings;
   /** Backoff jitter in [0, 1). Defaults to Math.random. */
   random?: () => number;
   /**
+   * For a feed account `sync.before_commit` and `sync.after_commit` enclose every transaction of the change-feed engine.
    * If it throws, the engine is dead: the pending call rejects with that error, no later step runs and
    * nothing more is written, as if the process had been killed. Open a new engine on the same home to recover.
    */
-  checkpoint?: (name: EngineCheckpoint, context: { accountId: string }) => void | Promise<void>;
+  checkpoint?: (name: EngineCheckpoint, context: { accountId: string; channelId?: string }) => void | Promise<void>;
 }
 
 export interface RunReport { accounts: AccountCycleReport[] }
@@ -55,7 +69,8 @@ export interface Engine {
   /**
    * One pass, then resolves: for every account that is due at `clock.now()`, sync until caught up, triage
    * every pending job, and deliver notifications that are due. Accounts run independently.
-   * `force` ignores the poll interval and backoff, but never `auth_failed` or `credential_missing`.
+   * `force` ignores the poll interval and backoff, but never `auth_failed` or `credential_missing`, nor a time
+   * until which the server asked to wait: such an account is reported with its stored error.
    */
   runOnce(options?: { force?: boolean }): Promise<RunReport>;
   /** Starts the scheduler: a first cycle at once for each account, then by poll interval and backoff. */
@@ -70,7 +85,7 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
   const { clock, credentials } = deps;
   const logger = deps.logger ?? silentLogger;
   const timings = { ...LIMITS, ...deps.timings };
-  const db = openDatabase(home, 'readwrite');
+  const db = openDatabase(home, 'readwrite', undefined, { holdsDaemonLock: deps.holdsDaemonLock ?? false, now: () => clock.now() });
   try {
     await immediateWithRetry(db, () => { recoverJobs(db); recoverNotifications(db); });
     await new CredentialLifecycle({ home, db, clock, credentials, logger, actor: 'daemon' }).cleanupIfIdle();
@@ -82,28 +97,34 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
   const vitals = new Vitals();
   const writer = new Writer(db, vitals.assertAlive);
   const now = () => clock.now();
-  const reach = async (name: EngineCheckpoint, accountId: string): Promise<void> => {
+  const reach = async (name: EngineCheckpoint, accountId: string, channelId?: string): Promise<void> => {
     vitals.assertAlive();
     if (!deps.checkpoint) return;
     try {
-      await deps.checkpoint(name, { accountId });
+      await deps.checkpoint(name, { accountId, ...(channelId === undefined ? {} : { channelId }) });
     } catch (error) {
       vitals.kill(error);
     }
     vitals.assertAlive();
   };
-  const triage = new TriageStorage(db, writer, now, deps.notifier.id);
-  const notifications = new NotificationStorage(db, writer, now, (rules, subject) => applyRules(rules, subject).mute);
+  const triage = new TriageStorage(db, writer, now);
+  const notifications = new NotificationStorage(db, writer, now, (rules, subject, category) => applyRules(rules, subject, category).mute);
   const http = deps.http ?? createHttpTransport();
+  const redactor = deps.redactor ?? createRedactor();
+  const channels = createChannelDelivery({
+    db, store: notifications, clock, http, credentials, redactor, notifier: deps.notifier, reach, timings: { nativeMs: timings.notifyTimeoutMs, outboundMs: timings.channelTimeoutMs },
+  });
   // The runner's checkpoints belong to the account whose job is running.
   const runnerFor = (accountId: string) => new LlmRunner({
     store: triage, credentials, createClient: createLlmClient, http, clock,
     timings: { attemptMs: timings.llmTimeoutMs, totalMs: timings.llmTotalMs }, checkpoint: (name) => reach(name, accountId),
   });
+  const tokens = createTokenSource({ home, db, clock, credentials, http, redactor, logger, actor: 'daemon', checkpoint: (name, accountId) => reach(name, accountId) });
   const shared = {
-    db, writer, mail: new MailStore(db, writer), triage, notifications, provider: createImapProvider(deps.timings), analyzer: createStaticSecurityAnalyzer(),
-    channel: deps.notifier, credentials, clock, logger, random: deps.random ?? Math.random, vitals, reach,
-    timings: { parseMs: timings.parseTimeoutMs, cycleMs: timings.cycleDeadlineMs, notifyMs: timings.notifyTimeoutMs },
+    db, writer, mail: new MailStore(db, writer), triage, channels, provider: createImapProvider(deps.timings), tokens,
+    feeds: createFeedProviders({ http, clock, timeoutMs: deps.timings?.socketIdleTimeoutMs ?? REQUEST_TIMEOUT_MS }), analyzer: createStaticSecurityAnalyzer(),
+    credentials, clock, logger, random: deps.random ?? Math.random, vitals, reach,
+    timings: { parseMs: timings.parseTimeoutMs, cycleMs: timings.cycleDeadlineMs },
   };
 
   const workers = new Map<string, AccountWorker>();
@@ -130,10 +151,10 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
   const pass = async (worker: AccountWorker, force: boolean): Promise<AccountCycleReport | null> => {
     const due = worker.dueAt();
     // An account that needs the user is reported, not tried.
-    const report = force || due === null || due <= now().getTime() ? await worker.sync() : null;
+    const report = force || due === null || due <= now().getTime() ? worker.heldBack() ?? await worker.sync() : null;
     try {
       await worker.triage();
-      await worker.notify();
+      await worker.notifyAll();
       return report;
     } catch (error) {
       vitals.assertAlive();
@@ -167,7 +188,7 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
       started = true;
       startScheduler({
         clock, logger, vitals, reloadMs: timings.accountReloadMs, reload, track: (task) => { void track(task); },
-        nextNotification: (id) => notifications.nextDue(id),
+        channels, daily: () => sweepBackup(db, home, now()),
       });
     },
     stop() {

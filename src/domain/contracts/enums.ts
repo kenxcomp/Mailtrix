@@ -41,6 +41,8 @@ export const ERROR_CODES = [
   'credential_missing', 'credential_unavailable', 'credential_too_large', 'llm_unavailable',
   'llm_invalid_output', 'llm_daily_limit', 'egress_denied', 'schema_not_ready', 'schema_too_new',
   'daemon_running', 'not_found', 'invalid_input', 'unsafe_home', 'not_implemented',
+  /** `cursor_expired` is internal: it never becomes the error of an account. */
+  'rate_limited', 'cursor_expired', 'oauth_failed', 'oauth_scope_missing', 'channel_rejected',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
@@ -50,6 +52,10 @@ export type EgressPolicy = (typeof EGRESS_POLICIES)[number];
 export const LLM_PROVIDERS = ['openai-compatible', 'anthropic', 'gemini', 'ollama'] as const;
 export type LlmProviderKind = (typeof LLM_PROVIDERS)[number];
 
+export const MAIL_PROVIDERS = ['imap', 'gmail', 'outlook'] as const;
+export type MailProviderKind = (typeof MAIL_PROVIDERS)[number];
+export type OAuthProviderKind = Exclude<MailProviderKind, 'imap'>;
+
 export const TLS_MODES = ['tls', 'starttls'] as const;
 export type TlsMode = (typeof TLS_MODES)[number];
 
@@ -57,6 +63,19 @@ export const ACCOUNT_STATES = [
   'ok', 'backoff', 'auth_failed', 'credential_missing', 'credential_unavailable',
 ] as const;
 export type AccountState = (typeof ACCOUNT_STATES)[number];
+
+/** The sender's claim from a header. Untrusted: only a user rule may act on it. */
+export const PRIORITIES = ['high', 'normal', 'low'] as const;
+export type Priority = (typeof PRIORITIES)[number];
+
+export const CHANNEL_KINDS = ['native', 'webhook', 'telegram', 'feishu'] as const;
+export type ChannelKind = (typeof CHANNEL_KINDS)[number];
+export type OutboundChannelKind = Exclude<ChannelKind, 'native'>;
+/** `minimal`: no text from mail. `metadata`: sender and subject. `full`: also the summary. */
+export const CHANNEL_CONTENTS = ['minimal', 'metadata', 'full'] as const;
+export type ChannelContent = (typeof CHANNEL_CONTENTS)[number];
+export const CHANNEL_SEVERITIES = ['important', 'urgent'] as const;
+export type ChannelSeverity = (typeof CHANNEL_SEVERITIES)[number];
 
 export const PARSE_STATUSES = ['ok', 'partial', 'failed'] as const;
 export type ParseStatus = (typeof PARSE_STATUSES)[number];
@@ -67,7 +86,7 @@ export const SUPPRESSION_REASONS = [
 export type SuppressionReason = (typeof SUPPRESSION_REASONS)[number];
 
 /** `notifications.reason` when `state` is `failed`. */
-export const NOTIFICATION_FAILURE_REASONS = ['delivery_failed', 'crash_exhausted'] as const;
+export const NOTIFICATION_FAILURE_REASONS = ['delivery_failed', 'crash_exhausted', 'channel_rejected', 'credential_missing'] as const;
 export type NotificationFailureReason = (typeof NOTIFICATION_FAILURE_REASONS)[number];
 
 /** Why a message that could have used a model was triaged by rules. Null when no model is assigned. */
@@ -82,6 +101,8 @@ export const AUDIT_EVENTS = [
   'credential.stored', 'credential.deleted',
   'rulebook.changed', 'llm_profile.added', 'llm_profile.removed', 'llm_profile.assigned',
   'llm.request',
+  'account.reauthorized', 'credential.refreshed',
+  'channel.added', 'channel.changed', 'channel.removed', 'channel.request', 'digest.changed',
 ] as const;
 export type AuditEvent = (typeof AUDIT_EVENTS)[number];
 

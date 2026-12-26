@@ -2,7 +2,7 @@ import { LIMITS } from '../domain/contracts/limits.ts';
 import { MailtrixError } from '../domain/errors.ts';
 import type { MailProviderAdapter } from '../domain/ports.ts';
 import type { Secret } from '../domain/secret.ts';
-import type { AccountConfig } from '../domain/types.ts';
+import type { ImapAccountConfig } from '../domain/types.ts';
 import { ingestMailbox, type Budget, type IngestContext } from './ingest.ts';
 import type { Epoch, SyncDeps } from './ports.ts';
 import { reconcileMailbox } from './reconcile.ts';
@@ -18,7 +18,7 @@ export interface CycleResult {
  * that was moved between mailboxes is known in its new place before it disappears from the old one.
  */
 export async function runSyncCycle(
-  deps: SyncDeps, provider: MailProviderAdapter, account: AccountConfig, credential: Secret,
+  deps: SyncDeps, provider: MailProviderAdapter, account: ImapAccountConfig, credential: Secret,
   options: { signal: AbortSignal; stop?: AbortSignal; deadlineMs?: number },
 ): Promise<CycleResult> {
   const deadline = AbortSignal.timeout(options.deadlineMs ?? LIMITS.cycleDeadlineMs);

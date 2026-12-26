@@ -1,4 +1,4 @@
-import { SECURITY_LEVELS, SEVERITIES, type Category, type FallbackReason, type Severity } from '../domain/contracts/enums.ts';
+import { SECURITY_LEVELS, SEVERITIES, type Category, type FallbackReason, type Priority, type Severity } from '../domain/contracts/enums.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
 import type { ModelAnswer, RuleAction, RuleMatch } from '../domain/contracts/schemas.ts';
 import { untrustedText } from '../domain/text.ts';
@@ -8,47 +8,64 @@ import type { SecuritySignals, TriageDecision } from '../domain/types.ts';
 
 export interface TriageSubject {
   accountId: string; accountAddress: string;
-  subject: string; fromAddress: string | null; to: string[];
+  subject: string; fromName: string | null; fromAddress: string | null; to: string[];
   bodyText: string; bodyMain: string;
   isBulk: boolean; hasAttachment: boolean;
   security: SecuritySignals;
+  priority: Priority | null; listKey: string | null;
+  /** The highest stored severity of earlier messages in the thread. */
+  threadSeverity: Severity | null;
+  /** A visible message of the thread is flagged. */
+  threadFlagged: boolean;
 }
 export interface Rule { name: string; enabled: boolean; match: RuleMatch; action: RuleAction }
 
 export interface RuleOutcome {
-  category: Category | null; severity: Severity | null; mute: boolean;
+  category: Category | null; severity: Severity | null; mute: boolean; digestSection: string | null;
   /** The rule that set the severity, or else the category. */
   ruleName: string | null;
 }
 
 const SUMMARY_CHARS = 200;
 
-/** `rules` in position order. The first match that sets a field wins. */
-export function applyRules(rules: readonly Rule[], subject: TriageSubject): RuleOutcome {
-  const outcome: RuleOutcome = { category: null, severity: null, mute: false, ruleName: null };
-  let severityRule: string | null = null;
-  let categoryRule: string | null = null;
-  for (const rule of rules) {
-    if (!rule.enabled || !matches(rule.match, subject)) continue;
-    if (outcome.severity === null && rule.action.severity) { outcome.severity = rule.action.severity; severityRule = rule.name; }
-    if (outcome.category === null && rule.action.category) { outcome.category = rule.action.category; categoryRule = rule.name; }
-    if (rule.action.mute) outcome.mute = true;
-  }
-  outcome.ruleName = severityRule ?? categoryRule;
-  return outcome;
+/**
+ * `rules` in position order. The first match that sets a field wins. `category` is what the model said, or what is
+ * stored since. Rules without a category condition come first and may replace it, and all rules then see the result.
+ */
+export function applyRules(rules: readonly Rule[], subject: TriageSubject, category: Category | null): RuleOutcome {
+  const enabled = rules.filter((rule) => rule.enabled);
+  const categoryRule = enabled.find(({ match, action }) => action.category !== undefined && match.category === undefined && matches(match, subject, null));
+  const effective = categoryRule?.action.category ?? category ?? defaultsFor(subject).category;
+  const matching = enabled.filter(({ match }) => matches(match, subject, effective));
+  const severityRule = matching.find(({ action }) => action.severity !== undefined);
+  return {
+    category: categoryRule?.action.category ?? null, severity: severityRule?.action.severity ?? null, mute: matching.some(({ action }) => action.mute),
+    digestSection: matching.find(({ action }) => action.digest_section !== undefined)?.action.digest_section ?? null,
+    ruleName: (severityRule ?? categoryRule)?.name ?? null,
+  };
 }
 
-export function matches(match: RuleMatch, subject: TriageSubject): boolean {
+/** `category` is the effective one. */
+export function matches(match: RuleMatch, subject: TriageSubject, category: Category | null): boolean {
   const from = subject.fromAddress?.toLowerCase() ?? '';
   const contains = (text: string, part: string) => text.toLowerCase().includes(part.toLowerCase());
+  const atLeast = <T>(order: readonly T[], value: T | null, wanted: T) => value !== null && order.indexOf(value) >= order.indexOf(wanted);
   return (match.account_id === undefined || match.account_id === subject.accountId)
     && (match.from_address === undefined || match.from_address.trim().toLowerCase() === from)
     && (match.from_domain === undefined || inDomain(from, match.from_domain))
+    && (match.from_name_contains === undefined || contains(subject.fromName ?? '', match.from_name_contains))
     && (match.subject_contains === undefined || contains(subject.subject, match.subject_contains))
     && (match.body_contains === undefined || contains(subject.bodyText, match.body_contains))
+    && (match.keywords_any === undefined || match.keywords_any.some((word) => contains(subject.subject, word) || contains(subject.bodyText, word)))
+    && (match.category === undefined || match.category === category)
     && (match.is_bulk === undefined || match.is_bulk === subject.isBulk)
     && (match.has_attachment === undefined || match.has_attachment === subject.hasAttachment)
-    && (match.min_security_level === undefined || SECURITY_LEVELS.indexOf(subject.security.level) >= SECURITY_LEVELS.indexOf(match.min_security_level));
+    && (match.min_security_level === undefined || atLeast(SECURITY_LEVELS, subject.security.level, match.min_security_level))
+    && (match.security_codes_any === undefined || match.security_codes_any.some((code) => subject.security.codes.includes(code)))
+    && (match.list_key === undefined || match.list_key.trim().toLowerCase() === subject.listKey?.toLowerCase())
+    && (match.min_thread_severity === undefined || atLeast(SEVERITIES, subject.threadSeverity, match.min_thread_severity))
+    && (match.thread_flagged === undefined || match.thread_flagged === subject.threadFlagged)
+    && (match.priority === undefined || match.priority === subject.priority);
 }
 
 function inDomain(address: string, domain: string): boolean {
@@ -62,7 +79,7 @@ function inDomain(address: string, domain: string): boolean {
  * severity and summary only, and its severity is capped for mail at level `high`.
  */
 export function decide(subject: TriageSubject, rules: readonly Rule[], model: ModelAnswer | null, fallbackReason: FallbackReason | null): TriageDecision {
-  const user = applyRules(rules, subject);
+  const user = applyRules(rules, subject, model?.category ?? null);
   const defaults = defaultsFor(subject);
   const modelSeverity = model && subject.security.level === 'high' ? atMost(model.severity, 'important') : model?.severity;
   const reason = model?.reason || (user.ruleName !== null ? `Rule: ${user.ruleName}` : defaults.reason);
