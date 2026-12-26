@@ -75,6 +75,8 @@ export interface FeedState {
   flagged: boolean;
   /** Labels or folder it is in. Empty for drafts and, with Gmail, for spam and trash. */
   mailboxIds: string[];
+  /** Whether it is in the inbox, also when that is not synced. Null where the folder says everything (Outlook). */
+  inInbox: boolean | null;
 }
 /** `state` only in a listing, for a complete item. Otherwise the id is a hint and the engine asks for the state. */
 export interface FeedItem { id: string; state: FeedState | null }

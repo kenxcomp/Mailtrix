@@ -23,7 +23,7 @@ import { backoffDelay, needsUser } from '../sync/backoff.ts';
 import type { LlmRunner } from '../triage/runner.ts';
 import type { EngineCheckpoint } from './engine.ts';
 import { isItem, settleItem, type ItemOperation } from './rule-items.ts';
-import { asksForQuarantine, isThreat, requestQuarantine } from './rule-actions.ts';
+import { needsQuestion, requestQuarantine } from './rule-actions.ts';
 import type { Vitals } from './vitals.ts';
 
 /** How long after a failed quarantine by rule the user is still asked about the message. */
@@ -49,13 +49,16 @@ export class ActionWorker {
   readonly #owner: Owner;
   /** The mail service asked an operation to wait until then. */
   #heldUntil = 0;
-  constructor(context: ActionContext, account: AccountConfig) {
+  /** While it runs, a message that was moved can be stored at its old and its new place. */
+  readonly #isSyncing: () => boolean;
+  constructor(context: ActionContext, account: AccountConfig, isSyncing: () => boolean) {
     this.#context = context;
     this.#account = account;
     this.#owner = { id: account.id, generation: account.generation };
+    this.#isSyncing = isSyncing;
   }
 
-  /** Works off what is due. True if something was changed at the mail service. */
+  /** Works off what is due. True if the mailbox is not as the last sync saw it: something was changed there, or a message was not where it should be. */
   async run(signal: AbortSignal, stop: AbortSignal): Promise<boolean> {
     const { db, clock, vitals, writers, kenotex, reach, actionTimings } = this.#context;
     let changed = false;
@@ -64,11 +67,11 @@ export class ActionWorker {
       // Only when nothing else waits, because a model can take its time.
       if (!next) { if (await this.#proposeNext(signal)) continue; else break; }
       const { op } = next.claimed;
-      const { state } = await execute({
+      const { state, outcome } = await execute({
         db, actor: 'daemon', now: () => clock.now().getTime(), writers, kenotex, assertAlive: vitals.assertAlive, checkpoint: (name) => reach(name, this.#owner.id),
         timeoutMs: isRuleQuarantine(op) ? actionTimings.quarantineMs : actionTimings.operationMs, retryAt: (error, attempts) => this.#retryAt(op, error, attempts),
       }, next.claimed, next.work, this.#account, next.settings, signal);
-      if (state === 'done' && !isItem(op)) changed = true;
+      if (!isItem(op) && (state === 'done' || outcome === 'gone')) changed = true;
     }
     await this.#askAboutFailed();
     return changed;
@@ -172,11 +175,12 @@ export class ActionWorker {
   /** The rule could not move a dangerous mail, so the user decides. Not after an unclear end, which may have moved it. */
   async #askAboutFailed(): Promise<void> {
     const { db, writer } = this.#context;
-    const find = () => failedQuarantines(db, this.#owner.id, this.#now() - ASK_WITHIN_MS).map((id) => readSource(db, id)!).filter((source) => isThreat(source) && !asksForQuarantine(db, source, this.#now()));
-    const mayAsk = () => policyCovers(readWriteSettings(db, this.#owner.id).policy, NEEDED_POLICY.quarantine);
+    const find = () => failedQuarantines(db, this.#owner.id, this.#now() - ASK_WITHIN_MS).filter((op) => needsQuestion(db, op, this.#now()));
+    // The question names the place of the mail. Whoever syncs calls this worker again at the end.
+    const mayAsk = () => !this.#isSyncing() && policyCovers(readWriteSettings(db, this.#owner.id).policy, NEEDED_POLICY.quarantine);
     // The write lock is taken only if there is something to store.
     if (!mayAsk() || find().length === 0) return;
-    await writer.run(this.#owner, () => { if (mayAsk()) for (const source of find()) requestQuarantine(db, source, this.#now()); });
+    await writer.run(this.#owner, () => { if (mayAsk()) for (const op of find()) requestQuarantine(db, readSource(db, op.messageId!)!, this.#now()); });
   }
 }
 

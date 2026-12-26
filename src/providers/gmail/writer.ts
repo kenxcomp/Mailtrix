@@ -2,6 +2,7 @@ import { GMAIL_API } from '../../domain/contracts/oauth.ts';
 import type { WritePolicy } from '../../domain/contracts/writes.ts';
 import type { RemoteTarget } from '../../domain/contracts/write-schemas.ts';
 import { MailtrixError } from '../../domain/errors.ts';
+import { isMoved } from '../../domain/place.ts';
 import type { ActionResult, Dispatch, MailWriter, OutgoingMessage } from '../../domain/ports.ts';
 import { createApiClient, type ApiDeps } from '../api-client.ts';
 import { createWriteClient, isRefused } from '../write-client.ts';
@@ -28,7 +29,8 @@ export function createGmailWriter(deps: ApiDeps, policy: WritePolicy): MailWrite
       const { data } = await read.json(`${API}/${path}?format=minimal`, message, { cost: COST.get });
       const labels = new Set(data.labelIds);
       if (hasArrived(labels)) return 'already_done';
-      if (isMoved(target, data.labelIds)) return 'gone';
+      const places = mailboxesOf(data.labelIds);
+      if (isMoved(target, { ...target, places, inbox: places.includes('INBOX') })) return 'gone';
       return await act(path, labels);
     } catch (error) {
       if (isRefused(error, 404)) return 'gone';
@@ -63,16 +65,6 @@ export function createGmailWriter(deps: ApiDeps, policy: WritePolicy): MailWrite
     },
     close: async () => {},
   };
-}
-
-/**
- * Whether the message is not where it was at the decision: it went into the inbox or out of it, or it has none of the
- * other labels of then. In the inbox those do not count, because mail that is archived keeps the labels of the user.
- */
-function isMoved({ places, inbox }: Extract<RemoteTarget, { provider: 'gmail' }>, labelIds: string[]): boolean {
-  const current = mailboxesOf(labelIds);
-  if (inbox !== null && current.includes('INBOX') !== inbox) return true;
-  return !inbox && !current.some((label) => places.includes(label));
 }
 
 const raw = ({ mime, thread }: OutgoingMessage) => ({ raw: Buffer.from(mime).toString('base64url'), ...(thread === null ? {} : { threadId: thread }) });

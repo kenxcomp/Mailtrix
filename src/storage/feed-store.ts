@@ -82,7 +82,10 @@ export class FeedStorage {
         return this.#epoch(epochId);
       }
       let position = Number(this.#sql('SELECT coalesce(max(position), 0) AS p FROM remote_items WHERE epoch_id = ? AND round = ?').get(epochId, epoch.round)!['p']);
-      for (const item of items) if (this.#listItem(epoch, item, position + 1)) position += 1;
+      for (const item of items) {
+        if (this.#listItem(epoch, item, position + 1)) position += 1;
+        if (item.state) this.#noteInbox(owner.id, item.id, item.state);
+      }
       if (done) {
         // What this listing did not name may be gone. Only its state tells.
         this.#sql("UPDATE remote_items SET state = 'check' WHERE epoch_id = ? AND round <> ? AND state IN ('stored','pending')").run(epochId, epoch.round);
@@ -157,6 +160,7 @@ export class FeedStorage {
           if (wanted || row) this.#writeState(epoch.id, remoteId, wanted ? 'pending' : 'skipped', state);
         }
       }
+      this.#noteInbox(owner.id, remoteId, state);
     });
   }
 
@@ -301,6 +305,12 @@ export class FeedStorage {
   }
   #isLocated(epochId: number, uid: number): boolean {
     return this.#sql('SELECT 1 FROM message_locations WHERE epoch_id = ? AND uid = ? AND removed_at IS NULL').get(epochId, uid) !== undefined;
+  }
+  /** In every row of the message, also where it is absent or skipped, so that they never disagree. */
+  #noteInbox(accountId: string, remoteId: string, state: FeedState | null): void {
+    const known = state?.inInbox ?? null;
+    this.#sql(`UPDATE remote_items SET in_inbox = ? WHERE remote_id = ? AND epoch_id IN (SELECT e.id FROM ${CURRENT_EPOCHS} WHERE b.account_id = ?)`)
+      .run(known === null ? null : known ? 1 : 0, remoteId, accountId);
   }
   #writeFlags(epochId: number, uid: number, state: FeedState): void {
     this.#sql('UPDATE message_locations SET seen = ?, flagged = ? WHERE epoch_id = ? AND uid = ?').run(state.seen ? 1 : 0, state.flagged ? 1 : 0, epochId, uid);

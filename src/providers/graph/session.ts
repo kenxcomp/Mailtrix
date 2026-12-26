@@ -57,7 +57,7 @@ function toState({ conversationId, receivedDateTime, isRead, isDraft, parentFold
   if (receivedDateTime === undefined || parentFolderId === undefined) throw new MailtrixError('protocol_error', 'Microsoft Graph left out where a message is or when it was received');
   return {
     threadId: conversationId ?? null, receivedAt: new Date(receivedDateTime), size: null, seen: isRead ?? false, flagged: flag?.flagStatus === 'flagged',
-    mailboxIds: isDraft ? [] : [parentFolderId],
+    mailboxIds: isDraft ? [] : [parentFolderId], inInbox: null,
   };
 }
 

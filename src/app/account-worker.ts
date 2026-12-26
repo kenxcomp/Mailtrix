@@ -74,7 +74,7 @@ export class AccountWorker {
     this.#signal = AbortSignal.any([this.#disposed.signal, context.vitals.abort]);
     this.stopping = AbortSignal.any([this.#disposed.signal, context.vitals.stop]);
     this.#drafts = new DraftWorker(context, account);
-    this.#actions = new ActionWorker(context, account);
+    this.#actions = new ActionWorker(context, account, () => this.#running !== null);
     this.#notices = new NoticeSearch(context.db, context.writer, this.owner, () => context.clock.now().getTime());
   }
 
@@ -94,9 +94,9 @@ export class AccountWorker {
     return { accountId: this.owner.id, ok: false, errorCode: (errorCode ?? 'rate_limited') as ErrorCode, stored: 0 };
   }
 
-  /** Syncs until caught up. A call during a running sync joins it, so cycles of one account never overlap. */
+  /** Syncs until caught up. A call during a running sync joins it, so cycles of one account never overlap. `act` waits for the end with what depends on where mail is. */
   sync(): Promise<AccountCycleReport> {
-    return this.#running ??= this.#sync().finally(() => { this.#running = null; });
+    return this.#running ??= this.#sync().finally(() => { this.#running = null; this.onFollowup('act'); });
   }
 
   async triage(): Promise<void> {

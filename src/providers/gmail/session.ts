@@ -84,9 +84,10 @@ export function createGmailSession(deps: ApiDeps): FeedSession {
 
 function toState({ threadId, internalDate, sizeEstimate, labelIds }: ReturnType<typeof message.parse>): FeedState {
   if (internalDate === undefined) throw new MailtrixError('protocol_error', 'Gmail left out when a message was received');
+  const mailboxIds = mailboxesOf(labelIds);
   return {
     threadId: threadId ?? null, receivedAt: new Date(Number(internalDate)), size: sizeEstimate ?? null, seen: !labelIds.includes('UNREAD'), flagged: labelIds.includes('STARRED'),
-    mailboxIds: mailboxesOf(labelIds),
+    mailboxIds, inInbox: mailboxIds.includes('INBOX'),
   };
 }
 

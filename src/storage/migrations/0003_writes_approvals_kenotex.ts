@@ -36,6 +36,10 @@ BEGIN UPDATE rules SET authorization = NULL WHERE id = NEW.id; END;
 ALTER TABLE messages ADD COLUMN reply_to_address TEXT;
 ALTER TABLE messages ADD COLUMN references_json TEXT CHECK (references_json IS NULL OR json_type(references_json) = 'array');
 
+-- Whether Gmail has the message in the inbox, which need not be synced. The same in every row of the message; null for
+-- Outlook, and until the message is looked at again after the upgrade.
+ALTER TABLE remote_items ADD COLUMN in_inbox INTEGER CHECK (in_inbox IN (0,1));
+
 ALTER TABLE notifications ADD COLUMN topic TEXT CHECK (topic IS NULL OR (kind = 'system' AND topic IN ('quarantined','quarantine_failed','approval_waiting')));
 ALTER TABLE notifications ADD COLUMN topic_json TEXT CHECK (topic_json IS NULL OR json_type(topic_json) = 'object');
 CREATE TABLE notice_cursors (

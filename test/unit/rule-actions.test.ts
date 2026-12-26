@@ -1,26 +1,31 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import test, { type TestContext } from 'node:test';
 import { ActionWorker, type ActionContext } from '../../src/app/action-worker.ts';
 import { prepareDraft } from '../../src/app/drafts.ts';
-import { actOnMail } from '../../src/app/rule-actions.ts';
+import { targetOf } from '../../src/app/requests.ts';
+import { actOnMail, needsQuestion } from '../../src/app/rule-actions.ts';
 import { Vitals } from '../../src/app/vitals.ts';
 import type { RuleAction, RuleMatch } from '../../src/domain/contracts/schemas.ts';
 import { LIMITS } from '../../src/domain/contracts/limits.ts';
-import type { WritePolicy } from '../../src/domain/contracts/writes.ts';
+import type { OperationOutcome, WritePolicy } from '../../src/domain/contracts/writes.ts';
 import { MailtrixError } from '../../src/domain/errors.ts';
 import { formatNotification } from '../../src/notify/format.ts';
 import { getAccount } from '../../src/storage/accounts.ts';
+import { approveRequest, insertRequest, rejectRequest } from '../../src/storage/approvals.ts';
 import { writeAudit } from '../../src/storage/audit.ts';
 import { claimDraft, insertDraft } from '../../src/storage/drafts.ts';
 import { NoticeSearch } from '../../src/storage/notices.ts';
-import { failedQuarantines } from '../../src/storage/operations.ts';
+import { endOperation, failedQuarantines, getOperation, pendingOperations, queueOperation, startApproved } from '../../src/storage/operations.ts';
 import { loadRulebook } from '../../src/storage/rulebook.ts';
+import { readSource } from '../../src/storage/source-messages.ts';
 import { immediate } from '../../src/storage/transaction.ts';
+import { readWriteSettings } from '../../src/storage/write-settings.ts';
 import { Writer } from '../../src/storage/writer.ts';
 import { matches } from '../../src/triage/rule-engine.ts';
-import type { MailOptions } from '../support/mail.ts';
+import { mail, type MailOptions } from '../support/mail.ts';
 import { eventually } from '../support/system.ts';
-import { imapHome } from './support.ts';
+import { gmailHome, imapHome } from './support.ts';
 
 const MALWARE = { attachments: [{ name: 'invoice.pdf.exe', content: 'x' }] };
 
@@ -43,6 +48,10 @@ async function setup(t: TestContext, { policy = 'triage_actions', junk = true, m
     folder: (name: string) => f.server.mailbox(name).messages.length,
   };
 }
+
+const allowActions = (f: Awaited<ReturnType<typeof gmailHome>>) => f.services.accounts.setWritePolicy('a', 'triage_actions', {
+  login: { method: 'loopback', prompt: (prompt) => { if (prompt.kind === 'url') void f.oauth.browse(prompt.url, { mailbox: f.gmail.address }); } }, confirm: async () => 'a',
+});
 
 test('the first matching rule decides about each action, and quarantine replaces the others', async (t) => {
   const f = await setup(t);
@@ -237,7 +246,6 @@ test('a request that ran out before the quarantine failed was no answer, so the 
   f.clock.advance(LIMITS.approvalLongMs + 1);
   await f.pass();
   assert.deepEqual([f.operations(), f.requests()], [['quarantine failed:timeout'], ['quarantine cli 1', 'quarantine daemon 1']]);
-  assert.deepEqual(failedQuarantines(f.db, 'a', 0), [], 'whether the new one is open or has run out');
 });
 
 test('an open request for the place that the mail has left is not the question about where it is now', async (t) => {
@@ -260,19 +268,207 @@ test('an open request for the place that the mail has left is not the question a
   assert.deepEqual([await approve(old.approvalId), await approve(String(fresh)), f.folder('Junk')], ['gone', 'done', 1]);
 });
 
-test('only a refused question about the quarantine ends the asking, not a refused draft for the same mail', async (t) => {
-  for (const [kind, asked] of [['save_draft', ['quarantine daemon 1']], ['quarantine', []]] as const) {
-    await t.test(kind, async (t) => {
-      const f = await setup(t);
-      await f.rule('danger', { min_security_level: 'high' }, { quarantine: true });
-      f.server.fault = ({ name }) => (name === 'UID MOVE' ? { kind: 'reply', tagged: 'NO refused' } : undefined);
-      await f.pass({ subject: 'bad', ...MALWARE });
-      writeAudit(f.db, { at: 1, actor: 'daemon', event: 'request.refused', accountId: 'a', messageId: 1, outcome: 'failed:conflict', detail: { kind } });
-      f.clock.advance(LIMITS.quarantineWaitMs + 1);
-      await f.pass();
-      assert.deepEqual([f.operations(), f.requests()], [['quarantine failed:timeout'], asked]);
+test('one decision whether a failed quarantine still needs a question, for every fate of the requests before it and after it', async (t) => {
+  // Without the policy nothing is asked by itself.
+  const f = await setup(t, { policy: 'drafts_only' });
+  await f.pass({ subject: 'bad', ...MALWARE });
+  const [FAILED, NOW] = [1_000, 2_000];
+  const targetAt = (place: Place) => {
+    const { target } = targetOf(f.db, { provider: 'imap' }, readWriteSettings(f.db, 'a'), readSource(f.db, 1)!, { action: 'quarantine' });
+    assert.ok(target.provider === 'imap' && target.locations.length === 1);
+    return place === 'same' ? target : { ...target, locations: [{ ...target.locations[0]!, mailbox: 'Work' }] };
+  };
+  type Place = 'same' | 'other';
+  type Fate = 'open' | 'rejected' | OperationOutcome | 'running' | null;
+  /** `expires` counts only while there is no decision. */
+  const request = (place: Place, at: number, fate: Fate, expires = 9_000) => {
+    const made = insertRequest(f.db, {
+      id: randomUUID(), account_id: 'a', action: 'quarantine', actor: 'cli', target_message_id: 1, target_key: 'k', recipients_json: '[]', subject: null,
+      content_json: JSON.stringify({ target: targetAt(place), mailboxes: ['INBOX'], warnings: [] }), created_at: at, expires_at: expires,
     });
+    if (fate === 'open') return;
+    if (fate === 'rejected') { rejectRequest(f.db, made, at); return; }
+    approveRequest(f.db, made, at);
+    const op = startApproved(f.db, { accountId: 'a', kind: 'quarantine', approvalId: made.id, params: null, messageId: 1, claim: 'c', claimedUntil: 9_000 }, at);
+    if (fate !== 'running') endOperation(f.db, 'cli', op, fate!, at);
+  };
+  const refuse = (kind: string) => writeAudit(f.db, { at: 1, actor: 'daemon', event: 'request.refused', accountId: 'a', messageId: 1, outcome: 'failed:conflict', detail: { kind } });
+  /** Builds the state around the failure, asks, and takes everything back. `place` is that of the failed operation. */
+  const asks = (outcome: OperationOutcome, place: Place, before: () => void, after: () => void): boolean => {
+    f.db.exec('BEGIN IMMEDIATE');
+    try {
+      const id = queueOperation(f.db, 'daemon', { accountId: 'a', kind: 'quarantine', params: { target: targetAt(place) }, rule: { id: 1, authorization: 'x' }, messageId: 1 }, 1);
+      before();
+      endOperation(f.db, 'daemon', getOperation(f.db, id)!, outcome, FAILED);
+      after();
+      const [failed, ...more] = failedQuarantines(f.db, 'a', 0);
+      assert.deepEqual([failed?.id, more.length], [id, 0]);
+      return needsQuestion(f.db, failed!, NOW);
+    } finally { f.db.exec('ROLLBACK'); }
+  };
+  const nothing = () => {};
+  const cases: [string, (place: Place) => [before: () => void, after: () => void], Record<Place, boolean>][] = [
+    ['no request', () => [nothing, nothing], { same: true, other: true }],
+    ['open from before', (p) => [() => request(p, 500, 'open'), nothing], { same: false, other: true }],
+    ['ran out before the failure', (p) => [() => request(p, 500, 'open', 800), nothing], { same: true, other: true }],
+    ['from before, ran out after the failure', (p) => [() => request(p, 500, 'open', 1_500), nothing], { same: true, other: true }],
+    ['open from after', (p) => [nothing, () => request(p, 1_200, 'open')], { same: false, other: true }],
+    ['from after, ran out', (p) => [nothing, () => request(p, 1_200, 'open', 1_500)], { same: false, other: true }],
+    ['rejected before', (p) => [() => request(p, 500, 'rejected'), nothing], { same: false, other: false }],
+    ['rejected after', (p) => [nothing, () => request(p, 1_200, 'rejected')], { same: false, other: false }],
+    ...(['done', 'already_done', 'unknown', 'partial', 'running'] as const).flatMap((fate): typeof cases => [
+      [`approved before, ${fate}`, (p) => [() => request(p, 500, fate), nothing], { same: false, other: false }],
+      [`approved after, ${fate}`, (p) => [nothing, () => request(p, 1_200, fate)], { same: false, other: false }],
+    ]),
+    ['approved before, failed', (p) => [() => request(p, 500, 'failed:protocol_error'), nothing], { same: true, other: true }],
+    ['approved after, failed', (p) => [nothing, () => request(p, 1_200, 'failed:protocol_error')], { same: false, other: true }],
+    // For the present place the server has said that the mail is not there: the next sync comes first.
+    ['approved before, gone', (p) => [() => request(p, 500, 'gone'), nothing], { same: false, other: true }],
+    ['approved after, gone', (p) => [nothing, () => request(p, 1_200, 'gone')], { same: false, other: true }],
+    ['the question was refused', () => [nothing, () => refuse('quarantine')], { same: false, other: false }],
+    ['a question from before was refused', () => [() => refuse('quarantine'), nothing], { same: true, other: true }],
+    ['a draft was refused', () => [nothing, () => refuse('save_draft')], { same: true, other: true }],
+    ['the mail is in no mailbox', () => [nothing, () => f.db.exec('UPDATE message_locations SET removed_at = 1')], { same: false, other: false }],
+    ['no Junk folder is known, which the attempt to ask will log', () => [nothing, () => f.db.exec("UPDATE accounts SET folders_json = '{}'")], { same: true, other: true }],
+  ];
+  for (const [name, state, expected] of cases) for (const place of ['same', 'other'] as const) {
+    const [before, after] = state(place);
+    assert.equal(asks('failed:timeout', 'same', before, after), expected[place], `${name}, ${place} place`);
+    // It was not there, but a sync has found it elsewhere since.
+    assert.equal(asks('gone', 'other', before, after), expected[place], `${name}, ${place} place, gone from another one`);
+    if (name.startsWith('no Junk')) continue;
+    assert.equal(asks('gone', 'same', before, after), false, `${name}, ${place} place, gone from the present one`);
   }
+});
+
+test('mail that was moved before its quarantine is asked about once, where the next sync finds it', async (t) => {
+  /** The mail goes to Work when the quarantine opens the inbox. */
+  const arrange = async (t: TestContext) => {
+    const f = await setup(t, { mailboxes: ['INBOX', 'Work'] });
+    await f.rule('danger', { min_security_level: 'high' }, { quarantine: true });
+    const inbox = f.server.mailbox('INBOX');
+    f.server.fault = ({ name }) => { if (name === 'SELECT' && inbox.messages.length > 0) inbox.moveTo(inbox.messages[0]!.uid, f.server.mailbox('Work')); return undefined; };
+    const asked = () => f.db.prepare('SELECT id, content_json FROM approval_requests').all().map((row) => ({ id: String(row['id']), places: (JSON.parse(String(row['content_json'])) as { target: { locations: { mailbox: string }[] } }).target.locations.map(({ mailbox }) => mailbox) }));
+    /** Nothing may be written, or the daemon would wake itself up again and again. */
+    const actReadOnly = () => new ActionWorker({ db: f.db, clock: f.clock, writer: { run: () => assert.fail('nothing is to be stored') } } as unknown as ActionContext, getAccount(f.db, 'a')!, () => false).run(new AbortController().signal, new AbortController().signal);
+    return { ...f, asked, actReadOnly };
+  };
+  await t.test('sync --once', async (t) => {
+    const f = await arrange(t);
+    await f.pass({ subject: 'bad', ...MALWARE });
+    assert.deepEqual([f.operations(), f.asked()], [['quarantine gone'], []]);
+    assert.equal(await f.actReadOnly(), false);
+    await f.pass();
+    assert.deepEqual(f.asked().map(({ places }) => places), [['Work']]);
+    assert.equal(await f.actReadOnly(), false);
+    await f.pass();
+    assert.equal(f.asked().length, 1);
+    const { outcome } = await f.services.approvals.approve(f.asked()[0]!.id, async ({ payloadSha256 }) => payloadSha256.slice(0, 6));
+    assert.deepEqual([outcome, f.folder('Junk'), f.folder('Work')], ['done', 1, 0]);
+  });
+  await t.test('not in the middle of a sync, when it is stored at both places', async (t) => {
+    const f = await arrange(t);
+    await f.pass({ subject: 'bad', ...MALWARE });
+    // The old place is taken away in a second look at the inbox, after every mailbox was loaded.
+    const [reached, gate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    let looks = 0;
+    f.server.fault = ({ name, args }) => {
+      if (name !== 'EXAMINE' || !args.includes('INBOX') || ++looks !== 2) return undefined;
+      reached.resolve();
+      return { kind: 'wait', until: gate.promise };
+    };
+    f.clock.advance(60 * 60 * 1000);
+    await f.engine.start();
+    await reached.promise;
+    assert.equal(f.rows('SELECT count(*) FROM message_locations WHERE removed_at IS NULL')[0], '2');
+    for (let i = 0; i < 3; i += 1) { await f.clock.advance(5_000); await new Promise((resolve) => setTimeout(resolve, 50)); }
+    assert.deepEqual(f.asked(), []);
+    gate.resolve();
+    await eventually(() => f.asked().length > 0);
+    assert.deepEqual(f.asked().map(({ places }) => places), [['Work']]);
+  });
+  await t.test('the daemon syncs at once, and only once', async (t) => {
+    const f = await arrange(t);
+    f.receive({ to: 'me@corp.test', subject: 'bad', ...MALWARE });
+    f.clock.advance(60 * 60 * 1000);
+    await f.engine.start();
+    // No time passes: the end of the operation asks for the sync, and the end of the sync for the question.
+    await eventually(() => f.asked().length > 0);
+    assert.deepEqual(f.asked().map(({ places }) => places), [['Work']]);
+    const reads = f.server.commands.filter(({ name }) => name === 'EXAMINE').length;
+    for (let i = 0; i < 3; i += 1) { await f.clock.advance(5_000); await new Promise((resolve) => setTimeout(resolve, 50)); }
+    assert.deepEqual([f.asked().length, f.server.commands.filter(({ name }) => name === 'EXAMINE').length], [1, reads]);
+  });
+});
+
+test('Gmail: a label that the user adds in the inbox is no reason to ask about the quarantine again', async (t) => {
+  const f = await gmailHome(t, ['INBOX', 'Work']);
+  const work = f.gmail.createLabel('Work');
+  await allowActions(f);
+  const engine = await f.engine();
+  await engine.runOnce({ force: true });
+  const message = f.gmail.deliver(mail({ subject: 'bad', ...MALWARE }));
+  await engine.runOnce({ force: true });
+  const requests = () => f.rows('SELECT actor, target_message_id FROM approval_requests');
+  assert.deepEqual(requests(), ['daemon 1']);
+  immediate(f.db, () => {
+    const target = { provider: 'gmail', id: message.id, places: ['INBOX'], inbox: true };
+    const id = queueOperation(f.db, 'daemon', { accountId: 'a', kind: 'quarantine', params: { target }, rule: { id: 1, authorization: 'x' }, messageId: 1 }, f.clock.now().getTime());
+    endOperation(f.db, 'daemon', getOperation(f.db, id)!, 'failed:timeout', f.clock.now().getTime() + 1);
+  });
+  f.gmail.addLabels(message.id, work);
+  await engine.runOnce({ force: true });
+  assert.deepEqual([requests(), f.rows('SELECT count(*) FROM message_locations WHERE removed_at IS NULL')], [['daemon 1'], ['2']]);
+});
+
+test('an archive waits for the label of the same mail that is tried again', async (t) => {
+  const nextDue = (f: { db: ActionContext['db']; clock: ActionContext['clock'] }) => new ActionWorker({ db: f.db, clock: f.clock } as ActionContext, getAccount(f.db, 'a')!, () => false).nextDue();
+  const retryAt = (f: { rows: (sql: string) => string[] }) => Number(f.rows("SELECT not_before FROM operations WHERE kind = 'label'")[0]);
+
+  await t.test('IMAP', async (t) => {
+    const f = await setup(t);
+    await f.rule('keep', { subject_contains: 'x' }, { apply_label: 'Keep', archive: true });
+    let refusals = 1;
+    f.server.fault = ({ name }) => (name === 'UID STORE' && refusals-- > 0 ? { kind: 'reply', tagged: 'NO later' } : undefined);
+    await f.pass({ subject: 'x' });
+    assert.deepEqual([f.operations(), f.folder('Archive')], [['label pending', 'archive pending'], 0]);
+    assert.ok(retryAt(f) > f.clock.now().getTime());
+    assert.equal(nextDue(f), retryAt(f));
+    await f.clock.advance(retryAt(f) - f.clock.now().getTime());
+    await f.pass();
+    assert.deepEqual([f.operations(), nextDue(f)], [['label done', 'archive done'], null]);
+    assert.deepEqual(f.server.mailbox('Archive').messages.map(({ flags }) => flags.has('Keep')), [true]);
+
+    // It runs in the pass in which the label has failed for good, and an open label of other mail does not hold it back.
+    f.server.fault = ({ name }) => (name === 'UID STORE' ? { kind: 'reply', tagged: 'NO never' } : undefined);
+    await f.pass({ subject: 'x' });
+    for (let i = 1; i < LIMITS.operationMaxAttempts; i += 1) {
+      assert.deepEqual(f.operations().slice(2), ['label pending', 'archive pending']);
+      await f.clock.advance(60 * 60 * 1000);
+      await f.pass();
+    }
+    assert.deepEqual(f.operations().slice(2), ['label failed:protocol_error', 'archive done']);
+    f.db.exec("INSERT INTO operations (account_id, kind, rule_id, rule_authorization, message_id, state, not_before, created_at) SELECT account_id, kind, rule_id, rule_authorization, message_id, 'pending', CASE kind WHEN 'label' THEN 9e12 END, 1 FROM operations WHERE (kind, message_id) IN (('label', 1), ('archive', 2))");
+    assert.deepEqual(pendingOperations(f.db, 'a').map(({ kind, messageId }) => `${kind} ${messageId}`), ['label 1', 'archive 2']);
+  });
+
+  await t.test('Gmail', async (t) => {
+    const f = await gmailHome(t);
+    const later = f.gmail.createLabel('Later');
+    await allowActions(f);
+    const engine = await f.engine();
+    await engine.runOnce({ force: true });
+    await f.services.rules.addConfirmed({ name: 'keep', match: { subject_contains: 'x' }, action: { apply_label: 'Later', archive: true } }, async () => 'keep');
+    let refusals = 1;
+    f.gmail.host.intercept = ({ method }) => (method === 'POST' && refusals-- > 0 ? { status: 429, json: {} } : undefined);
+    const message = f.gmail.deliver(mail({ subject: 'x' }));
+    const operations = () => f.rows('SELECT kind, coalesce(outcome, state) FROM operations ORDER BY id');
+    await engine.runOnce({ force: true });
+    assert.deepEqual([operations(), nextDue(f)], [['label pending', 'archive pending'], retryAt(f)]);
+    await f.clock.advance(retryAt(f) - f.clock.now().getTime());
+    await engine.runOnce({ force: true });
+    assert.deepEqual([operations(), message.labels.has(later), message.labels.has('INBOX')], [['label done', 'archive done'], true, false]);
+  });
 });
 
 test('an operation of a rule that died in its last attempt does not keep a new one from being made', async (t) => {
@@ -354,7 +550,7 @@ test('the next time to look is never one that has passed without a look, whateve
     db: f.db, writer, clock: f.clock, random: () => 0.5, vitals: new Vitals(), reach: async () => {}, actionTimings: { operationMs: 1_000, quarantineMs: 1_000 },
     writers: { connect: () => ({ archive: async () => { throw new MailtrixError('rate_limited', 'later', { retryAfterMs: 3_600_000 }); }, close: async () => {} }) },
   } as unknown as ActionContext;
-  const actions = new ActionWorker(context, getAccount(f.db, 'a')!);
+  const actions = new ActionWorker(context, getAccount(f.db, 'a')!, () => false);
   const run = () => actions.run(new AbortController().signal, new AbortController().signal);
   await run();
   assert.equal(actions.nextDue(), null, 'only the user can end this');

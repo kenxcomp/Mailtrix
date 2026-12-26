@@ -30,7 +30,7 @@ export const remoteTargetSchema = z.discriminatedUnion('provider', [
   }),
   z.strictObject({
     provider: z.literal('gmail'), id: z.string(), places,
-    /** Whether the message was in the inbox; null if Mailtrix could not know, as when the inbox is not synced. */
+    /** Whether the message was in the inbox, as Gmail said at the last sync; null if it is not known, as for mail from before the upgrade. */
     inbox: z.boolean().nullable(),
   }),
   z.strictObject({ provider: z.literal('outlook'), id: z.string(), places }),

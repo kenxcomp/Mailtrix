@@ -12,7 +12,7 @@ export interface RuleRef { id: number; authorization: string }
 export interface Operation {
   id: number; accountId: string; kind: OperationKind; approvalId: string | null; rule: RuleRef | null; draftId: string | null; messageId: number | null;
   params: unknown; dedupKey: string | null; state: OperationState; attempts: number; notBefore: number | null;
-  claim: string | null; claimedUntil: number | null; dispatchedAt: number | null; outcome: OperationOutcome | null; createdAt: number;
+  claim: string | null; claimedUntil: number | null; dispatchedAt: number | null; outcome: OperationOutcome | null; createdAt: number; finishedAt: number | null;
 }
 
 export function toOperation(row: Row): Operation {
@@ -23,7 +23,7 @@ export function toOperation(row: Row): Operation {
     params: row['params_json'] === null ? null : JSON.parse(String(row['params_json'])) as unknown, dedupKey: row['dedup_key'] as string | null,
     state: row['state'] as OperationState, attempts: Number(row['attempts']), notBefore: row['not_before'] as number | null,
     claim: row['claim'] as string | null, claimedUntil: row['claimed_until'] as number | null, dispatchedAt: row['dispatched_at'] as number | null,
-    outcome: row['outcome'] as OperationOutcome | null, createdAt: Number(row['created_at']),
+    outcome: row['outcome'] as OperationOutcome | null, createdAt: Number(row['created_at']), finishedAt: row['finished_at'] as number | null,
   };
 }
 
@@ -158,9 +158,14 @@ export function endExpiredClaims(db: DatabaseSync, actor: AuditActor, accountId:
   }
 }
 
-/** In the order in which they are tried: getting dangerous mail out of the way comes first. */
+/**
+ * What may be tried, in this order: getting dangerous mail out of the way comes first. An archive is left out while a label
+ * of the same message from before it is open, because the label would not find the mail any more.
+ */
 export function pendingOperations(db: DatabaseSync, accountId: string): Operation[] {
-  return db.prepare("SELECT * FROM operations WHERE account_id = ? AND state = 'pending' ORDER BY kind = 'quarantine' DESC, id").all(accountId).map(toOperation);
+  return db.prepare(`SELECT * FROM operations o WHERE o.account_id = ?1 AND o.state = 'pending' AND NOT (o.kind = 'archive' AND EXISTS (SELECT 1 FROM operations l
+      WHERE l.account_id = ?1 AND l.state IN ('pending','running') AND l.kind = 'label' AND l.message_id = o.message_id AND l.id < o.id))
+    ORDER BY o.kind = 'quarantine' DESC, o.id`).all(accountId).map(toOperation);
 }
 
 export function claimOperation(db: DatabaseSync, op: Operation, claim: string, claimedUntil: number): Operation & { claim: string } {
@@ -168,19 +173,17 @@ export function claimOperation(db: DatabaseSync, op: Operation, claim: string, c
   return { ...getOperation(db, op.id)!, claim };
 }
 
-/**
- * Messages with level `high` whose quarantine by rule failed since `since` and is still a question to the user: no request
- * for it was decided or made after the failure. An open one from before may be about a place that the message has left, so
- * the caller looks at it.
- */
-export function failedQuarantines(db: DatabaseSync, accountId: string, since: number): number[] {
-  return db.prepare(`SELECT o.message_id FROM operations o JOIN messages m ON m.id = o.message_id
+/** Quarantines by rule of messages with level `high` that failed since `since`. Whether the user is still to be asked about one is not known here. */
+export function failedQuarantines(db: DatabaseSync, accountId: string, since: number): Operation[] {
+  return db.prepare(`SELECT o.* FROM operations o JOIN messages m ON m.id = o.message_id
     WHERE o.account_id = ? AND o.kind = 'quarantine' AND o.state = 'failed' AND o.rule_id IS NOT NULL AND o.finished_at > ? AND json_extract(m.security_json, '$.level') = 'high'
-      AND NOT EXISTS (SELECT 1 FROM approval_requests q LEFT JOIN approval_decisions d ON d.request_id = q.id
-        WHERE q.account_id = o.account_id AND q.target_message_id = o.message_id AND q.action = 'quarantine'
-          AND (d.request_id IS NOT NULL OR q.created_at >= o.finished_at))
-      AND NOT EXISTS (SELECT 1 FROM audit_log l WHERE l.event = 'request.refused' AND l.message_id = o.message_id AND l.actor = 'daemon' AND json_extract(l.detail_json, '$.kind') = 'quarantine')
-    ORDER BY o.id`).all(accountId, since).map((row) => Number(row['message_id']));
+    ORDER BY o.id`).all(accountId, since).map(toOperation);
+}
+
+/** Whether the daemon could not make a request of this kind for the message after the operation had ended. The order of the log decides, because the clock may have been set back. */
+export function isRequestRefusedAfter(db: DatabaseSync, { id, kind, messageId }: Operation): boolean {
+  return db.prepare(`SELECT 1 FROM audit_log r WHERE r.event = 'request.refused' AND r.actor = 'daemon' AND r.message_id = ? AND json_extract(r.detail_json, '$.kind') = ?
+    AND EXISTS (SELECT 1 FROM audit_log e WHERE e.id < r.id AND e.event = 'operation.finished' AND json_extract(e.detail_json, '$.operation') = ?) LIMIT 1`).get(messageId, kind, id) !== undefined;
 }
 
 /** The user discarded the draft. A save that is on its way already cannot be recalled. */

@@ -1,14 +1,16 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { isDeepStrictEqual } from 'node:util';
+import { moveParams } from '../actions/work.ts';
 import { intactContent } from '../approval/content.ts';
 import type { SourceMessage } from '../compose/source.ts';
+import type { RemoteTarget } from '../domain/contracts/write-schemas.ts';
 import { dedupKey, NEEDED_POLICY, policyCovers, type OperationKind } from '../domain/contracts/writes.ts';
 import { MailtrixError } from '../domain/errors.ts';
+import { isMoved } from '../domain/place.ts';
 import { getAccount } from '../storage/accounts.ts';
-import { openRequests } from '../storage/approvals.ts';
+import { requestsAbout } from '../storage/approvals.ts';
 import { writeAudit } from '../storage/audit.ts';
 import { kenotexCovers, readKenotexSettings } from '../storage/kenotex-settings.ts';
-import { endExpiredClaims, isTaken, queueOperation, type RuleRef } from '../storage/operations.ts';
+import { endExpiredClaims, isRequestRefusedAfter, isTaken, queueOperation, type Operation, type RuleRef } from '../storage/operations.ts';
 import type { StoredRule } from '../storage/rulebook.ts';
 import { readSource } from '../storage/source-messages.ts';
 import { loadSubject } from '../storage/subjects.ts';
@@ -60,7 +62,7 @@ export function actOnMail(db: DatabaseSync, messageId: number, rules: StoredRule
   return quarantines;
 }
 
-export const isThreat = ({ security }: Pick<SourceMessage, 'security'>): boolean => security.level === 'high' && security.threat != null;
+const isThreat = ({ security }: Pick<SourceMessage, 'security'>): boolean => security.level === 'high' && security.threat != null;
 
 /** False if the operation cannot be made. The refusal is in the log. */
 function queue(db: DatabaseSync, source: SourceMessage, kind: Queued, rule: StoredRule, now: number, prepare: () => object | null): boolean {
@@ -79,17 +81,37 @@ function queue(db: DatabaseSync, source: SourceMessage, kind: Queued, rule: Stor
   }
 }
 
-/** Whether an open request of anybody would put the message in quarantine from where it is now. */
-export function asksForQuarantine(db: DatabaseSync, source: SourceMessage, now: number): boolean {
-  const { accountId } = source;
-  const open = openRequests(db, accountId, 'quarantine', source.id, now);
-  if (open.length === 0) return false;
+/**
+ * Whether the user is still to be asked about dangerous mail that a rule could not put in quarantine (`failed` is that
+ * operation). Not if any request was rejected or has done it or may have; not if there was a question about the present
+ * place after the failure or one is open; not if the question could not be made. And not yet while the last word of the
+ * server is that the mail is not where the database has it: the next sync changes the place.
+ */
+export function needsQuestion(db: DatabaseSync, failed: Operation, now: number): boolean {
+  const source = readSource(db, failed.messageId!)!;
+  if (!isThreat(source)) return false;
+  const requests = requestsAbout(db, source.accountId, 'quarantine', source.id, now);
+  // Rejected, or approved without a certain failure. Where the mail was then does not matter.
+  if (requests.some(({ status }) => status.decidedAt !== null && status.state !== 'failed') || isRequestRefusedAfter(db, failed)) return false;
+  const present = quarantineTarget(db, source);
+  // It cannot be asked for either, and the attempt to do so leaves a refusal in the log.
+  if (!present) return true;
+  if (present.provider === 'imap' && present.locations.length === 0) return false;
+  const isPresent = (target: RemoteTarget) => !isMoved(target, present);
+  if (failed.outcome === 'gone' && isPresent(moveParams.parse(failed.params).target)) return false;
+  return !requests.some(({ request, status }) => {
+    const answers = status.state === 'pending' || request.created_at >= failed.finishedAt! || status.outcome === 'gone';
+    const seen = answers ? intactContent(request) : null;
+    return seen?.action === 'quarantine' && isPresent(seen.content.target);
+  });
+}
+
+/** Where the message would be moved from now, or null if that is not possible. */
+function quarantineTarget(db: DatabaseSync, source: SourceMessage): RemoteTarget | null {
   try {
-    const { target } = targetOf(db, getAccount(db, accountId)!, readWriteSettings(db, accountId), source, { action: 'quarantine' });
-    return open.some((request) => { const seen = intactContent(request); return seen?.action === 'quarantine' && isDeepStrictEqual(seen.content.target, target); });
+    return targetOf(db, getAccount(db, source.accountId)!, readWriteSettings(db, source.accountId), source, { action: 'quarantine' }).target;
   } catch (error) {
-    // Then it cannot be asked for either, and the attempt to do so leaves a refusal in the log.
-    if (error instanceof MailtrixError) return false;
+    if (error instanceof MailtrixError) return null;
     throw error;
   }
 }

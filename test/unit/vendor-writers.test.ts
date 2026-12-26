@@ -105,67 +105,73 @@ test('Graph: categories are kept, a concurrent change is read once more, and a f
   assert.ok(f.host.requests.every(({ headers }) => String(headers.prefer).includes('ImmutableId')));
 });
 
-test('mail that has left every place of the decision is gone for each action, unless it went where the action would move it', async (t) => {
-  let labels: string[] = [];
-  const gmail = await vendor(t, 'gmail', { 'GET messages/m1': () => ({ json: { id: 'm1', labelIds: labels } }), 'GET labels': { json: { labels: [{ id: 'L1', name: 'Later', type: 'user' }] } } });
-  const mail = { provider: 'gmail' as const, id: 'm1', places: ['INBOX', 'Work'], inbox: true };
-  const all = async () => [await gmail.run((w, d) => w.applyLabel(mail, 'Later', d)), await gmail.run((w, d) => w.archive(mail, d)), await gmail.run((w, d) => w.quarantine(mail, d)), await gmail.run((w, d) => w.trash(mail, d)), gmail.log.length];
-  labels = ['Other'];
-  assert.deepEqual(await all(), ['gone', 'already_done', 'gone', 'gone', 0]);
-  // Trash and spam keep the user's labels, but the message is in no mailbox any more.
-  labels = ['Work', 'TRASH'];
-  assert.deepEqual(await all(), ['gone', 'gone', 'gone', 'already_done', 0]);
-  labels = ['Work', 'SPAM'];
-  assert.deepEqual(await all(), ['gone', 'gone', 'already_done', 'gone', 0]);
-  labels = ['INBOX', 'SPAM'];
-  assert.equal(await gmail.run((w, d) => w.archive(mail, d)), 'gone');
+type Use = (w: MailWriter, d: () => Promise<void>) => Promise<unknown>;
 
-  let folder = 'elsewhere';
-  const graph = await vendor(t, 'outlook', {
-    'GET messages/m1': () => ({ json: { id: 'm1', parentFolderId: folder, categories: ['Old'], '@odata.etag': 'W/"1"' } }), 'PATCH messages/m1': () => { folder = 'elsewhere'; return { status: 412 }; },
-    'GET mailFolders/archive': { json: { id: 'arch' } }, 'GET mailFolders/junkemail': { json: { id: 'junk' } }, 'GET mailFolders/deleteditems': { json: { id: 'bin' } },
-  });
-  const item = target('outlook');
-  const uses: ((w: MailWriter, d: () => Promise<void>) => Promise<unknown>)[] = [
-    (w, d) => w.applyLabel(item, 'Later', d), (w, d) => w.archive(item, d), (w, d) => w.quarantine(item, d), (w, d) => w.trash(item, d), (w, d) => w.erase(item, d),
-  ];
-  for (const use of uses) {
-    graph.host.requests.length = 0;
-    assert.deepEqual([await graph.run(use), graph.log], ['gone', []]);
-    assert.equal(graph.host.requests.filter(({ url }) => url.pathname.endsWith('/messages/m1')).length, 1, 'one read');
-  }
-  assert.equal(await graph.run((w, d) => w.applyLabel(item, 'old', d)), 'gone', 'it has the label, but it was moved');
-  folder = 'in';
-  assert.equal(await graph.run((w, d) => w.applyLabel(item, 'old', d)), 'already_done');
-  assert.deepEqual([await graph.run(uses[0]!), graph.log.length], ['gone', 2], 'moved between the two reads');
-});
-
-test('Gmail: a label of the user is not the inbox, so mail that went out of it or into it meanwhile is left alone', async (t) => {
+test('Gmail: what each action does to mail that was moved since the decision, or was not', async (t) => {
   let labels: string[] = [];
   const f = await vendor(t, 'gmail', {
     'GET messages/m1': () => ({ json: { id: 'm1', labelIds: labels } }), 'GET labels': { json: { labels: [{ id: 'L1', name: 'Later', type: 'user' }] } }, 'POST messages/m1/modify': { json: {} }, 'POST messages/m1/trash': { json: {} },
   });
-  const all = async (inbox: boolean | null, ...places: string[]) => {
+  const all = { label: 'done', archive: 'done', quarantine: 'done', trash: 'done' };
+  const none = { label: 'gone', archive: 'gone', quarantine: 'gone', trash: 'gone' };
+  // Outside the inbox is where an archive would bring it.
+  const outside = { ...none, archive: 'already_done' };
+  const cases: [string, boolean | null, string[], string[], typeof all][] = [
+    ['unchanged', true, ['INBOX'], ['INBOX'], all],
+    ['unchanged outside the inbox', false, ['Work', 'Other'], ['Work', 'Other'], { ...all, archive: 'already_done' }],
+    ['only labels changed', true, ['INBOX', 'Work'], ['INBOX', 'Else'], all],
+    ['one label left outside the inbox', false, ['Work', 'Other'], ['Work', 'L1'], { ...all, label: 'already_done', archive: 'already_done' }],
+    ['no label left outside the inbox', false, ['Work', 'Other'], ['Else'], outside],
+    ['left the inbox', true, ['INBOX', 'Work'], ['Work'], outside],
+    ['left the inbox and has the label that was asked for', true, ['INBOX', 'Work'], ['Work', 'L1'], outside],
+    ['entered the inbox', false, ['Work'], ['INBOX', 'Work'], none],
+    ['inbox unknown, in it now', null, ['Work'], ['INBOX', 'Work'], all],
+    ['inbox unknown, no label left', null, ['Work'], ['Else'], outside],
+    // Trash and spam keep the labels of the user, but the message is in no mailbox any more.
+    ['spam', true, ['INBOX', 'Work'], ['Work', 'SPAM'], { ...none, quarantine: 'already_done' }],
+    ['spam and the inbox', true, ['INBOX'], ['INBOX', 'SPAM'], none],
+    ['trash', false, ['Work'], ['Work', 'TRASH'], { ...none, trash: 'already_done' }],
+  ];
+  for (const [name, inbox, places, now, expected] of cases) {
+    labels = now;
     const mail = { provider: 'gmail' as const, id: 'm1', places, inbox };
-    const uses: ((w: MailWriter, d: () => Promise<void>) => Promise<unknown>)[] = [(w, d) => w.applyLabel(mail, 'Later', d), (w, d) => w.archive(mail, d), (w, d) => w.quarantine(mail, d), (w, d) => w.trash(mail, d)];
-    const results: unknown[] = [];
-    for (const use of uses) { const result = await f.run(use); assert.equal(f.log.length, result === 'done' ? 2 : 0); results.push(result); }
-    return results;
+    const uses: Record<keyof typeof all, Use> = { label: (w, d) => w.applyLabel(mail, 'Later', d), archive: (w, d) => w.archive(mail, d), quarantine: (w, d) => w.quarantine(mail, d), trash: (w, d) => w.trash(mail, d) };
+    for (const [action, use] of Object.entries(uses)) {
+      const result = expected[action as keyof typeof all];
+      assert.deepEqual([await f.run(use), f.log.filter((line) => line !== '!').length], [result, result === 'done' ? 1 : 0], `${name}: ${action}`);
+    }
+  }
+});
+
+test('Graph: what each action does to mail that was moved since the decision, or was not', async (t) => {
+  let folder = '';
+  let categories = ['Old'];
+  const f = await vendor(t, 'outlook', {
+    'GET messages/m1': () => ({ json: { id: 'm1', parentFolderId: folder, categories, '@odata.etag': 'W/"1"' } }), 'PATCH messages/m1': { json: {} },
+    'GET mailFolders/archive': { json: { id: 'arch' } }, 'GET mailFolders/junkemail': { json: { id: 'junk' } }, 'GET mailFolders/deleteditems': { json: { id: 'bin' } },
+    'POST messages/m1/move': { status: 201, json: {} }, 'POST messages/m1/permanentDelete': { status: 204 },
+  });
+  const mail = target('outlook');
+  const uses: Record<string, Use> = {
+    label: (w, d) => w.applyLabel(mail, 'Later', d), archive: (w, d) => w.archive(mail, d), quarantine: (w, d) => w.quarantine(mail, d), trash: (w, d) => w.trash(mail, d), erase: (w, d) => w.erase(mail, d),
   };
-  labels = ['Work'];
-  assert.deepEqual(await all(true, 'INBOX', 'Work'), ['gone', 'already_done', 'gone', 'gone']);
-  // It has the label that was asked for, but it is not where the user saw it.
-  labels = ['Work', 'L1'];
-  assert.deepEqual(await all(true, 'INBOX', 'Work'), ['gone', 'already_done', 'gone', 'gone']);
-  labels = ['INBOX'];
-  assert.deepEqual(await all(true, 'INBOX', 'Work'), ['done', 'done', 'done', 'done']);
-  // Outside the inbox at the decision, one of the labels of then is enough, as long as the mail did not come back.
-  labels = ['Work', 'L1'];
-  assert.deepEqual(await all(false, 'Work', 'Other'), ['already_done', 'already_done', 'done', 'done']);
-  labels = ['Else'];
-  assert.deepEqual(await all(false, 'Work', 'Other'), ['gone', 'already_done', 'gone', 'gone']);
-  labels = ['INBOX', 'Work'];
-  assert.deepEqual(await all(false, 'Work'), ['gone', 'gone', 'gone', 'gone']);
-  // Nobody knew, as when the inbox is not synced.
-  assert.deepEqual(await all(null, 'Work'), ['done', 'done', 'done', 'done']);
+  const all = { label: 'done', archive: 'done', quarantine: 'done', trash: 'done', erase: 'done' };
+  const none = { label: 'gone', archive: 'gone', quarantine: 'gone', trash: 'gone', erase: 'gone' };
+  const cases: [string, string, string[], typeof all][] = [
+    ['unchanged', 'in', ['Old'], all], ['only categories changed', 'in', ['New', 'later'], { ...all, label: 'already_done' }],
+    ['left the inbox', 'elsewhere', ['Old'], none], ['left the inbox and has the category that was asked for', 'elsewhere', ['later'], none],
+    ['archived', 'arch', ['Old'], { ...none, archive: 'already_done' }], ['spam', 'junk', ['Old'], { ...none, quarantine: 'already_done' }], ['trash', 'bin', ['Old'], { ...none, trash: 'already_done' }],
+  ];
+  for (const [name, now, has, expected] of cases) {
+    [folder, categories] = [now, has];
+    for (const [action, use] of Object.entries(uses)) {
+      f.host.requests.length = 0;
+      const result = expected[action as keyof typeof all];
+      assert.deepEqual([await f.run(use), f.log.filter((line) => line !== '!').length], [result, result === 'done' ? 1 : 0], `${name}: ${action}`);
+      assert.equal(f.host.requests.filter(({ method, url }) => method === 'GET' && url.pathname.endsWith('/messages/m1')).length, 1, 'one read');
+    }
+  }
+  [folder, categories] = ['in', ['Old']];
+  f.answers['PATCH messages/m1'] = () => { folder = 'elsewhere'; return { status: 412 }; };
+  assert.deepEqual([await f.run(uses['label']!), f.log.length], ['gone', 2], 'moved between the two reads');
 });

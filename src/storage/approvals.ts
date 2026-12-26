@@ -71,6 +71,12 @@ export function openRequests(db: DatabaseSync, accountId: string, action: Approv
     WHERE q.account_id = ? AND q.action = ? AND q.target_message_id IS ? AND ${IS_OPEN} ORDER BY q.created_at, q.id`).all(accountId, action, messageId, now).map(toRequest);
 }
 
+/** Every request of the account for this action and message, whatever became of it. */
+export function requestsAbout(db: DatabaseSync, accountId: string, action: ApprovalAction, messageId: number, now: number): RequestWithStatus[] {
+  return db.prepare(`SELECT ${COLUMNS}, ${STATUS} FROM ${TABLES} WHERE q.account_id = ? AND q.action = ? AND q.target_message_id = ?`).all(accountId, action, messageId)
+    .map((row) => ({ request: toRequest(row), status: toStatus(row, now) }));
+}
+
 /** Stores the finished request. Nothing in it is looked up again later. */
 export function insertRequest(db: DatabaseSync, columns: Omit<StoredRequest, 'payload_sha256'>, detail: { recipients?: number; draft?: string } = {}): StoredRequest {
   const row = { ...columns, payload_sha256: payloadHash(columns) };

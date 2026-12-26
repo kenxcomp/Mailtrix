@@ -128,3 +128,24 @@ test('mail that is moved after the request is left alone, and mail of a tracked 
   f.graph.move(original.id, folderId);
   assert.equal((await f.services.approvals.approve(labelling, code)).outcome, 'done');
 });
+
+test('Gmail: an account that syncs only a label knows about the inbox too, so mail that went into it or out of it is left alone', async (t) => {
+  const f = await gmailHome(t, ['Work']);
+  const work = f.gmail.createLabel('Work');
+  f.gmail.createLabel('Later');
+  const message = f.gmail.deliver(offer(), { labels: [work] });
+  const { engine, tools } = await ready(t, f, f.oauth, f.gmail.address);
+  const mutations = () => f.gmail.host.count(({ method }) => method !== 'GET');
+  const outcomes = async (ids: string[]) => { const ends: string[] = []; for (const id of ids) ends.push((await f.services.approvals.approve(id, code)).outcome); return ends; };
+  const ask = () => [tools.apply_label({ message_id: '1', label: 'Later' }), tools.archive_email({ message_id: '1' }), tools.quarantine_email({ message_id: '1' }), tools.delete_email({ message_id: '1' })].map((made) => made.approval_id);
+  const outside = ask();
+  f.gmail.addLabels(message.id, 'INBOX');
+  assert.deepEqual([await outcomes(outside), mutations()], [['gone', 'gone', 'gone', 'gone'], 0]);
+  // The change feed tells of it, and new requests are for the inbox.
+  await engine.runOnce({ force: true });
+  const inside = ask();
+  f.gmail.removeLabels(message.id, 'INBOX');
+  assert.deepEqual([await outcomes(inside), mutations()], [['gone', 'already_done', 'gone', 'gone'], 0]);
+  await engine.runOnce({ force: true });
+  assert.deepEqual([await outcomes([ask()[2]!]), mutations(), message.labels.has('SPAM')], [['done'], 1, true]);
+});
