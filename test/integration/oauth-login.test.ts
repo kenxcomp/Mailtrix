@@ -99,6 +99,9 @@ for (const reason of ['authorization_declined', 'bad_verification_code', 'expire
     const { oauth, api } = await r.graph();
     oauth.deviceAnswer = { interval: 2, expires_in: 60, message: 'vendor-message-canary',
       ...(reason === 'foreign' ? { verification_uri: 'https://foreign.example.test/device' } : {}) };
+    let sleeps = 0;
+    const sleep = r.clock.sleep.bind(r.clock);
+    r.clock.sleep = (ms, signal) => { sleeps += 1; return sleep(ms, signal); };
     const offered = Promise.withResolvers<string>();
     const abort = new AbortController();
     t.after(() => abort.abort());
@@ -124,18 +127,20 @@ for (const reason of ['authorization_declined', 'bad_verification_code', 'expire
     if (reason === 'approve') {
       const polls = () => oauth.host.requests.filter(({ body }) => new URLSearchParams(body).get('grant_type') === deviceGrant);
       const firstAt = r.clock.now().getTime();
+      // A poll is over when the flow waits again. Time that passes before that would not wake it.
+      const waitsAfter = (count: number) => eventually(() => polls().length === count && sleeps === count + 1);
       await r.clock.advance(2000);
-      await eventually(() => polls().length === 1);
+      await waitsAfter(1);
       oauth.failDevice(code, 'slow_down');
       await r.clock.advance(2000);
-      await eventually(() => polls().length === 2);
+      await waitsAfter(2);
       oauth.host.intercept = ({ body }) => {
         if (new URLSearchParams(body).get('grant_type') !== deviceGrant) return;
         oauth.host.intercept = () => undefined;
         return 'drop';
       };
       await r.clock.advance(7000);
-      await eventually(() => polls().length === 3);
+      await waitsAfter(3);
       oauth.approveDevice(code, api.address);
       await r.clock.advance(13_999);
       assert.equal(polls().length, 3);

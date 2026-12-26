@@ -178,13 +178,16 @@ test('GMAIL-01 known ids count toward the backfill cap and a temporarily unreada
   r.services.accounts.addMailbox('gmail', 'INBOX');
   const live = api.deliver(mail({ subject: 'unsettled live item', to: api.address }), { receivedAt: new Date(now + 1000) });
   let blocked = false;
+  let listing = false;
   api.host.intercept = ({ url }) => {
+    if (url.pathname.endsWith('/messages')) listing = true;
     if (!blocked && url.pathname.endsWith('/' + live.id) && ['minimal', 'full'].includes(url.searchParams.get('format') ?? '')) {
       blocked = true;
       return { status: 503 };
     }
   };
-  const ticker = setInterval(() => { void r.clock.advance(1000); }, 10);
+  // What was received before the listing began is old mail, so time stands still until then.
+  const ticker = setInterval(() => { if (listing) void r.clock.advance(1000); }, 10);
   try {
     await engine.runOnce({ force: true });
     await cycle(engine, 'gmail');
