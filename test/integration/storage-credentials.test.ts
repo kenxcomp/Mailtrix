@@ -15,6 +15,8 @@ import { MIGRATIONS, SCHEMA_VERSION } from '../../src/storage/migrations/index.t
 import { lockableKeychain } from '../support/lockable-keychain.ts';
 import { childEnv, cliEnv, NOT_MACOS, recordingWrapper, runCli, tempDir, tempKeychain } from '../support/system.ts';
 import { bounded, cycle, force, login, mockModel, rig } from './harness.ts';
+import { FakeChannels, WEBHOOK_URL } from '../support/fake-channels.ts';
+import { vendorRig } from './vendor-harness.ts';
 import { mcp } from './mcp-client.ts';
 
 const mac = { ...bounded, skip: NOT_MACOS };
@@ -87,6 +89,26 @@ test('STORE-03 audit history is append-only and account removal removes searchab
     assert.throws(() => db.exec("UPDATE audit_log SET event='changed'"));
     assert.throws(() => db.exec('DELETE FROM audit_log'));
   } finally { db.close(); }
+  const vendors = vendorRig(t);
+  const { oauth, api } = await vendors.gmail();
+  await FakeChannels.start(vendors.net);
+  const phase2 = createServices({ ...r, http: vendors.http });
+  t.after(() => phase2.close());
+  await vendors.login(oauth, (login) => phase2.accounts.addOAuth(vendors.input(oauth, api.address), login));
+  await vendors.login(oauth, (login) => phase2.accounts.reauth('gmail', login));
+  await r.clock.advance(56 * 60_000);
+  await phase2.accounts.test('gmail');
+  await phase2.channels.add({ id: 'audit-hook', kind: 'webhook' }, { url: WEBHOOK_URL });
+  phase2.channels.update('audit-hook', { minSeverity: 'urgent' });
+  await phase2.channels.test('audit-hook');
+  await phase2.channels.remove('audit-hook');
+  phase2.sections.add({ id: 'audit', title: 'Audit' });
+  phase2.sections.rename('audit', 'Archive');
+  phase2.sections.remove('audit');
+  const channelAudit = r.rows("SELECT account_id, detail_json FROM audit_log WHERE event='channel.request'");
+  assert.deepEqual(channelAudit.map(({ account_id, detail_json }) => ({
+    account_id, detail: JSON.parse(String(detail_json)),
+  })), [{ account_id: null, detail: { channel: 'audit-hook', kind: 'webhook', content: 'minimal', notification: null } }]);
   const earlier = r.rows('SELECT * FROM audit_log ORDER BY id');
   await r.services.accounts.remove('primary');
   await r.services.llm.remove('model');
