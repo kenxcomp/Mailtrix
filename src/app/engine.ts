@@ -1,14 +1,16 @@
 import { LIMITS } from '../domain/contracts/limits.ts';
 import { MailtrixError } from '../domain/errors.ts';
 import type { Clock, CredentialStore, HttpTransport, Logger, NotifierChannel } from '../domain/ports.ts';
-import type { Redactor } from '../credentials/redactor.ts';
+import { createRedactor, type Redactor } from '../credentials/redactor.ts';
 import type { AccountCycleReport, EngineTimings } from '../domain/types.ts';
 import { createImapProvider } from '../providers/imap/provider.ts';
 import { createStaticSecurityAnalyzer } from '../security/analyzer.ts';
 import { listAccounts } from '../storage/accounts.ts';
+import { sweepBackup } from '../storage/backup.ts';
 import { openDatabase } from '../storage/database.ts';
 import { MailStore } from '../storage/mail-store.ts';
-import { NotificationStorage, recoverNotifications } from '../storage/notification-store.ts';
+import { NotificationStorage } from '../storage/notification-claim.ts';
+import { recoverNotifications } from '../storage/notification-store.ts';
 import { immediateWithRetry } from '../storage/transaction.ts';
 import { recoverJobs, TriageStorage } from '../storage/triage-store.ts';
 import { Writer } from '../storage/writer.ts';
@@ -16,12 +18,14 @@ import { createLlmClient } from '../triage/llm/clients.ts';
 import { applyRules } from '../triage/rule-engine.ts';
 import { LlmRunner } from '../triage/runner.ts';
 import { AccountWorker } from './account-worker.ts';
+import { createChannelDelivery } from './channel-worker.ts';
 import { CredentialLifecycle } from './credential-lifecycle.ts';
+import { createFeedProviders, REQUEST_TIMEOUT_MS } from './feed-sessions.ts';
 import { createHttpTransport } from './http.ts';
 import { silentLogger } from './logger.ts';
 import { prepareHome } from './paths.ts';
 import { startScheduler } from './scheduler.ts';
-import type { TokenCheckpoint } from './token-source.ts';
+import { createTokenSource, type TokenCheckpoint } from './token-source.ts';
 import { Vitals } from './vitals.ts';
 
 /** How long a stop waits for work that was cut off. */
@@ -80,7 +84,7 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
   const { clock, credentials } = deps;
   const logger = deps.logger ?? silentLogger;
   const timings = { ...LIMITS, ...deps.timings };
-  const db = openDatabase(home, 'readwrite');
+  const db = openDatabase(home, 'readwrite', undefined, { holdsDaemonLock: deps.holdsDaemonLock ?? false, now: () => clock.now() });
   try {
     await immediateWithRetry(db, () => { recoverJobs(db); recoverNotifications(db); });
     await new CredentialLifecycle({ home, db, clock, credentials, logger, actor: 'daemon' }).cleanupIfIdle();
@@ -92,28 +96,34 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
   const vitals = new Vitals();
   const writer = new Writer(db, vitals.assertAlive);
   const now = () => clock.now();
-  const reach = async (name: EngineCheckpoint, accountId: string): Promise<void> => {
+  const reach = async (name: EngineCheckpoint, accountId: string, channelId?: string): Promise<void> => {
     vitals.assertAlive();
     if (!deps.checkpoint) return;
     try {
-      await deps.checkpoint(name, { accountId });
+      await deps.checkpoint(name, { accountId, ...(channelId === undefined ? {} : { channelId }) });
     } catch (error) {
       vitals.kill(error);
     }
     vitals.assertAlive();
   };
-  const triage = new TriageStorage(db, writer, now, deps.notifier.id);
-  const notifications = new NotificationStorage(db, writer, now, (rules, subject) => applyRules(rules, subject).mute);
+  const triage = new TriageStorage(db, writer, now);
+  const notifications = new NotificationStorage(db, writer, now, (rules, subject, category) => applyRules(rules, subject, category).mute);
   const http = deps.http ?? createHttpTransport();
+  const redactor = deps.redactor ?? createRedactor();
+  const channels = createChannelDelivery({
+    db, store: notifications, clock, http, credentials, redactor, notifier: deps.notifier, reach, timings: { nativeMs: timings.notifyTimeoutMs, outboundMs: timings.channelTimeoutMs },
+  });
   // The runner's checkpoints belong to the account whose job is running.
   const runnerFor = (accountId: string) => new LlmRunner({
     store: triage, credentials, createClient: createLlmClient, http, clock,
     timings: { attemptMs: timings.llmTimeoutMs, totalMs: timings.llmTotalMs }, checkpoint: (name) => reach(name, accountId),
   });
+  const tokens = createTokenSource({ home, db, clock, credentials, http, redactor, logger, actor: 'daemon', checkpoint: (name, accountId) => reach(name, accountId) });
   const shared = {
-    db, writer, mail: new MailStore(db, writer), triage, notifications, provider: createImapProvider(deps.timings), analyzer: createStaticSecurityAnalyzer(),
-    channel: deps.notifier, credentials, clock, logger, random: deps.random ?? Math.random, vitals, reach,
-    timings: { parseMs: timings.parseTimeoutMs, cycleMs: timings.cycleDeadlineMs, notifyMs: timings.notifyTimeoutMs },
+    db, writer, mail: new MailStore(db, writer), triage, channels, provider: createImapProvider(deps.timings), tokens,
+    feeds: createFeedProviders({ http, clock, timeoutMs: deps.timings?.socketIdleTimeoutMs ?? REQUEST_TIMEOUT_MS }), analyzer: createStaticSecurityAnalyzer(),
+    credentials, clock, logger, random: deps.random ?? Math.random, vitals, reach,
+    timings: { parseMs: timings.parseTimeoutMs, cycleMs: timings.cycleDeadlineMs },
   };
 
   const workers = new Map<string, AccountWorker>();
@@ -143,7 +153,7 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
     const report = force || due === null || due <= now().getTime() ? await worker.sync() : null;
     try {
       await worker.triage();
-      await worker.notify();
+      await worker.notifyAll();
       return report;
     } catch (error) {
       vitals.assertAlive();
@@ -177,7 +187,7 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
       started = true;
       startScheduler({
         clock, logger, vitals, reloadMs: timings.accountReloadMs, reload, track: (task) => { void track(task); },
-        nextNotification: (id) => notifications.nextDue(id),
+        channels, daily: () => sweepBackup(db, home, now()),
       });
     },
     stop() {

@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import http from 'node:http';
+import https from 'node:https';
+import net, { type AddressInfo, type LookupFunction } from 'node:net';
+import test from 'node:test';
+import { createHttpTransport } from '../../src/app/http.ts';
+import type { HttpRequest } from '../../src/domain/ports.ts';
+import { selfSignedCert } from '../support/certs.ts';
+
+const signal = () => AbortSignal.timeout(5000);
+async function serve(t: test.TestContext, server: net.Server): Promise<number> {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { if (server instanceof http.Server) server.closeAllConnections(); server.close(); });
+  return (server.address() as AddressInfo).port;
+}
+const get = (url: string, more: Partial<HttpRequest> = {}): HttpRequest => ({ url, method: 'GET', headers: {}, maxResponseBytes: 1000, direct: true, ...more });
+
+test('an answer keeps its exact bytes and is cut only when asked', async (t) => {
+  const body = Buffer.concat([Buffer.from([0xff, 0xfe, 0x00]), Buffer.alloc(500, 0x61)]);
+  const port = await serve(t, http.createServer((_req, res) => res.writeHead(302, { location: 'http://127.0.0.1:1/', 'x-a': 'b' }).end(body)));
+  const send = createHttpTransport();
+  const url = `http://127.0.0.1:${port}/`;
+  const whole = await send(get(url), signal());
+  assert.deepEqual([whole.status, whole.headers['x-a'], whole.truncated], [302, 'b', undefined]);
+  assert.ok(body.equals(whole.bytes!));
+  assert.equal((await send(get(url, { maxResponseBytes: 503 }), signal())).truncated, undefined);
+  const cut = await send(get(url, { maxResponseBytes: 502, onLimit: 'truncate' }), signal());
+  assert.equal(cut.truncated, true);
+  assert.ok(body.subarray(0, 502).equals(cut.bytes!));
+  await assert.rejects(send(get(url, { maxResponseBytes: 502 }), signal()), { code: 'protocol_error', requestSent: true });
+});
+
+test('a failure tells whether the request had been written', async (t) => {
+  const send = createHttpTransport();
+  const post = (port: number, scheme = 'http') => get(`${scheme}://127.0.0.1:${port}/`, { method: 'POST', body: 'x' });
+  const drops = await serve(t, http.createServer((req) => { req.resume().on('end', () => req.socket.destroy()); }));
+  await assert.rejects(send(post(drops), signal()), { code: 'network_error', requestSent: true });
+  const hangs = await serve(t, http.createServer((req) => { req.resume(); }));
+  await assert.rejects(send(post(hangs), AbortSignal.timeout(150)), { code: 'timeout', requestSent: true });
+  await assert.rejects(send(post(hangs), AbortSignal.abort()), { code: 'timeout', requestSent: false });
+
+  const closed = net.createServer();
+  const port = await serve(t, closed);
+  await new Promise((resolve) => closed.close(resolve));
+  await assert.rejects(send(post(port), signal()), { code: 'network_error', requestSent: false });
+  const secure = await serve(t, https.createServer(selfSignedCert()));
+  await assert.rejects(send(post(secure, 'https'), signal()), { code: 'network_error', requestSent: false });
+  // Accepts the connection, but never finishes the handshake.
+  const silent = await serve(t, net.createServer((socket) => { t.after(() => socket.destroy()); }));
+  await assert.rejects(send(post(silent, 'https'), AbortSignal.timeout(150)), { code: 'timeout', requestSent: false });
+  await assert.rejects(send(get('http://127.0.0.1:1/', { headers: { a: 'b\r\nc' } }), signal()), { code: 'invalid_input', requestSent: false });
+});
+
+test('the guard refuses before a connection is made', async (t) => {
+  let connections = 0;
+  const server = http.createServer((_req, res) => res.end('reached'));
+  server.on('connection', () => { connections += 1; });
+  const port = await serve(t, server);
+  const answers = new Map([['private.test', ['127.0.0.1']], ['mixed.test', ['8.8.8.8', '127.0.0.1']], ['mapped.test', ['::ffff:127.0.0.1']]]);
+  const lookup = ((hostname, options, callback) => {
+    const all = (answers.get(hostname) ?? []).map((address) => ({ address, family: net.isIP(address) }));
+    if (options.all) callback(null, all); else callback(null, all[0]!.address, all[0]!.family);
+  }) as LookupFunction;
+  const send = createHttpTransport({ lookup });
+  for (const host of ['private.test', 'mixed.test', 'mapped.test', '127.0.0.1', '[::1]', '0x7f.1']) {
+    await assert.rejects(send(get(`http://${host}:${port}/`, { guard: 'public', direct: false }), signal()), { code: 'channel_rejected', requestSent: false }, host);
+  }
+  assert.equal(connections, 0);
+  assert.equal((await send(get(`http://private.test:${port}/`), signal())).body, 'reached');
+});

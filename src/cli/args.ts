@@ -3,6 +3,21 @@ import { MailtrixError } from '../domain/errors.ts';
 
 export type Options = ParseArgsOptionsConfig;
 
+const SECRET_ARGUMENT = /^--?(p|pass|password|key|api-key|token|secret|client-secret|bot-token|signing-secret|webhook-url)(=|$)/i;
+
+/** `parseArgs` takes a value that starts with a dash for an option, but the id of a Telegram group is negative. */
+function joinNegativeNumbers(argv: string[], options: Options): string[] {
+  const joined: string[] = [];
+  let separated = false;
+  for (const arg of argv) {
+    const option = joined.at(-1);
+    if (!separated && /^-\d+$/.test(arg) && option?.startsWith('--') && options[option.slice(2)]?.type === 'string') joined[joined.length - 1] = `${option}=${arg}`;
+    else joined.push(arg);
+    separated ||= arg === '--';
+  }
+  return joined;
+}
+
 /** Values of one command line. Messages never repeat a value: it may be a secret typed in the wrong place. */
 export class Args {
   readonly #values: Record<string, unknown>;
@@ -12,9 +27,9 @@ export class Args {
   constructor(argv: string[], options: Options, positionals: readonly string[] = []) {
     let parsed;
     try {
-      parsed = parseArgs({ args: argv, options, allowPositionals: true, strict: true });
+      parsed = parseArgs({ args: joinNegativeNumbers(argv, options), options, allowPositionals: true, strict: true });
     } catch {
-      throw usage(argv.some((arg) => /^--?(p|pass|password|key|api-key|token|secret)(=|$)/i.test(arg))
+      throw usage(argv.some((arg) => SECRET_ARGUMENT.test(arg))
         ? 'secrets are not accepted as arguments; use the prompt or the matching --...-stdin option'
         : 'unknown option or missing option value; see mailtrix --help');
     }
@@ -25,6 +40,7 @@ export class Args {
   }
 
   positional(index: number): string { return this.#positionals[index]!; }
+  has(name: string): boolean { return this.#values[name] !== undefined; }
   flag(name: string): boolean { return this.#values[name] === true; }
   text(name: string): string | undefined { return this.#values[name] as string | undefined; }
   list(name: string): string[] | undefined { return this.#values[name] as string[] | undefined; }

@@ -1,31 +1,38 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { createContentParser, type ContentParser } from '../content/parser.ts';
-import type { ErrorCode } from '../domain/contracts/enums.ts';
-import { MailtrixError, notImplemented } from '../domain/errors.ts';
-import type { Clock, CredentialStore, Logger, MailProviderAdapter, NotifierChannel, SecurityAnalyzer } from '../domain/ports.ts';
-import type { AccountConfig, AccountCycleReport } from '../domain/types.ts';
-import { deliverDue, type NotificationStore } from '../notify/dispatcher.ts';
+import type { ErrorCode, OAuthProviderKind } from '../domain/contracts/enums.ts';
+import { LIMITS } from '../domain/contracts/limits.ts';
+import { MailtrixError } from '../domain/errors.ts';
+import type { Clock, CredentialStore, Logger, MailProviderAdapter, SecurityAnalyzer } from '../domain/ports.ts';
+import type { AccountConfig, AccountCycleReport, ImapAccountConfig, OAuthAccountConfig } from '../domain/types.ts';
 import { UncodedLoginRefusal } from '../providers/imap/errors.ts';
-import { clearFailure, getStatus, setStatus } from '../storage/accounts.ts';
+import { getStatus, setStatus } from '../storage/accounts.ts';
+import { FeedStorage } from '../storage/feed-store.ts';
 import type { MailStore } from '../storage/mail-store.ts';
-import { insertAccountNotice, recoverNotifications } from '../storage/notification-store.ts';
+import { insertAccountNotices, recoverNotifications } from '../storage/notification-store.ts';
 import { recoverJobs } from '../storage/triage-store.ts';
 import { StaleAccountError, type Owner, type Writer } from '../storage/writer.ts';
-import { needsUser, statusAfterFailure, statusAfterSuccess } from '../sync/backoff.ts';
-import { runSyncCycle } from '../sync/cycle.ts';
+import { needsUser, statusAfterFailure, statusAfterSuccess, statusAfterWake } from '../sync/backoff.ts';
+import { runSyncCycle, type CycleResult } from '../sync/cycle.ts';
+import { runFeedCycle } from '../sync/feed/cycle.ts';
+import { newFeedMemory } from '../sync/feed/ports.ts';
+import type { SyncCheckpoint } from '../sync/ports.ts';
 import type { TriageStore } from '../triage/ports.ts';
 import type { LlmRunner } from '../triage/runner.ts';
 import { triagePending } from '../triage/worker.ts';
+import type { ChannelDelivery } from './channel-worker.ts';
 import type { EngineCheckpoint } from './engine.ts';
+import { refusesAccount, type FeedProvider } from './feed-sessions.ts';
 import { createMessageReader } from './message-reader.ts';
+import { RecordedLoginFailure, type TokenSource } from './token-source.ts';
 import type { Vitals } from './vitals.ts';
 
 /** Shared by all workers. Holds no queue, slot or connection, so accounts cannot wait for each other here. */
 export interface WorkerContext {
-  db: DatabaseSync; writer: Writer; mail: MailStore; triage: TriageStore; notifications: NotificationStore;
-  provider: MailProviderAdapter; analyzer: SecurityAnalyzer; channel: NotifierChannel; credentials: CredentialStore;
+  db: DatabaseSync; writer: Writer; mail: MailStore; triage: TriageStore; channels: ChannelDelivery;
+  provider: MailProviderAdapter; feeds: Record<OAuthProviderKind, FeedProvider>; tokens: TokenSource; analyzer: SecurityAnalyzer; credentials: CredentialStore;
   runner: LlmRunner; clock: Clock; logger: Logger; random: () => number; vitals: Vitals;
-  timings: { parseMs: number; cycleMs: number; notifyMs: number };
+  timings: { parseMs: number; cycleMs: number };
   reach: (name: EngineCheckpoint, accountId: string) => Promise<void>;
 }
 
@@ -44,6 +51,7 @@ export class AccountWorker {
   readonly #signal: AbortSignal;
   /** Aborted when nothing new should start. */
   readonly stopping: AbortSignal;
+  readonly #feedMemory = newFeedMemory();
   #cycle = new AbortController();
   #running: Promise<AccountCycleReport> | null = null;
   #nextPollAt = 0;
@@ -79,22 +87,24 @@ export class AccountWorker {
     }, this.owner, this.#signal, this.stopping);
   }
 
-  async notify(): Promise<void> {
-    const { notifications, channel, timings } = this.#context;
+  /** Delivers what is due through one channel. `stop` ends it before the next one. */
+  async notify(channelId: string, stop: AbortSignal = this.stopping): Promise<void> {
     await this.#takeOver();
-    await deliverDue({ store: notifications, channel, timeoutMs: timings.notifyMs, checkpoint: (name) => this.#reach(name) }, this.owner, this.#signal, this.stopping);
+    await this.#context.channels.deliver(this.owner, channelId, this.#signal, stop);
   }
 
-  /** After a wake from sleep: open connections are dead, and a backoff caused by the sleep says nothing. */
+  /** Delivers through all channels side by side. A failure of one does not end the others. */
+  async notifyAll(): Promise<void> {
+    const results = await Promise.allSettled(this.#context.channels.enabled().map((id) => this.notify(id)));
+    for (const result of results) if (result.status === 'rejected') throw result.reason;
+  }
+
+  /** After a wake from sleep: open connections are dead. */
   async wake(): Promise<void> {
-    const { db, writer } = this.#context;
+    const { db, writer, clock } = this.#context;
     this.#nextPollAt = 0;
     this.#cycle.abort();
-    await writer.run(this.owner, () => {
-      const { state, errorCode } = getStatus(db, this.owner.id);
-      // Refused logins keep their pause: hurrying could lock the account.
-      if ((state === 'backoff' || state === 'credential_unavailable') && errorCode !== 'auth_failed' && errorCode !== 'auth_temporarily_refused') clearFailure(db, this.owner.id);
-    });
+    await writer.run(this.owner, () => setStatus(db, this.owner.id, statusAfterWake(getStatus(db, this.owner.id), clock.now().getTime())));
   }
 
   async dispose(): Promise<void> {
@@ -126,8 +136,8 @@ export class AccountWorker {
   async #sync(): Promise<AccountCycleReport> {
     const { clock, db, logger, vitals } = this.#context;
     const accountId = this.owner.id;
-    const report = (errorCode: ErrorCode | null): AccountCycleReport => ({ accountId, ok: errorCode === null, errorCode, stored });
-    let stored = 0;
+    const report = (errorCode: ErrorCode | null): AccountCycleReport => ({ accountId, ok: errorCode === null, errorCode, stored: progress.stored });
+    const progress = { stored: 0, committed: false };
     const { state } = getStatus(db, accountId);
     if (needsUser(state)) return report(state as ErrorCode);
 
@@ -136,16 +146,19 @@ export class AccountWorker {
     this.#cycle = new AbortController();
     const signal = AbortSignal.any([this.#cycle.signal, this.#signal]);
     try {
-      const credential = await this.#context.credentials.get(this.#account.credentialRef);
-      for (let more = true; more && !this.stopping.aborted;) {
+      const account = this.#account;
+      const runCycle = account.provider === 'imap' ? await this.#imapCycles(account, signal) : this.#feedCycles(account, progress, signal);
+      // A feed may never end. What is left waits for the next run, so that triage and deliveries get their turn.
+      const until = account.provider === 'imap' ? Infinity : started + LIMITS.feedRunMaxMs;
+      for (let more = true; more && !this.stopping.aborted && clock.now().getTime() < until;) {
         signal.throwIfAborted();
-        const result = await this.#runCycle(credential, signal);
-        stored += result.stored;
+        const result = await runCycle();
+        progress.stored += result.stored;
         more = result.more;
         if (!more) await this.#succeeded();
       }
       this.#nextPollAt = started + this.#account.pollSeconds * 1000;
-      if (stored > 0) logger.log('info', 'sync.stored', { accountId, count: stored, durationMs: Math.round(performance.now() - measured) });
+      if (progress.stored > 0) logger.log('info', 'sync.stored', { accountId, count: progress.stored, durationMs: Math.round(performance.now() - measured) });
       return report(null);
     } catch (error) {
       vitals.assertAlive();
@@ -153,19 +166,42 @@ export class AccountWorker {
       if (signal.aborted) return report(this.#disposed.signal.aborted ? 'conflict' : 'network_error');
       if (error instanceof StaleAccountError) return report(this.#retire());
       if (!(error instanceof MailtrixError)) logger.log('error', 'sync.unexpected_error', { accountId, code: error instanceof Error ? error.name : 'unknown' });
+      // Stored already, and perhaps settled by another process since. Storing it again would undo that.
+      if (error instanceof RecordedLoginFailure) { this.onFollowup('notify'); return report(error.code); }
       const failure = error instanceof MailtrixError ? error : new MailtrixError('protocol_error');
-      return report(await this.#failed(failure));
+      return report(await this.#failed(failure, progress.committed));
     }
   }
 
-  #runCycle(credential: Awaited<ReturnType<CredentialStore['get']>>, signal: AbortSignal) {
-    const { mail, clock, provider, analyzer, timings } = this.#context;
-    const account = this.#account;
-    if (account.provider !== 'imap') notImplemented(`${account.provider} sync`);
-    return runSyncCycle({
-      store: mail, now: () => clock.now(), ...createMessageReader(this.#parser, analyzer),
-      checkpoint: async (name) => { await this.#reach(name); if (name === 'sync.after_commit') this.onFollowup('triage'); },
-    }, provider, account, credential, { signal, stop: this.stopping, deadlineMs: timings.cycleMs });
+  async #imapCycles(account: ImapAccountConfig, signal: AbortSignal): Promise<() => Promise<CycleResult>> {
+    const { mail, provider, credentials, timings } = this.#context;
+    const credential = await credentials.get(account.credentialRef);
+    const deps = { store: mail, ...this.#syncDeps() };
+    return () => runSyncCycle(deps, provider, account, credential, { signal, stop: this.stopping, deadlineMs: timings.cycleMs });
+  }
+
+  #feedCycles(account: OAuthAccountConfig, progress: { stored: number; committed: boolean }, signal: AbortSignal): () => Promise<CycleResult> {
+    const { db, writer, feeds, tokens, timings } = this.#context;
+    const { adapter, prefix, newestFirst } = feeds[account.provider];
+    const deps = { store: new FeedStorage(db, writer, prefix), newestFirst, refusesAccount, ...this.#syncDeps() };
+    const access = tokens.forAccount(this.owner);
+    return async () => {
+      const cycle = { stored: 0, committed: false };
+      try {
+        return await runFeedCycle(deps, (ends) => adapter.connect(account, access, ends), account, this.#feedMemory, cycle, { signal, stop: this.stopping, deadlineMs: timings.cycleMs });
+      } catch (error) {
+        progress.stored += cycle.stored;
+        progress.committed = cycle.committed;
+        throw error;
+      }
+    };
+  }
+
+  #syncDeps() {
+    return {
+      now: () => this.#context.clock.now(), ...createMessageReader(this.#parser, this.#context.analyzer),
+      checkpoint: async (name: SyncCheckpoint) => { await this.#reach(name); if (name === 'sync.after_commit') this.onFollowup('triage'); },
+    };
   }
 
   #succeeded(): Promise<void> {
@@ -173,15 +209,17 @@ export class AccountWorker {
     return writer.run(this.owner, () => setStatus(db, this.owner.id, statusAfterSuccess(clock.now().getTime())));
   }
 
-  async #failed(failure: MailtrixError): Promise<ErrorCode> {
-    const { writer, db, clock, channel, random, logger, vitals } = this.#context;
+  async #failed(failure: MailtrixError, committed: boolean): Promise<ErrorCode> {
+    const { writer, db, clock, random, logger, vitals } = this.#context;
     const { id: accountId } = this.owner;
     try {
       const state = await writer.run(this.owner, () => {
         const now = clock.now().getTime();
-        const status = statusAfterFailure(getStatus(db, accountId), { code: failure.code, uncodedLoginRefusal: failure instanceof UncodedLoginRefusal }, now, random());
+        const status = statusAfterFailure(getStatus(db, accountId), {
+          code: failure.code, uncodedLoginRefusal: failure instanceof UncodedLoginRefusal, retryAfterMs: failure.retryAfterMs, committed,
+        }, now, random());
         setStatus(db, accountId, status);
-        if (needsUser(status.state)) insertAccountNotice(db, this.owner, channel.id, now);
+        if (needsUser(status.state)) insertAccountNotices(db, this.owner, now);
         return status.state;
       });
       logger.log('warn', 'sync.failed', { accountId, code: failure.code, state });

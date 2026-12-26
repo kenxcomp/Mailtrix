@@ -13,7 +13,7 @@ import { openDatabase } from '../../src/storage/database.ts';
 import { MailStore } from '../../src/storage/mail-store.ts';
 import { IS_VISIBLE } from '../../src/storage/visibility.ts';
 import { Writer } from '../../src/storage/writer.ts';
-import { backoffDelay, statusAfterFailure, statusAfterSuccess } from '../../src/sync/backoff.ts';
+import { backoffDelay, statusAfterFailure, statusAfterSuccess, statusAfterWake } from '../../src/sync/backoff.ts';
 import { contentKey } from '../../src/sync/content-key.ts';
 import { runSyncCycle } from '../../src/sync/cycle.ts';
 import type { SyncCheckpoint } from '../../src/sync/ports.ts';
@@ -57,6 +57,19 @@ test('content keys', () => {
   assert.notEqual(contentKey(Buffer.from('a'), true, { size: 1, receivedAt: at }), contentKey(Buffer.from('a'), false, { size: 1, receivedAt: at }));
   assert.notEqual(contentKey(Buffer.from('a'), false, { size: 1, receivedAt: at }), contentKey(Buffer.from('a'), false, { size: 2, receivedAt: at }));
   assert.equal(contentKey(Buffer.from('a'), true, { size: 1, receivedAt: at }), contentKey(Buffer.from('a'), true, { size: 1, receivedAt: new Date(6) }));
+});
+
+test('a time the server asked for outlasts the backoff and a wake from sleep', () => {
+  const ok = { state: 'ok', errorCode: null, failures: 4, nextAttemptAt: null, lastSuccessAt: 1 } as const;
+  const failure = { code: 'rate_limited', uncodedLoginRefusal: false } as const;
+  const asked = statusAfterFailure(ok, { ...failure, retryAfterMs: 3_600_000 }, 1000, 0.5);
+  assert.deepEqual([asked.nextAttemptAt, asked.retryAfterUntil, asked.failures], [3_601_000, 3_601_000, 5]);
+  assert.equal(statusAfterFailure(ok, { ...failure, retryAfterMs: 1000 }, 1000, 0.5).nextAttemptAt, 1000 + backoffDelay(5, 0.5));
+  assert.equal(statusAfterFailure(ok, { ...failure, committed: true }, 1000, 0.5).failures, 1);
+  assert.deepEqual([statusAfterWake(asked, 2000).nextAttemptAt, statusAfterWake(asked, 2000).state], [3_601_000, 'backoff']);
+  assert.deepEqual([statusAfterWake(asked, 3_601_000).nextAttemptAt, statusAfterWake(asked, 3_601_000).state], [null, 'ok']);
+  const refused = statusAfterFailure(ok, { code: 'auth_temporarily_refused', uncodedLoginRefusal: false }, 1000, 0.5);
+  assert.equal(statusAfterWake(refused, 2000), refused);
 });
 
 test('backoff grows to its cap, uncoded refusals count separately', () => {

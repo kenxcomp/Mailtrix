@@ -12,6 +12,12 @@ export async function readSecret(fromStdin: boolean, prompt: string, stdinOption
   return new Secret(value);
 }
 
+/** An empty answer means none. */
+export async function askOptionalSecret(prompt: string, alternative: string): Promise<Secret | null> {
+  const value = await ask(prompt, { hidden: true, alternative });
+  return value === '' ? null : new Secret(value);
+}
+
 export async function confirm(question: string, yesOption: string): Promise<boolean> {
   return /^y(es)?$/i.test((await ask(`${question} [y/N] `, { hidden: false, alternative: yesOption })).trim());
 }

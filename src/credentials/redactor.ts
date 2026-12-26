@@ -11,15 +11,23 @@ const MIN_FRAGMENT = 6;
 
 export function createRedactor(): Redactor {
   const known = new Set<string>();
+  /** The forms of the current and the previous value of each slot. */
+  const slots = new Map<string, { value: string; forms: string[] }[]>();
   let ordered: string[] = [];
   return {
-    register(secret) {
+    register(secret, slot) {
       const value = secret.reveal();
       if (value === '') return;
       // HTTP drops spaces around a header value, so an endpoint knows the key without them.
-      for (const form of [value, value.trim()].flatMap(encodings)) if (form !== '') known.add(form);
+      const forms = () => [...new Set([value, value.trim()].flatMap(encodings))].filter((form) => form !== '');
+      if (slot === undefined) for (const form of forms()) known.add(form);
+      else {
+        const values = slots.get(slot) ?? [];
+        if (values[0]?.value === value) return;
+        slots.set(slot, [{ value, forms: forms() }, ...values.filter((entry) => entry.value !== value)].slice(0, 2));
+      }
       // Longest first, so a short form never leaves the rest of a longer one behind.
-      ordered = [...known].sort((a, b) => b.length - a.length);
+      ordered = [...new Set([...known, ...[...slots.values()].flat().flatMap((entry) => entry.forms)])].sort((x, y) => y.length - x.length);
     },
     redact(text) {
       let result = text;

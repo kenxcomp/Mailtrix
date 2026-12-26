@@ -3,6 +3,7 @@ import { LIMITS } from '../domain/contracts/limits.ts';
 import { MailtrixError } from '../domain/errors.ts';
 import { writeAudit } from '../storage/audit.ts';
 import { bumpRulebook, insertRule } from '../storage/rulebook.ts';
+import { listSections } from '../storage/section-store.ts';
 import { immediateBlocking } from '../storage/transaction.ts';
 import { rowId, type ServiceContext } from './service-context.ts';
 import type { Services } from './services.ts';
@@ -21,7 +22,11 @@ export function rulebookService({ db, now }: ServiceContext): Pick<Services, 'ru
     rules: {
       add(input) {
         const rule = validRule(input);
-        return change('rule.add', () => insertRule(db, rule));
+        return change('rule.add', () => {
+          const section = rule.action.digest_section;
+          if (section !== undefined && !listSections(db).some(({ id }) => id === section)) throw new MailtrixError('invalid_input', 'the rule names a digest section that does not exist');
+          return insertRule(db, rule);
+        });
       },
       setEnabled(id, enabled) {
         const row = rowId(id, 'rule');

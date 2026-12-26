@@ -50,7 +50,11 @@ export function insertAccount(db: DatabaseSync, account: AccountConfig, mailboxe
 }
 
 export interface AccountStatus {
-  state: AccountState; errorCode: string | null; failures: number; nextAttemptAt: number | null; lastSuccessAt: number | null;
+  state: AccountState; errorCode: string | null; failures: number;
+  /** Already includes `retryAfterUntil`. */
+  nextAttemptAt: number | null; lastSuccessAt: number | null;
+  /** Until when the server asked to wait. */
+  retryAfterUntil?: number | null;
 }
 
 export function getStatus(db: DatabaseSync, accountId: string): AccountStatus {
@@ -58,20 +62,20 @@ export function getStatus(db: DatabaseSync, accountId: string): AccountStatus {
   return {
     state: (row?.['state'] ?? 'ok') as AccountState, errorCode: (row?.['error_code'] ?? null) as string | null,
     failures: Number(row?.['failures'] ?? 0), nextAttemptAt: (row?.['next_attempt_at'] ?? null) as number | null,
-    lastSuccessAt: (row?.['last_success_at'] ?? null) as number | null,
+    lastSuccessAt: (row?.['last_success_at'] ?? null) as number | null, retryAfterUntil: (row?.['retry_after_until'] ?? null) as number | null,
   };
 }
 
 export function setStatus(db: DatabaseSync, accountId: string, status: AccountStatus): void {
-  db.prepare(`INSERT INTO account_status (account_id, state, error_code, failures, next_attempt_at, last_success_at) VALUES (?, ?, ?, ?, ?, ?)
+  db.prepare(`INSERT INTO account_status (account_id, state, error_code, failures, next_attempt_at, last_success_at, retry_after_until) VALUES (?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (account_id) DO UPDATE SET state = excluded.state, error_code = excluded.error_code, failures = excluded.failures,
-      next_attempt_at = excluded.next_attempt_at, last_success_at = excluded.last_success_at`)
-    .run(accountId, status.state, status.errorCode, status.failures, status.nextAttemptAt, status.lastSuccessAt);
+      next_attempt_at = excluded.next_attempt_at, last_success_at = excluded.last_success_at, retry_after_until = excluded.retry_after_until`)
+    .run(accountId, status.state, status.errorCode, status.failures, status.nextAttemptAt, status.lastSuccessAt, status.retryAfterUntil ?? null);
 }
 
-/** Forgets a failure, for a new credential, `resume` and a wake from sleep. */
+/** Forgets a failure, for a new credential and `resume`. */
 export function clearFailure(db: DatabaseSync, accountId: string): void {
-  setStatus(db, accountId, { ...getStatus(db, accountId), state: 'ok', errorCode: null, failures: 0, nextAttemptAt: null });
+  setStatus(db, accountId, { ...getStatus(db, accountId), state: 'ok', errorCode: null, failures: 0, nextAttemptAt: null, retryAfterUntil: null });
 }
 
 export function listMailboxPaths(db: DatabaseSync, accountId: string): string[] {

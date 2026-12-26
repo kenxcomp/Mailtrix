@@ -4,7 +4,7 @@ import type { LlmRequest, TriageDecision } from '../domain/types.ts';
 import { localDay } from '../digest/catalog.ts';
 import { getProfile } from './accounts.ts';
 import { writeAudit } from './audit.ts';
-import { insertMessageNotification } from './notification-store.ts';
+import { insertMessageNotifications } from './notification-store.ts';
 import { loadRulebook, type StoredRule } from './rulebook.ts';
 import { loadSubject } from './subjects.ts';
 import type { Owner, Writer } from './writer.ts';
@@ -16,9 +16,8 @@ export class TriageStorage {
   readonly #db: DatabaseSync;
   readonly #writer: Writer;
   readonly #now: () => Date;
-  readonly #channel: string;
-  constructor(db: DatabaseSync, writer: Writer, now: () => Date, channel: string) {
-    this.#db = db; this.#writer = writer; this.#now = now; this.#channel = channel;
+  constructor(db: DatabaseSync, writer: Writer, now: () => Date) {
+    this.#db = db; this.#writer = writer; this.#now = now;
   }
 
   claim(owner: Owner) {
@@ -56,7 +55,7 @@ export class TriageStorage {
         messageId, decision.engine, decision.category, decision.severity, decision.summary, decision.reason, decision.fallbackReason, version, profileId, now,
       );
       this.#db.prepare("UPDATE triage_jobs SET state = 'done' WHERE message_id = ?").run(messageId);
-      insertMessageNotification(this.#db, { messageId, channel: this.#channel, severity: decision.severity, muted: decision.mute, stormExempt: decision.stormExempt, now });
+      insertMessageNotifications(this.#db, { messageId, severity: decision.severity, muted: decision.mute, stormExempt: decision.stormExempt, now });
     });
   }
 

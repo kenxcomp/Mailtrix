@@ -1,35 +1,35 @@
-import { readFileSync, statSync } from 'node:fs';
-import { validAccount } from '../../app/validation.ts';
-import type { NewAccount, Services } from '../../app/services.ts';
-import { DEFAULT_PORTS } from '../../domain/contracts/cli.ts';
-import type { EgressPolicy, TlsMode } from '../../domain/contracts/enums.ts';
-import { ICLOUD_PRESET } from '../../domain/contracts/settings.ts';
+import { validAccount, validOAuthAccount } from '../../app/validation.ts';
+import type { Services } from '../../app/services.ts';
+import type { EgressPolicy, OAuthProviderKind } from '../../domain/contracts/enums.ts';
 import { MailtrixError } from '../../domain/errors.ts';
-import { given, usage, type Args } from '../args.ts';
-import type { Command } from '../context.ts';
+import { usage, type Args } from '../args.ts';
+import type { Command, CommandContext } from '../context.ts';
 import { AccountFailure } from '../exit-code.ts';
 import { table, time } from '../format.ts';
-
-const MAX_CERT_BYTES = 1024 * 1024;
-const text = { type: 'string' } as const;
-const many = { type: 'string', multiple: true } as const;
-const flag = { type: 'boolean' } as const;
-const PASSWORD = { 'password-stdin': flag };
+import { ADD_OPTIONS, newImapAccount, newOAuthAccount, providerOf, REAUTH_OPTIONS, refuseOthers } from './account-options.ts';
+import { checkLoginOptions, withLogin } from './oauth-login.ts';
 
 export const accountCommands: Record<string, Command> = {
   'account add': {
-    options: {
-      id: text, address: text, label: text, username: text, preset: text, host: text, port: text, tls: text, mailbox: many, 'trust-cert': text,
-      'trusted-authserv-id': many, 'poll-seconds': text, egress: text, llm: text, ...PASSWORD,
-    },
+    options: ADD_OPTIONS,
     async run(context, args) {
-      const account = newAccount(args);
-      // Before the prompt, so that nobody types a password for nothing.
-      validAccount(account);
-      if (args.text('preset') === 'icloud') context.note('iCloud needs an app-specific password. Create one at account.apple.com under Sign-In and Security.');
-      const password = await context.secret(args.flag('password-stdin'), `Password for ${account.id}: `, '--password-stdin');
-      await context.withServices((services) => services.accounts.add(account, password));
-      context.done(`Added account ${account.id}. Check it with: mailtrix account test ${account.id}`, account.id);
+      const provider = providerOf(args);
+      const id = await (provider === 'imap' ? addImap(context, args) : addOAuth(context, args, provider));
+      context.done(`Added account ${id}. Check it with: mailtrix account test ${id}`, id);
+    },
+  },
+  'account reauth': {
+    positionals: ['<id>'], options: REAUTH_OPTIONS,
+    async run(context, args) {
+      const id = args.positional(0);
+      checkLoginOptions(args);
+      await context.withServices(async (services) => {
+        const account = findAccount(services, id);
+        if (account.provider === 'imap') throw usage('this account uses a password; run mailtrix account set-password');
+        refuseOthers(args, account.provider);
+        await withLogin(context, args, id, (login) => services.accounts.reauth(id, login));
+      });
+      context.done(`Account ${id} is logged in again.`);
     },
   },
   'account list': {
@@ -57,11 +57,11 @@ export const accountCommands: Record<string, Command> = {
     },
   },
   'account set-password': {
-    positionals: ['<id>'], options: PASSWORD,
+    positionals: ['<id>'], options: { 'password-stdin': { type: 'boolean' } },
     async run(context, args) {
       const id = args.positional(0);
       await context.withServices(async (services) => {
-        if (!services.accounts.list().some((a) => a.id === id)) throw new MailtrixError('not_found', 'no such account');
+        if (findAccount(services, id).provider !== 'imap') throw usage(`this account has no password; run mailtrix account reauth ${id}`);
         await services.accounts.setPassword(id, await context.secret(args.flag('password-stdin'), `New password for ${id}: `, '--password-stdin'));
       });
       context.done('Password changed.');
@@ -75,7 +75,7 @@ export const accountCommands: Record<string, Command> = {
     },
   },
   'account resume': change((services, args) => services.accounts.resume(args.positional(0)), ['<id>'], 'Account resumed.'),
-  'account remove': change((services, args) => services.accounts.remove(args.positional(0)), ['<id>'], 'Account removed, with its stored mail and its password.'),
+  'account remove': change((services, args) => services.accounts.remove(args.positional(0)), ['<id>'], 'Account removed, with its stored mail and its stored login.'),
   'account mailbox add': change((services, args) => services.accounts.addMailbox(args.positional(0), args.positional(1)), ['<id>', '<path>'], 'Mailbox added.'),
   'account mailbox remove': change((services, args) => services.accounts.removeMailbox(args.positional(0), args.positional(1)), ['<id>', '<path>'], 'Mailbox removed.'),
 };
@@ -91,29 +91,26 @@ export function change(call: (services: Services, args: Args) => void | Promise<
   };
 }
 
-function newAccount(args: Args): NewAccount {
-  const preset = args.text('preset');
-  if (preset !== undefined && preset !== 'icloud') throw usage('the only preset is icloud');
-  const defaults = preset ? ICLOUD_PRESET : null;
-  const id = args.required('id');
-  const address = args.required('address');
-  const host = args.text('host') ?? defaults?.host;
-  if (host === undefined) throw usage('missing option: --host or --preset');
-  const tlsMode = (args.text('tls') ?? defaults?.tlsMode ?? 'tls') as TlsMode;
-  const cert = args.text('trust-cert');
-  return {
-    id, address, host, tlsMode, username: args.text('username') ?? address,
-    port: args.number('port') ?? (args.text('tls') === undefined ? defaults?.port : undefined) ?? DEFAULT_PORTS[tlsMode] ?? DEFAULT_PORTS.tls,
-    ...given<Partial<NewAccount>>({
-      label: args.text('label'), mailboxes: args.list('mailbox'), trustedCertPem: cert === undefined ? undefined : readCertificate(cert),
-      trustedAuthservIds: args.list('trusted-authserv-id'), pollSeconds: args.number('poll-seconds'), egressPolicy: args.text('egress') as EgressPolicy | undefined, llmProfileId: args.text('llm'),
-    }),
-  };
+async function addImap(context: CommandContext, args: Args): Promise<string> {
+  const account = newImapAccount(args);
+  // Before the prompt, so that nobody types a password for nothing.
+  validAccount(account);
+  if (args.text('preset') === 'icloud') context.note('iCloud needs an app-specific password. Create one at account.apple.com under Sign-In and Security.');
+  const password = await context.secret(args.flag('password-stdin'), `Password for ${account.id}: `, '--password-stdin');
+  await context.withServices((services) => services.accounts.add(account, password));
+  return account.id;
 }
 
-function readCertificate(path: string): string {
-  try {
-    if (statSync(path).size <= MAX_CERT_BYTES) return readFileSync(path, 'utf8');
-  } catch { /* Reported below. */ }
-  throw usage('the certificate file cannot be read');
+async function addOAuth(context: CommandContext, args: Args, provider: OAuthProviderKind): Promise<string> {
+  const account = newOAuthAccount(args, provider);
+  checkLoginOptions(args);
+  validOAuthAccount(account);
+  await context.withServices((services) => withLogin(context, args, account.id, (login) => services.accounts.addOAuth(account, login)));
+  return account.id;
+}
+
+function findAccount(services: Services, id: string) {
+  const account = services.accounts.list().find((a) => a.id === id);
+  if (!account) throw new MailtrixError('not_found', 'no such account');
+  return account;
 }

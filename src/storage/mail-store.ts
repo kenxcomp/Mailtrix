@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { MailtrixError } from '../domain/errors.ts';
 import type { MessageMeta, ParsedMessage, SecuritySignals } from '../domain/types.ts';
 import { insertMessage } from './messages.ts';
-import { IS_VISIBLE_IN_MAILBOX } from './visibility.ts';
+import { oldestVisible } from './visibility.ts';
 import type { Owner, Writer } from './writer.ts';
 
 const LIVE_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -40,13 +40,7 @@ export class MailStore {
     return this.#db.prepare("SELECT 1 FROM mailbox_epochs WHERE mailbox_id = ? AND state = 'active'").get(mailboxId) !== undefined;
   }
 
-  /** Receive time of the oldest message that is visible through this mailbox. */
-  oldestVisible(mailboxId: number): number | null {
-    const row = this.#db.prepare(`SELECT min(m.received_at) AS at FROM messages m
-      WHERE m.id IN (SELECT l.message_id FROM message_locations l JOIN mailbox_epochs e ON e.id = l.epoch_id WHERE e.mailbox_id = ?)
-        AND ${IS_VISIBLE_IN_MAILBOX}`).get(mailboxId, mailboxId);
-    return (row?.['at'] ?? null) as number | null;
-  }
+  oldestVisible(mailboxId: number): number | null { return oldestVisible(this.#db, mailboxId); }
 
   /** Stores the epoch as `building` and makes it current. Every bound is fixed here. */
   startEpoch(owner: Owner, mailboxId: number, epoch: NewEpoch, now: number): Promise<Epoch> {

@@ -3,16 +3,18 @@ import { packageVersion } from '../app/version.ts';
 import { CLI_USAGE } from '../domain/contracts/cli.ts';
 import { Args, usage } from './args.ts';
 import { accountCommands } from './commands/account.ts';
+import { channelCommands } from './commands/channel.ts';
 import { daemonCommands } from './commands/daemon.ts';
 import { doctorCommand } from './commands/doctor.ts';
 import { llmCommands } from './commands/llm.ts';
 import { readCommands } from './commands/read.ts';
 import { rulebookCommands } from './commands/rulebook.ts';
+import { sectionCommands } from './commands/section.ts';
 import { CommandContext, type Command } from './context.ts';
 import { exitCodeOf } from './exit-code.ts';
 
 const COMMANDS: Readonly<Record<string, Command>> = {
-  ...accountCommands, ...llmCommands, ...rulebookCommands, ...readCommands, ...daemonCommands, doctor: doctorCommand,
+  ...accountCommands, ...llmCommands, ...rulebookCommands, ...channelCommands, ...sectionCommands, ...readCommands, ...daemonCommands, doctor: doctorCommand,
 };
 const LONGEST_NAME = 3;
 

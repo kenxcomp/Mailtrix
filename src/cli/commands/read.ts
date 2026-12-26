@@ -2,7 +2,7 @@ import type { Severity } from '../../domain/contracts/enums.ts';
 import type { ToolInput } from '../../domain/contracts/schemas.ts';
 import { given } from '../args.ts';
 import type { Command } from '../context.ts';
-import { digestText, messagesText, threadText } from '../format.ts';
+import { digestText, messagesText, subscriptionsText, threadText } from '../format.ts';
 
 const text = { type: 'string' } as const;
 const PAGE = { account: text, limit: text, cursor: text };
@@ -41,11 +41,19 @@ export const readCommands: Record<string, Command> = {
     },
   },
   digest: {
-    options: { date: text, account: text },
+    options: { date: text, account: text, section: text },
     run(context, args) {
-      const input = given<ToolInput<'get_digest'>>({ date: args.text('date'), account_id: args.text('account') });
+      const input = given<ToolInput<'get_digest'>>({ date: args.text('date'), account_id: args.text('account'), section: args.text('section') });
       const result = context.query((queries) => queries.get_digest(input));
       context.print(result, digestText(result));
+    },
+  },
+  subscriptions: {
+    options: { ...PAGE, section: text },
+    run(context, args) {
+      const input = given<ToolInput<'list_subscriptions'>>({ account_id: args.text('account'), section: args.text('section'), limit: args.number('limit'), cursor: args.text('cursor') });
+      const result = context.query((queries) => queries.list_subscriptions(input));
+      context.print(result, subscriptionsText(result));
     },
   },
 };

@@ -13,7 +13,8 @@ import { formatNotification } from '../../src/notify/format.ts';
 import { insertAccount, setStatus } from '../../src/storage/accounts.ts';
 import { openDatabase } from '../../src/storage/database.ts';
 import { MailStore } from '../../src/storage/mail-store.ts';
-import { insertAccountNotice, insertMessageNotification, NotificationStorage, recoverNotifications } from '../../src/storage/notification-store.ts';
+import { NotificationStorage } from '../../src/storage/notification-claim.ts';
+import { insertAccountNotices, insertMessageNotifications, recoverNotifications } from '../../src/storage/notification-store.ts';
 import { insertRule } from '../../src/storage/rulebook.ts';
 import { Writer } from '../../src/storage/writer.ts';
 import { applyRules } from '../../src/triage/rule-engine.ts';
@@ -36,7 +37,7 @@ async function setup(t: test.TestContext) {
   const writer = new Writer(db, () => {});
   const mail = new MailStore(db, writer);
   const epoch = await mail.startEpoch(owner, 1, { uidValidity: '1', lastUid: 0, backfillThrough: 0, since: 0 }, clock.now().getTime());
-  const store = new NotificationStorage(db, writer, () => clock.now(), (rules, subject) => applyRules(rules, subject).mute);
+  const store = new NotificationStorage(db, writer, () => clock.now(), (rules, subject, category) => applyRules(rules, subject, category).mute);
   const channel = new RecordingNotifier();
   const hook = { at: (_n: NotifyCheckpoint): void => {} };
   let uid = 0;
@@ -47,7 +48,7 @@ async function setup(t: test.TestContext) {
       contentKey: `k${uid}`, meta: { uid, size: 1, receivedAt: clock.now(), seen: options.seen ?? false, flagged: false }, inReplyTo: null, security: { level: 'none', codes: [], verifiedAuthentication: [] },
       parsed: { ...unreadableMessage(), subject: u(`s${uid}`), messageIdHeader: `<${uid}>`, references: options.thread ? [options.thread] : [] },
     } }]);
-    insertMessageNotification(db, { messageId: uid, channel: channel.id, severity, muted: false, stormExempt: options.exempt ?? false, now: clock.now().getTime() });
+    insertMessageNotifications(db, { messageId: uid, severity, muted: false, stormExempt: options.exempt ?? false, now: clock.now().getTime() });
     return uid;
   };
   const deliver = (signal = new AbortController().signal) => deliverDue({ store, channel, timeoutMs: 200, checkpoint: async (n) => hook.at(n) }, owner, signal);
@@ -57,10 +58,10 @@ async function setup(t: test.TestContext) {
 
 test('text: warnings, sound and one bounded line', () => {
   const base = { id: 1, key: 'k', accountId: 'a', accountLabel: 'Work', createdAt: new Date(0), kind: 'message', subject: 'Hi\nthere', fromName: 'Bob\u202e', fromAddress: 'b@x.test', summary: 'x'.repeat(900) } as const;
-  const n = formatNotification({ ...base, severity: 'urgent', level: 'high' });
+  const n = formatNotification({ ...base, severity: 'urgent', level: 'high' }, 'full');
   assert.ok(n.title.startsWith('⛔️ Dangerous: Bob (b@x.test)') && n.sound);
   assert.ok(n.body.startsWith('Hi there — xxx') && n.body.length <= 240);
-  assert.deepEqual([formatNotification({ ...base, severity: 'important', level: 'none' })].map((p) => [p.title, p.sound]), [['Bob', false]]);
+  assert.deepEqual([formatNotification({ ...base, severity: 'important', level: 'none' }, 'full')].map((p) => [p.title, p.sound]), [['Bob', false]]);
 });
 
 test('thread cooldown lets only a higher severity through', async (t) => {
@@ -156,11 +157,11 @@ test('an account notice is sent once per generation and only while it is true', 
   const { db, owner, deliver, rows, clock, channel } = await setup(t);
   const failed = { state: 'auth_failed', errorCode: 'auth_failed', failures: 1, nextAttemptAt: null, lastSuccessAt: null } as const;
   setStatus(db, 'a', failed);
-  insertAccountNotice(db, owner, channel.id, clock.now().getTime());
-  insertAccountNotice(db, owner, channel.id, clock.now().getTime());
+  insertAccountNotices(db, owner, clock.now().getTime());
+  insertAccountNotices(db, owner, clock.now().getTime());
   await deliver();
   assert.deepEqual([channel.delivered.length, channel.delivered[0]!.kind], [1, 'system']);
-  insertAccountNotice(db, { id: 'a', generation: 'older' }, channel.id, clock.now().getTime());
+  insertAccountNotices(db, { id: 'a', generation: 'older' }, clock.now().getTime());
   await deliver();
   assert.deepEqual(rows(), ['sent:null', 'suppressed:obsolete']);
 });

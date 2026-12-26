@@ -3,15 +3,16 @@ import { createLogger } from '../app/logger.ts';
 import { ensureHome } from '../app/paths.ts';
 import { createQueries, type Queries } from '../app/queries.ts';
 import { createServices, type Services } from '../app/services.ts';
-import { createKeychainStore } from '../credentials/keychain.ts';
+import { createKeychainStore, type KeychainOptions } from '../credentials/keychain.ts';
 import { createRedactor, type Redactor } from '../credentials/redactor.ts';
+import { watchCredentials } from '../credentials/watched-store.ts';
 import { systemClock } from '../domain/clock.ts';
 import { ENV } from '../domain/contracts/settings.ts';
 import type { CredentialStore, Logger } from '../domain/ports.ts';
 import type { Secret } from '../domain/secret.ts';
 import { openDatabase } from '../storage/database.ts';
 import type { Args, Options } from './args.ts';
-import { readSecret } from './secret-input.ts';
+import { askOptionalSecret, readSecret } from './secret-input.ts';
 
 /** What one command may use. Nothing is opened before the command asks for it. */
 export class CommandContext {
@@ -20,17 +21,19 @@ export class CommandContext {
   readonly redactor: Redactor = createRedactor();
   /** For the daemon. Other commands report on stdout and stderr themselves. */
   readonly logger: Logger = createLogger((line) => { process.stderr.write(`${line}\n`); }, this.redactor);
+  readonly keychain: KeychainOptions;
   readonly credentials: CredentialStore;
 
   constructor(env: NodeJS.ProcessEnv, json: boolean) {
     this.env = env;
     this.json = json;
-    const keychain = env[ENV.keychain];
-    this.credentials = this.#watched(createKeychainStore(keychain ? { keychainPath: keychain } : {}));
+    const keychainPath = env[ENV.keychain];
+    this.keychain = keychainPath ? { keychainPath } : {};
+    this.credentials = watchCredentials(createKeychainStore(this.keychain), this.redactor);
   }
 
   async withServices<T>(use: (services: Services) => T | Promise<T>): Promise<T> {
-    const services = createServices({ home: ensureHome(this.env), clock: systemClock, credentials: this.credentials });
+    const services = createServices({ home: ensureHome(this.env), clock: systemClock, credentials: this.credentials, redactor: this.redactor });
     try { return await use(services); } finally { services.close(); }
   }
 
@@ -45,24 +48,22 @@ export class CommandContext {
     return secret;
   }
 
+  async optionalSecret(prompt: string, stdinOption: string): Promise<Secret | null> {
+    const secret = await askOptionalSecret(prompt, stdinOption);
+    if (secret) this.redactor.register(secret);
+    return secret;
+  }
+
   /** Prints the JSON value with `--json`, otherwise the text. */
   print(value: unknown, text: string): void {
     process.stdout.write(this.json ? `${JSON.stringify(value)}\n` : text === '' ? '' : `${text}\n`);
   }
   /** The answer of a command that changed something. */
   done(text: string, id?: string): void { this.print({ ok: true, ...(id === undefined ? {} : { id }) }, text); }
-  /** Advice for people. Left out with `--json`, where stderr carries nothing but an error. */
+  /** What the user must see to go on, also with `--json`. */
+  progress(text: string): void { process.stderr.write(`${text}\n`); }
+  /** Advice for people. Left out with `--json`, where stderr carries nothing but an error and the progress of a login. */
   note(text: string): void { if (!this.json) process.stderr.write(`${text}\n`); }
-
-  /** Every secret that passes through is known to the redactor from then on. */
-  #watched(store: CredentialStore): CredentialStore {
-    return {
-      set: (ref, secret) => { this.redactor.register(secret); return store.set(ref, secret); },
-      setParts: (parts) => { for (const { secret } of parts) this.redactor.register(secret); return store.setParts(parts); },
-      get: async (ref) => { const secret = await store.get(ref); this.redactor.register(secret); return secret; },
-      delete: (ref) => store.delete(ref),
-    };
-  }
 }
 
 export interface Command {

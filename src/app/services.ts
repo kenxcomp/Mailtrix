@@ -17,6 +17,7 @@ import { prepareHome } from './paths.ts';
 import { rulebookService } from './rulebook-service.ts';
 import { sectionService } from './section-service.ts';
 import type { ServiceContext } from './service-context.ts';
+import { createTokenSource } from './token-source.ts';
 
 export interface NewAccount {
   id: string; address: string; host: string; port: number; tlsMode: TlsMode; username: string;
@@ -132,11 +133,14 @@ export function createServices(deps: ServiceDeps): Services {
   const home = prepareHome(deps.home);
   const db = openDatabase(home, 'readwrite');
   const logger = deps.logger ?? silentLogger;
-  const lifecycle = new CredentialLifecycle({
-    home, db, clock: deps.clock, credentials: deps.credentials, logger, actor: 'cli',
-    ...(deps.checkpoint ? { checkpoint: deps.checkpoint } : {}),
+  const { clock, credentials, checkpoint } = deps;
+  const http = deps.http ?? createHttpTransport();
+  const redactor = deps.redactor ?? createRedactor();
+  const lifecycle = new CredentialLifecycle({ home, db, clock, credentials, logger, actor: 'cli', ...(checkpoint ? { checkpoint } : {}) });
+  const tokens = createTokenSource({
+    home, db, clock, credentials, http, redactor, logger, actor: 'cli', checkpoint: (name) => (name === 'oauth.refresh_answered' ? undefined : checkpoint?.(name)),
   });
-  const context: ServiceContext = { db, lifecycle, credentials: deps.credentials, http: deps.http ?? createHttpTransport(), redactor: deps.redactor ?? createRedactor(), now: () => deps.clock.now().getTime() };
+  const context: ServiceContext = { home, db, lifecycle, credentials, http, redactor, tokens, clock, now: () => clock.now().getTime() };
   let open = true;
   return {
     accounts: accountService(context),

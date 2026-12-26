@@ -22,7 +22,7 @@ async function withEngine<T>(deps: EngineDeps, use: (engine: Engine) => Promise<
   const lock = tryLock(deps.home, HOME_FILES.daemonLock);
   if (!lock) throw new MailtrixError('daemon_running', 'a Mailtrix daemon or sync is already running for this home');
   try {
-    const engine = await createEngine(deps);
+    const engine = await createEngine({ ...deps, holdsDaemonLock: true });
     try { return await use(engine); } finally { await engine.stop(); }
   } finally {
     lock.release();

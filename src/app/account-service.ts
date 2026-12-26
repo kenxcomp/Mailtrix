@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { MailtrixError, notImplemented } from '../domain/errors.ts';
+import { MailtrixError } from '../domain/errors.ts';
 import { assertStorable } from '../credentials/keychain.ts';
 import type { AccountConfig } from '../domain/types.ts';
 import { createImapProvider } from '../providers/imap/provider.ts';
@@ -9,13 +9,17 @@ import {
 import { writeAudit } from '../storage/audit.ts';
 import { setRefState } from '../storage/credential-refs.ts';
 import { immediateBlocking } from '../storage/transaction.ts';
+import { removeAccount } from './account-removal.ts';
+import { createFeedProviders, REQUEST_TIMEOUT_MS } from './feed-sessions.ts';
+import { addOAuthAccount, reauthorizeAccount } from './oauth-account.ts';
 import { required, type ServiceContext } from './service-context.ts';
 import type { Services } from './services.ts';
 import { validAccount, validMailbox, validPolicy } from './validation.ts';
 
 const TEST_TIMEOUT_MS = 90_000;
 
-export function accountService({ db, lifecycle, credentials, now }: ServiceContext): Services['accounts'] {
+export function accountService(context: ServiceContext): Services['accounts'] {
+  const { db, lifecycle, credentials, now } = context;
   const account = (id: string): AccountConfig => required(getAccount(db, id), 'account');
   const audit = (event: Parameters<typeof writeAudit>[1]['event'], accountId: string, detail = {}) => writeAudit(db, { at: now(), actor: 'cli', event, accountId, detail });
 
@@ -35,12 +39,13 @@ export function accountService({ db, lifecycle, credentials, now }: ServiceConte
         if (config.llmProfileId !== null) audit('llm_profile.assigned', config.id, { profile: config.llmProfileId });
       }));
     },
-    async addOAuth() { notImplemented('OAuth login'); },
-    async reauth() { notImplemented('OAuth login'); },
+    addOAuth: (input, login) => addOAuthAccount(context, input, login),
+    reauth: (id, login) => reauthorizeAccount(context, id, login),
     list: () => listAccounts(db),
     async setPassword(id, password) {
       // Read before waiting for the lock: an account that is replaced meanwhile must not get this password.
       const seen = account(id);
+      if (seen.provider !== 'imap') throw new MailtrixError('invalid_input', 'this account has no password; run "mailtrix account reauth"');
       assertStorable(password);
       await lifecycle.exclusive((steps) => steps.store('imap', password, (ref) => {
         const current = getAccount(db, id);
@@ -69,28 +74,17 @@ export function accountService({ db, lifecycle, credentials, now }: ServiceConte
         audit('account.resumed', id);
       });
     },
-    async remove(id) {
-      const seen = account(id);
-      await lifecycle.exclusive((steps) => steps.release(() => {
-        const current = account(id);
-        if (current.generation !== seen.generation) throw new MailtrixError('conflict', 'the account changed while it was being removed');
-        db.prepare('DELETE FROM accounts WHERE id = ?').run(id);
-        setRefState(db, current.credentialRef, 'deleting', now());
-        audit('account.removed', id);
-      }));
-    },
+    remove: (id) => removeAccount(context, id),
     addMailbox(id, path) {
-      const valid = validMailbox(path);
       immediateBlocking(db, () => {
-        account(id);
+        const valid = validMailbox(path, account(id).provider);
         if (listMailboxPaths(db, id).includes(valid)) throw new MailtrixError('conflict', 'the mailbox is already part of the account');
         db.prepare('INSERT INTO mailboxes (account_id, path) VALUES (?, ?)').run(id, valid);
       });
     },
     removeMailbox(id, path) {
-      const valid = validMailbox(path);
       immediateBlocking(db, () => {
-        account(id);
+        const valid = validMailbox(path, account(id).provider);
         if (db.prepare('DELETE FROM mailboxes WHERE account_id = ? AND path = ?').run(id, valid).changes === 0) {
           throw new MailtrixError('not_found', 'the mailbox is not part of the account');
         }
@@ -98,8 +92,13 @@ export function accountService({ db, lifecycle, credentials, now }: ServiceConte
     },
     async test(id) {
       const config = account(id);
-      if (config.provider !== 'imap') notImplemented('OAuth account test');
       const paths = listMailboxPaths(db, id);
+      if (config.provider !== 'imap') {
+        const { adapter } = createFeedProviders({ http: context.http, clock: context.clock, timeoutMs: REQUEST_TIMEOUT_MS })[config.provider];
+        const session = adapter.connect(config, context.tokens.forAccount(config), AbortSignal.timeout(TEST_TIMEOUT_MS));
+        for (const path of paths) await session.resolveMailbox(path);
+        return;
+      }
       const password = await credentials.get(config.credentialRef);
       const session = await createImapProvider().connect(config, password, AbortSignal.timeout(TEST_TIMEOUT_MS));
       try {

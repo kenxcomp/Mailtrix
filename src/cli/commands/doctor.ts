@@ -4,12 +4,19 @@ import { join } from 'node:path';
 import { toSafeResult } from '../../app/error-result.ts';
 import { isLocked } from '../../app/lock.ts';
 import { assertSafeHome, resolveHome } from '../../app/paths.ts';
+import { loadChannelSecret } from '../../app/channel-loader.ts';
+import { loadBundle } from '../../app/token-bundle.ts';
+import { keychainState } from '../../credentials/keychain.ts';
 import { installedNode, nodeWorks } from '../../daemon/launch-agent.ts';
 import { EXIT_CODES } from '../../domain/contracts/enums.ts';
+import { LIMITS } from '../../domain/contracts/limits.ts';
 import { HOME_FILES } from '../../domain/contracts/settings.ts';
 import { getStatus, listAccounts, listProfiles } from '../../storage/accounts.ts';
+import { backupDate } from '../../storage/backup.ts';
+import { lastResult, listChannels } from '../../storage/channel-store.ts';
 import { inspectDatabase } from '../../storage/database.ts';
 import type { Command, CommandContext } from '../context.ts';
+import { time } from '../format.ts';
 
 interface Check { name: string; ok: boolean; detail: string }
 
@@ -23,7 +30,7 @@ export const doctorCommand: Command = {
       let db: DatabaseSync | null = null;
       try {
         db = inspectDatabase(home);
-        checks.push({ name: 'database', ok: true, detail: 'schema is up to date' }, await checkKeychain(context, db));
+        checks.push({ name: 'database', ok: true, detail: 'schema is up to date' }, await checkKeychain(context, db), ...checkChannels(db));
         accounts.push(...checkAccounts(db));
       } catch (error) {
         checks.push({ name: 'database', ok: false, detail: describe(error) });
@@ -33,7 +40,7 @@ export const doctorCommand: Command = {
     } else {
       checks.push({ name: 'database', ok: true, detail: 'not set up yet' });
     }
-    checks.push({ name: 'daemon', ok: true, detail: isLocked(home, HOME_FILES.daemonLock) ? 'running' : 'not running' }, await checkLaunchAgent(context.env));
+    checks.push(checkBackup(home), { name: 'daemon', ok: true, detail: isLocked(home, HOME_FILES.daemonLock) ? 'running' : 'not running' }, await checkLaunchAgent(context.env));
 
     const all = [...checks, ...accounts];
     context.print({ ok: all.every((c) => c.ok), checks: all }, all.map((c) => `${c.ok ? 'ok     ' : 'PROBLEM'}  ${c.name}: ${c.detail}`).join('\n'));
@@ -59,15 +66,33 @@ function checkHome(home: string): Check {
   }
 }
 
-async function checkKeychain({ credentials }: CommandContext, db: DatabaseSync): Promise<Check> {
+/** The state of the keychain, and every stored login, key and channel secret, read like the daemon reads them. */
+async function checkKeychain({ credentials, redactor, keychain }: CommandContext, db: DatabaseSync): Promise<Check> {
+  const deps = { db, credentials, redactor };
+  const reads: [name: string, read: () => Promise<unknown>][] = [
+    ...listAccounts(db).map((a): [string, () => Promise<unknown>] => [a.id, () => (a.provider === 'imap' ? credentials.get(a.credentialRef) : loadBundle(deps, a))]),
+    ...listProfiles(db).flatMap(({ id, credentialRef: ref }): [string, () => Promise<unknown>][] => (ref === null ? [] : [[id, () => credentials.get(ref)]])),
+    ...listChannels(db).filter((c) => c.kind !== 'native').map((c): [string, () => Promise<unknown>] => [`channel ${c.id}`, () => loadChannelSecret(deps, c)]),
+  ];
+  const state = await keychainState(keychain).catch((error: unknown) => describe(error));
   const problems: string[] = [];
-  let count = 0;
-  for (const { id, credentialRef } of [...listAccounts(db), ...listProfiles(db)]) {
-    if (credentialRef === null) continue;
-    count += 1;
-    try { await credentials.get(credentialRef); } catch (error) { problems.push(`${id}: ${toSafeResult(error).code}`); }
+  for (const [name, read] of reads) {
+    try { await read(); } catch (error) { problems.push(`${name}: ${toSafeResult(error).code}`); }
   }
-  return { name: 'keychain', ok: problems.length === 0, detail: problems.join('; ') || `${count} items readable` };
+  return { name: 'keychain', ok: problems.length === 0, detail: [state, ...(problems.length > 0 ? problems : [`${reads.length} items readable`])].join('; ') };
+}
+
+function checkChannels(db: DatabaseSync): Check[] {
+  return listChannels(db).map(({ id, enabled }) => {
+    const last = lastResult(db, id);
+    const result = last === null ? 'nothing delivered yet' : last.state === 'sent' ? 'the last delivery worked' : `the last delivery failed (${last.reason ?? 'unknown'})`;
+    return { name: `channel ${id}`, ok: last?.state !== 'failed', detail: enabled ? result : `disabled, ${result}` };
+  });
+}
+
+function checkBackup(home: string): Check {
+  const written = backupDate(home);
+  return { name: 'backup', ok: true, detail: written === null ? 'none' : `from before the upgrade, written ${time(written.getTime())}, kept until ${time(written.getTime() + LIMITS.backupKeepMs)}` };
 }
 
 function checkAccounts(db: DatabaseSync): Check[] {

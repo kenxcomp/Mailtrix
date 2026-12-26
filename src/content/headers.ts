@@ -4,6 +4,7 @@ import type { UntrustedText } from '../domain/text.ts';
 import type { AuthenticationResultsHeader, ParsedMessage } from '../domain/types.ts';
 import { sanitize, singleLine } from './boundary.ts';
 import type { ParsedMail } from './message.ts';
+import { readPriority } from './priority.ts';
 
 const MAX_ADDRESSES = 200;
 const MAX_ADDRESS_CHARS = 1000;
@@ -13,7 +14,7 @@ const MAX_ID_CHARS = 998;
 const MAX_AUTH_HEADERS = 50;
 
 type HeaderFields = Pick<ParsedMail, 'messageIdHeader' | 'references' | 'inReplyTo' | 'subject' | 'fromName' | 'fromAddress' | 'replyToAddress'
-  | 'to' | 'cc' | 'sentAt' | 'authenticationResults' | 'list' | 'isBulk'>;
+  | 'to' | 'cc' | 'sentAt' | 'authenticationResults' | 'list' | 'isBulk' | 'priority'>;
 
 /** `decoded` has decoded words and parsed addresses, `lines` the raw header lines, topmost first. */
 export function readHeaders(decoded: Headers, lines: HeaderLines): HeaderFields {
@@ -38,7 +39,7 @@ export function readHeaders(decoded: Headers, lines: HeaderLines): HeaderFields 
     sentAt: readDate(raw('date')[0]),
     authenticationResults: raw('authentication-results').slice(0, MAX_AUTH_HEADERS).map(readAuthenticationResults),
     list: isBulk ? readList(raw('list-id')[0], raw('list-unsubscribe').length > 0, decoded, fromAddress, fromName) : null,
-    isBulk,
+    isBulk, priority: readPriority(raw),
   };
 }
 
