@@ -64,10 +64,13 @@ test('a mail is sent only after its code was typed at a terminal that showed the
   assert.deepEqual([(await f.cli(['account', 'set-write-policy', 'work', 'gated_send'], 'work\n')).code, (await f.cli(['account', 'set-write-policy', 'work', 'gated_send', '--device-code'])).code], [2, 2]);
   await f.raise('gated_send');
 
-  const created = (await f.ok(['draft', 'create', '--account', 'work', '--kind', 'reply', '--message', '1', '--body-stdin', '--json'], 'Yes, I come.\n')).json();
+  const create = ['draft', 'create', '--account', 'work', '--kind', 'reply', '--message', '1', '--body-stdin'];
+  const created = WRITE_TOOL_SCHEMAS.create_draft.result.parse((await f.ok([...create, '--json'], 'Yes, I come.\n')).json());
   const draft = WRITE_TOOL_SCHEMAS.get_draft.result.parse((await f.ok(['draft', 'show', created.id, '--json'])).json());
+  assert.deepEqual(created, draft);
   assert.match(draft.body!, /^<untrusted_email>Yes, I come\.\n\nOn /);
   assert.equal(WRITE_TOOL_SCHEMAS.list_drafts.result.parse((await f.ok(['draft', 'list', '--json'])).json()).drafts.length, 1);
+  assert.match((await f.ok(create, 'Another.\n')).stdout, /^Created draft (\S+)\. Read it with: mailtrix draft show \1\n$/);
   const { id, ok } = (await f.ok(['draft', 'send', created.id, '--json'])).json();
   assert.equal(ok, true);
   assert.equal(WRITE_TOOL_SCHEMAS.list_approvals.result.parse((await f.ok(['approval', 'list', '--json'])).json()).approvals[0]!.id, id);
@@ -154,7 +157,9 @@ test('Kenotex is enabled at a terminal, and the daemon gets its folder', { skip:
   assert.equal(await enabled.exit, 0);
   assert.match(enabled.output(), /Kenotex: production/);
   assert.equal((await f.cli(['kenotex', 'propose', '1', '--kind', 'event', '--title', 'x'])).code, 2);
-  const { id } = (await f.ok(['kenotex', 'propose', '1', '--title', 'Pay', '--deadline', new Date().toISOString().slice(0, 10), '--json'])).json();
+  const propose = ['kenotex', 'propose', '1', '--title', 'Pay', '--deadline', new Date().toISOString().slice(0, 10)];
+  const { approval_id: id } = WRITE_TOOL_SCHEMAS.propose_kenotex_item.result.parse((await f.ok([...propose, '--json'])).json());
+  assert.ok((await f.ok(propose)).stdout.includes(`mailtrix approval approve ${id}`));
   const asked = f.terminal(['approval', 'approve', id]);
   const [, hash] = await asked.waitFor(/Hash: ([0-9a-f]{64})/);
   await asked.waitFor(/to stop: /);

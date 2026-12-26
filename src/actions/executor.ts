@@ -7,7 +7,7 @@ import type { ActionResult, Dispatch, MailWriter, MailWriterFactory, SendResult 
 import type { AccountConfig, WriteSettings } from '../domain/types.ts';
 import { buildMime } from '../mime/build.ts';
 import type { AuditActor, AuditDetail } from '../storage/audit.ts';
-import { audit, endOperation, failOperation, getOperation, stateOf } from '../storage/operations.ts';
+import { audit, endOperation, failOperation, getOperation, isEndLogged, stateOf } from '../storage/operations.ts';
 import { immediateWithRetry } from '../storage/transaction.ts';
 import { DispatchRefused, dispatchNow, type Claimed } from './dispatch.ts';
 import { PartialChange, type KenotexItems } from './ports.ts';
@@ -126,7 +126,10 @@ async function deliver(writer: MailWriter, { content, recipients, subject, folde
   return { outcome: 'done', detail: { refused_recipients: sent.refusedRecipients.length, sent_copy: sent.sentCopy }, sent };
 }
 
-/** Stores the end under the same claim. A row that somebody else has ended keeps that end, and only the log learns what happened. */
+/**
+ * Stores the end under the same claim. A row that somebody else has ended keeps that end, and only the log learns what happened.
+ * A refusal adds nothing to an end that is in the log already. A row that went with its account may have none there yet.
+ */
 async function finish(deps: ExecutorDeps, { op }: Claimed, end: End, about: AuditDetail): Promise<Execution> {
   const { db, actor } = deps;
   const error = 'error' in end ? end.error : null;
@@ -139,7 +142,7 @@ async function finish(deps: ExecutorDeps, { op }: Claimed, end: End, about: Audi
     const row = getOperation(db, op.id);
     if (refused) audit(db, actor, 'operation.refused', op, now, own, detail);
     if (row?.state !== 'running' || row.claim !== op.claim) {
-      if (!refused) audit(db, actor, 'operation.finished', op, now, own, { ...detail, late: true });
+      if (!refused || (!row && !isEndLogged(db, op.id))) audit(db, actor, 'operation.finished', op, now, own, { ...detail, late: true });
       return row && { state: row.state, outcome: row.outcome };
     }
     if (error) failOperation(db, actor, row, error.code, now, deps.retryAt?.(error, row.attempts) ?? null, detail);

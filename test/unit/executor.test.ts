@@ -13,7 +13,7 @@ import { getAccount, insertAccount } from '../../src/storage/accounts.ts';
 import { approveRequest, getRequest, insertRequest } from '../../src/storage/approvals.ts';
 import { verifyChain } from '../../src/storage/audit.ts';
 import { openDatabase } from '../../src/storage/database.ts';
-import { getOperation, queueOperation, startApproved, type Operation } from '../../src/storage/operations.ts';
+import { endOperationsAbove, getOperation, queueOperation, startApproved, type Operation } from '../../src/storage/operations.ts';
 import { authorizeRule, insertRule } from '../../src/storage/rulebook.ts';
 import { immediate } from '../../src/storage/transaction.ts';
 import { readWriteSettings } from '../../src/storage/write-settings.ts';
@@ -123,6 +123,23 @@ test('an end made by somebody else stands, and only the log learns what really h
   assert.deepEqual([late.outcome, log().at(-1)], ['unknown', 'operation.finished done']);
   const gone = await run(approved(), once, { checkpoint: async (name) => { if (name === 'operation.answered') db.exec("DELETE FROM accounts WHERE id = 'a'"); } });
   assert.deepEqual([gone.outcome, log().at(-1)], ['done', 'operation.finished done']);
+});
+
+test('an approved operation that is stopped because its account is gone still has one end in the log', async (t) => {
+  const { approved, run, db, log, rows, changes } = setup(t);
+  const made = approved();
+  const result = await run(made, once, { checkpoint: async (name) => { if (name === 'operation.before_dispatch') db.exec("DELETE FROM accounts WHERE id = 'a'"); } });
+  assert.deepEqual([result.state, result.outcome, changes()], ['failed', 'failed:conflict', 0]);
+  assert.deepEqual(log(), ['operation.refused failed:conflict', 'operation.finished failed:conflict']);
+  assert.deepEqual(rows("SELECT account_id, approval_id FROM audit_log WHERE event = 'operation.finished'"), [`a ${made.op.approvalId}`]);
+  assert.equal(verifyChain(db).brokenAt, null);
+});
+
+test('an end that was logged before the account went is not logged again', async (t) => {
+  const { approved, run, db, log, changes } = setup(t);
+  const withdraw = () => { endOperationsAbove(db, 'a', 'read_only', NOW); db.exec("DELETE FROM accounts WHERE id = 'a'"); };
+  await run(approved(), once, { checkpoint: async (name) => { if (name === 'operation.before_dispatch') withdraw(); } });
+  assert.deepEqual([changes(), log()], [0, ['operation.finished failed:write_not_allowed', 'operation.refused failed:conflict']]);
 });
 
 test('a process that dies at a checkpoint sends and stores nothing more', async (t) => {

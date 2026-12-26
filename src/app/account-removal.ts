@@ -4,6 +4,7 @@ import { writeAudit } from '../storage/audit.ts';
 import { deleteBackupOf } from '../storage/backup.ts';
 import { dropAccountFromChannels } from '../storage/channel-store.ts';
 import { setRefState } from '../storage/credential-refs.ts';
+import { endExpiredClaims } from '../storage/operations.ts';
 import { required, type ServiceContext } from './service-context.ts';
 
 /**
@@ -23,6 +24,8 @@ export async function removeAccount({ db, home, lifecycle, now }: ServiceContext
     await steps.release(() => {
       const { credentialRef } = unchanged();
       dropAccountFromChannels(db, id);
+      // Their process is gone, and with the rows nobody could write the end any more. An executor within its claim writes its own.
+      endExpiredClaims(db, 'cli', id, now(), () => null);
       db.prepare('DELETE FROM accounts WHERE id = ?').run(id);
       setRefState(db, credentialRef, 'deleting', now());
       writeAudit(db, { at: now(), actor: 'cli', event: 'account.removed', accountId: id, detail: {} });

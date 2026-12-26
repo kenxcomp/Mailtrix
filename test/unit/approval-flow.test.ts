@@ -4,11 +4,12 @@ import type { OAuthLogin } from '../../src/app/login.ts';
 import { createRequestTools } from '../../src/app/request-tools.ts';
 import { createServices } from '../../src/app/services.ts';
 import type { ApprovalPreview } from '../../src/app/write-services.ts';
+import { LIMITS } from '../../src/domain/contracts/limits.ts';
 import type { MailtrixError } from '../../src/domain/errors.ts';
 import { openRequestWriter } from '../../src/storage/request-writer.ts';
 import type { FakeOAuth } from '../support/fake-oauth.ts';
 import { mail } from '../support/mail.ts';
-import { gmailHome, graphHome, type testHome } from './support.ts';
+import { gmailHome, graphHome, imapHome, type testHome } from './support.ts';
 
 const code = async ({ payloadSha256 }: ApprovalPreview) => payloadSha256.slice(0, 6);
 const offer = () => mail({ from: 'Ann <ann@shop.test>', subject: 'Offer', text: 'Can you come?' });
@@ -63,4 +64,45 @@ test('Graph: a mail is sent and one is erased, each once, and nothing repeats th
   await engine.runOnce({ force: true });
   assert.deepEqual([f.graph.sent.length, f.graph.messages.has(original.id)], [1, false]);
   assert.equal(verify().ok, true);
+});
+
+test('Gmail: approvals and account tests of one instance share the quota of the account', async (t) => {
+  const f = await gmailHome(t);
+  await ready(t, f, f.oauth, f.gmail.address);
+  await f.clock.advance(60_000);
+  const waits: number[] = [];
+  const sleep = f.clock.sleep.bind(f.clock);
+  let waiting = () => {};
+  f.clock.sleep = (ms, signal) => { waits.push(ms); const pending = sleep(ms, signal); waiting(); return pending; };
+  for (let sent = 0; sent < LIMITS.gmailUnitsPerMinute / 100; sent += 1) {
+    const draft = await f.services.drafts.create({ accountId: 'a', kind: 'new', to: ['ann@shop.test'], subject: `Mail ${sent}`, body: 'Hello' });
+    assert.equal((await f.services.approvals.approve(f.services.drafts.send(draft.id).approvalId, code)).outcome, 'done');
+  }
+  assert.deepEqual(waits, []);
+  const slept = new Promise<void>((resolve) => { waiting = resolve; });
+  const testing = f.services.accounts.test('a');
+  await Promise.race([slept, testing]);
+  assert.deepEqual(waits, [60_000]);
+  await f.clock.advance(60_000);
+  await testing;
+});
+
+test('removing an account ends in the log what a dead process has left', async (t) => {
+  const f = await imapHome(t, { extensions: ['MOVE', 'UIDPLUS'] });
+  f.receive({ from: 'Ann <ann@shop.test>', subject: 'Offer' });
+  f.server.mailbox('Old');
+  await f.services.accounts.setWritePolicy('a', 'triage_actions', { confirm: async () => 'a' });
+  await f.services.accounts.setFolder('a', 'archive', 'Old');
+  await (await f.engine()).runOnce({ force: true });
+  const ids: string[] = [];
+  for (const [at, request] of [['operation.before_dispatch', f.services.mail.archive('1')], ['operation.dispatched', f.services.mail.label('1', 'later')]] as const) {
+    const dying = createServices({ home: f.home, clock: f.clock, credentials: f.credentials, http: f.net.transport, checkpoint: (name) => { if (name === at) throw new Error('killed'); } });
+    t.after(() => dying.close());
+    await assert.rejects(dying.approvals.approve(request.approvalId, code), /killed/);
+    ids.push(request.approvalId);
+  }
+  await f.clock.advance(LIMITS.operationClaimMs);
+  await f.services.accounts.remove('a');
+  assert.deepEqual(f.rows("SELECT account_id, message_id, approval_id, outcome FROM audit_log WHERE event = 'operation.finished' ORDER BY id"), [`a 1 ${ids[0]} failed:timeout`, `a 1 ${ids[1]} unknown`]);
+  assert.equal(f.services.audit.verify().ok, true);
 });

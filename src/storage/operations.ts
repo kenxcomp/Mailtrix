@@ -69,6 +69,11 @@ export function audit(db: DatabaseSync, actor: AuditActor, event: OperationEvent
 
 export const stateOf = (outcome: OperationOutcome): OperationState => OPERATION_OUTCOMES[outcome as keyof typeof OPERATION_OUTCOMES] ?? 'failed';
 
+/** Whether the log has the end of this operation, also when the row went with its account. Ids are never used again. */
+export function isEndLogged(db: DatabaseSync, id: number): boolean {
+  return db.prepare("SELECT 1 FROM audit_log WHERE event = 'operation.finished' AND json_extract(detail_json, '$.operation') = ? LIMIT 1").get(id) !== undefined;
+}
+
 /** The end is final. The caller knows that the row is still open. */
 export function endOperation(db: DatabaseSync, actor: AuditActor, op: Operation, outcome: OperationOutcome, now: number, detail: AuditDetail = {}): void {
   db.prepare('UPDATE operations SET state = ?, outcome = ?, finished_at = ? WHERE id = ?').run(stateOf(outcome), outcome, now, op.id);

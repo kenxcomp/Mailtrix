@@ -6,6 +6,7 @@ import type { Clock, CredentialStore, HttpTransport, Logger } from '../domain/po
 import type { Secret } from '../domain/secret.ts';
 import type { SpecialFolder, WritePolicy } from '../domain/contracts/writes.ts';
 import type { AccountConfig, ChannelConfig, DigestSection, EngineTimings, LlmProfile, WriteSettings } from '../domain/types.ts';
+import { GmailPacers } from '../providers/gmail/pacing.ts';
 import { openDatabase } from '../storage/database.ts';
 import { accountService } from './account-service.ts';
 import { approvalService } from './approval-service.ts';
@@ -176,7 +177,7 @@ export function createServices(deps: ServiceDeps): Services {
     home, db, clock, credentials, http, redactor, logger, actor: 'cli', checkpoint: (name) => (name === 'oauth.refresh_answered' ? undefined : checkpoint?.(name)),
   });
   const context: ServiceContext = {
-    home, db, lifecycle, credentials, http, redactor, tokens, clock, now: () => clock.now().getTime(),
+    home, db, lifecycle, credentials, http, redactor, tokens, clock, now: () => clock.now().getTime(), pacers: new GmailPacers(clock),
     timings: deps.timings ?? {}, kenotexDir: deps.kenotexDir ?? null, checkpoint: async (name) => { await checkpoint?.(name); },
   };
   let open = true;
