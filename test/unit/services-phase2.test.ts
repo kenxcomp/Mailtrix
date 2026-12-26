@@ -12,7 +12,7 @@ import { FakeGraph } from '../support/fake-graph.ts';
 import { FakeImapServer } from '../support/fake-imap.ts';
 import { FakeOAuth } from '../support/fake-oauth.ts';
 import { mail } from '../support/mail.ts';
-import { testHome } from './support.ts';
+import { gmailHome, graphHome, testHome } from './support.ts';
 
 test('an IMAP, a Gmail and an Outlook account in one engine show the same mail the same way', async (t) => {
   const f = testHome(t);
@@ -65,4 +65,16 @@ test('an IMAP, a Gmail and an Outlook account in one engine show the same mail t
 
   const stored = readdirSync(f.home).map((name) => readFileSync(join(f.home, name), 'latin1')).join('');
   for (const secret of [google.clientSecret!, 'canary-signing-secret', WEBHOOK_URL, imap.password]) assert.ok(!stored.includes(secret));
+});
+
+test('the test of an account without mailboxes still needs a working login', async (t) => {
+  for (const [f, address] of [[await gmailHome(t), 'user@gmail.test'], [await graphHome(t), 'user@outlook.test']] as const) {
+    f.services.accounts.removeMailbox('a', 'INBOX');
+    await f.services.accounts.test('a');
+    f.oauth.revoke(address);
+    await f.clock.jump(60 * 60_000);
+    await assert.rejects(f.services.accounts.test('a'), { code: 'auth_failed' });
+    f.credentials.items.clear();
+    await assert.rejects(f.services.accounts.test('a'), { code: 'credential_missing' });
+  }
 });

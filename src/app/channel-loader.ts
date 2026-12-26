@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { readBundle } from '../credentials/bundle.ts';
 import type { Redactor } from '../credentials/redactor.ts';
-import { channelSecretSchemas, type TelegramSecret, type UrlSecret } from '../domain/contracts/oauth.ts';
+import { channelSecretSchemas, FEISHU_PATH_PREFIX, type TelegramSecret, type UrlSecret } from '../domain/contracts/oauth.ts';
 import { MailtrixError } from '../domain/errors.ts';
 import type { CredentialStore } from '../domain/ports.ts';
 import { Secret } from '../domain/secret.ts';
@@ -31,5 +31,7 @@ export function registerChannelSecret(redactor: Redactor, channelId: string, sec
   // The secret part of the address, for a text that names only the path.
   const { pathname, search } = new URL(secret.url);
   if (pathname.length + search.length >= MIN_PATH_CHARS) register('path', pathname + search);
+  const token = pathname.startsWith(FEISHU_PATH_PREFIX) ? pathname.slice(FEISHU_PATH_PREFIX.length) : '';
+  if (token.length >= MIN_PATH_CHARS) register('token', token);
   if (secret.secret !== undefined) register('secret', secret.secret);
 }

@@ -73,6 +73,13 @@ export class AccountWorker {
     return status.nextAttemptAt ?? this.#nextPollAt;
   }
 
+  /** The report of an account whose server asked to wait and is not to be reached before that time, or null. */
+  heldBack(): AccountCycleReport | null {
+    const { errorCode, retryAfterUntil } = getStatus(this.#context.db, this.owner.id);
+    if (!retryAfterUntil || retryAfterUntil <= this.#context.clock.now().getTime()) return null;
+    return { accountId: this.owner.id, ok: false, errorCode: (errorCode ?? 'rate_limited') as ErrorCode, stored: 0 };
+  }
+
   /** Syncs until caught up. A call during a running sync joins it, so cycles of one account never overlap. */
   sync(): Promise<AccountCycleReport> {
     return this.#running ??= this.#sync().finally(() => { this.#running = null; });

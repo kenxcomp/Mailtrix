@@ -22,6 +22,8 @@ export async function deviceCodeLogin(deps: OAuthDeps, client: OAuthClient, prom
   const { device_code: deviceCode, user_code: userCode, expires_in: expiresIn } = start.data;
   redactor.register(new Secret(deviceCode), `${client.slot}:device_code`);
   const verificationUri = checkedAddress(start.data.verification_uri);
+  // Whoever sees the device code can finish the login, and both texts are printed.
+  if ([userCode, verificationUri].some((shown) => redactor.redact(shown) !== shown)) throw new MailtrixError('oauth_failed', 'the login service gave an unexpected answer');
   const deadline = clock.now().getTime() + Math.min(expiresIn * 1000, LIMITS.deviceCodeWaitMs);
   prompt({ kind: 'device_code', userCode, verificationUri, expiresAt: new Date(deadline) });
 

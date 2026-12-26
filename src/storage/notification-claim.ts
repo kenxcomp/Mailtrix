@@ -56,7 +56,7 @@ export class NotificationStorage {
       if (row['kind'] === 'system') {
         const state = this.#db.prepare('SELECT state FROM account_status WHERE account_id = ?').get(owner.id)?.['state'];
         if (common.key !== authKey(owner) + channelId || (state !== 'auth_failed' && state !== 'credential_missing')) return suppress('obsolete');
-        return take({ ...common, kind: 'system', problem: state, provider: row['provider'] as 'imap' | OAuthProviderKind });
+        return take({ ...common, key: this.#noticeId(owner.id, common.key), kind: 'system', problem: state, provider: row['provider'] as 'imap' | OAuthProviderKind });
       }
 
       const messageId = Number(row['message_id']);
@@ -134,6 +134,12 @@ export class NotificationStorage {
   nextDue(accountId: string, channelId: string): number | null {
     return (this.#db.prepare("SELECT min(coalesce(not_before, 0)) AS at FROM notifications WHERE account_id = ? AND channel = ? AND state = 'pending'")
       .get(accountId, channelId)?.['at'] ?? null) as number | null;
+  }
+
+  /** Every failure of one generation has an id of its own, because a receiver may drop one that it knows already. */
+  #noticeId(accountId: string, key: string): string {
+    const earlier = Number(this.#db.prepare("SELECT count(*) AS n FROM notifications WHERE account_id = ?1 AND kind = 'system' AND substr(dedup_key, 1, length(?2) + 1) = ?2 || ':'").get(accountId, key)!['n']);
+    return earlier === 0 ? key : `${key}:${earlier + 1}`;
   }
 
   /** The row, unless a command withdrew it meanwhile. What ends later must not change it any more. */

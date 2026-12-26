@@ -110,9 +110,10 @@ export class FeedStorage {
       this.#writeState(epoch.id, id, 'stored', state);
       this.#writeFlags(epoch.id, Number(row['uid']), state);
     } else {
+      const wanted = wasAccepted(row) || state.receivedAt.getTime() >= epoch.since || this.#messageId(epoch, id) !== null;
       // Not remembered at all: a folder may hold many years of mail.
-      if (!row && state.receivedAt.getTime() < epoch.since && this.#messageId(epoch, id) === null) return false;
-      this.#writeState(epoch.id, id, 'pending', state);
+      if (!wanted && !row) return false;
+      this.#writeState(epoch.id, id, wanted ? 'pending' : 'skipped', state);
     }
     if (!again) this.#sql('UPDATE remote_items SET round = ?, position = ? WHERE epoch_id = ? AND remote_id = ?').run(epoch.round, position, epoch.id, id);
     return !again;
@@ -138,20 +139,21 @@ export class FeedStorage {
     return this.#writer.run(owner, () => {
       const epochs = this.#epochs(owner.id);
       const names = (epoch: Epoch) => state !== null && state.mailboxIds.includes(epoch.remoteMailboxId);
-      const rows = new Map(epochs.map((epoch) => [epoch.id, this.#sql('SELECT uid, state FROM remote_items WHERE epoch_id = ? AND remote_id = ?').get(epoch.id, remoteId)]));
+      const rows = new Map(epochs.map((epoch) => [epoch.id, this.#sql('SELECT uid, state, received_at FROM remote_items WHERE epoch_id = ? AND remote_id = ?').get(epoch.id, remoteId)]));
       const located = (epoch: Epoch) => { const row = rows.get(epoch.id); return row !== undefined && this.#isLocated(epoch.id, Number(row['uid'])); };
       const known = epochs[0] ? this.#messageId(epochs[0], remoteId) !== null : false;
-      // Moved from a mailbox where it is visible to the one where it had been skipped: it must not disappear.
-      const loses = known && epochs.some(located) && !epochs.some((epoch) => names(epoch) && rows.get(epoch.id)?.['state'] !== 'skipped');
+      // It was loaded from another mailbox and is now only in the one where it had been skipped: it must not disappear.
+      const loses = known && !epochs.some((epoch) => names(epoch) && rows.get(epoch.id)?.['state'] !== 'skipped');
       for (const epoch of epochs) {
         const row = rows.get(epoch.id);
         if (!state || !names(epoch)) {
-          if (row) this.#sql("UPDATE remote_items SET state = 'absent' WHERE epoch_id = ? AND remote_id = ?").run(epoch.id, remoteId);
+          // A skipped one is not loaded either when it comes back.
+          if (row && row['state'] !== 'skipped') this.#sql("UPDATE remote_items SET state = 'absent' WHERE epoch_id = ? AND remote_id = ?").run(epoch.id, remoteId);
         } else if (located(epoch)) {
           this.#writeState(epoch.id, remoteId, 'stored', state);
           this.#writeFlags(epoch.id, Number(row!['uid']), state);
         } else if (row?.['state'] !== 'skipped' || loses) {
-          const wanted = known || state.receivedAt.getTime() >= epoch.since;
+          const wanted = known || wasAccepted(row) || state.receivedAt.getTime() >= epoch.since;
           if (wanted || row) this.#writeState(epoch.id, remoteId, wanted ? 'pending' : 'skipped', state);
         }
       }
@@ -327,3 +329,6 @@ function toEpoch(row: Row): Epoch {
 function toItem(row: Row): Item {
   return { remoteId: String(row['remote_id']), state: row['state'] as ItemState, receivedAt: row['received_at'] as number | null, failures: Number(row['failures']), position: row['position'] as number | null };
 }
+
+/** `relist` turned a waiting item into this one. The window it was accepted under still counts. */
+function wasAccepted(row: Row | undefined): boolean { return row?.['state'] === 'check' && row['received_at'] !== null; }

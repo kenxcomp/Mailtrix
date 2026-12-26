@@ -1,17 +1,22 @@
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import test from 'node:test';
+import { registerChannelSecret } from '../../src/app/channel-loader.ts';
 import type { NewChannel } from '../../src/app/services.ts';
+import { createRedactor } from '../../src/credentials/redactor.ts';
 import type { ErrorCode } from '../../src/domain/contracts/enums.ts';
 import { MailtrixError } from '../../src/domain/errors.ts';
-import type { HttpResponse } from '../../src/domain/ports.ts';
-import type { NotificationPayload } from '../../src/domain/types.ts';
+import type { HttpResponse, HttpTransport } from '../../src/domain/ports.ts';
+import type { ChannelConfig, NotificationPayload } from '../../src/domain/types.ts';
 import { feishu } from '../../src/notify/channels/feishu.ts';
+import { sendOutbound } from '../../src/notify/channels/index.ts';
 import { outcomeOf, outcomeOfError } from '../../src/notify/channels/outcome.ts';
 import { telegram, telegramText } from '../../src/notify/channels/telegram.ts';
 import { parseChannelUrl, parseFeishuUrl } from '../../src/notify/channels/url.ts';
 import { webhook } from '../../src/notify/channels/webhook.ts';
+import { lastResult } from '../../src/storage/channel-store.ts';
 import { FakeChannels, FEISHU_URL, feishuRefused, TELEGRAM_TOKEN, telegramLimited, WEBHOOK_URL } from '../support/fake-channels.ts';
+import { FakeClock } from '../support/fakes.ts';
 import { mail } from '../support/mail.ts';
 import { eventually } from '../support/system.ts';
 import { gmailHome } from './support.ts';
@@ -47,8 +52,55 @@ test('the outcome of a request', () => {
   assert.equal(kind(answer(429, { ok: false, parameters: { retry_after: 200 } }, { 'retry-after': '90' }), telegram), 'retry 200000');
   assert.deepEqual([{ ok: true }, { ok: false }, 'x', '[]', 'null'].map((body) => kind(answer(200, body), telegram)), ['sent', 'rejected', 'rejected', 'rejected', 'rejected']);
   assert.deepEqual([{ code: 0 }, { code: 9499 }, {}].map((body) => kind(answer(200, body), feishu)), ['sent', 'rejected', 'rejected']);
-  const failed = (code: ErrorCode, requestSent: boolean) => outcomeOfError(new MailtrixError(code, code, { requestSent })).kind;
+  const failed = (code: ErrorCode, requestSent: boolean) => outcomeOfError(new MailtrixError(code, code, { requestSent }), null, at).kind;
   assert.deepEqual([failed('timeout', true), failed('timeout', false), failed('network_error', true), failed('channel_rejected', false)], ['unknown', 'retry', 'retry', 'rejected']);
+  const stalled = (status: number) => outcomeOfError(new MailtrixError('timeout', 'late', { requestSent: true }), { status, headers: { 'retry-after': '90' } }, at);
+  assert.deepEqual(stalled(429), { kind: 'retry', code: 'rate_limited', retryAfterMs: 90_000 });
+  assert.deepEqual([200, 410, 503].map((status) => stalled(status).kind), ['unknown', 'rejected', 'retry']);
+});
+
+test('the time to answer starts when the request is written, and a status counts without its body', async () => {
+  const send = (http: HttpTransport, signal = new AbortController().signal) => sendOutbound({ http, clock: new FakeClock(at), timeoutMs: 200 }, { settings: {} } as ChannelConfig, { kind: 'webhook', value: { url: WEBHOOK_URL } }, message, signal);
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const late = (signal: AbortSignal, requestSent: boolean) => new Promise<never>((_, reject) => {
+    signal.addEventListener('abort', () => reject(new MailtrixError('timeout', 'late', { requestSent })));
+  });
+  // The connection takes longer than half of the time, and so does the answer.
+  assert.deepEqual(await send(async ({ progress }, signal) => {
+    const work = async () => { await pause(130); progress!.written(); await pause(130); return answer(204); };
+    return Promise.race([work(), late(signal, true)]);
+  }), { kind: 'sent' });
+  assert.equal((await send((_request, signal) => late(signal, false))).kind, 'retry');
+  assert.equal((await send(({ progress }, signal) => { progress!.written(); return late(signal, true); })).kind, 'unknown');
+  assert.equal((await send(({ progress }, signal) => { progress!.written(); progress!.answered({ status: 503, headers: {} }); return late(signal, true); })).kind, 'retry');
+});
+
+test('the last result is that of the latest attempt and never of a removed channel', async (t) => {
+  const f = await setup(t);
+  await f.hook();
+  f.vendors.webhook.intercept = () => ({ status: 503 });
+  f.send('one');
+  await f.pass();
+  await f.clock.advance(1_000);
+  f.vendors.webhook.intercept = () => undefined;
+  f.send('two');
+  await f.pass();
+  assert.equal(lastResult(f.db, 'hook')?.state, 'sent');
+  f.vendors.webhook.intercept = () => ({ status: 410 });
+  await f.clock.advance(30_000);
+  await f.pass();
+  assert.deepEqual(f.sent().filter((row) => row.startsWith('hook')), ['hook failed channel_rejected 2', 'hook sent - 1']);
+  assert.deepEqual({ ...lastResult(f.db, 'hook') }, { state: 'failed', reason: 'channel_rejected' });
+  await f.services.channels.remove('hook');
+  await f.clock.advance(1_000);
+  await f.hook();
+  assert.equal(lastResult(f.db, 'hook'), null);
+});
+
+test('the token of a Feishu address is known on its own', () => {
+  const redactor = createRedactor();
+  registerChannelSecret(redactor, 'bot', { url: FEISHU_URL });
+  assert.equal(redactor.redact(`hook ${FEISHU_URL.split('/').at(-1)} is unknown`), 'hook [REDACTED] is unknown');
 });
 
 test('channel addresses', () => {

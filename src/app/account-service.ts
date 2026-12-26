@@ -96,7 +96,8 @@ export function accountService(context: ServiceContext): Services['accounts'] {
       if (config.provider !== 'imap') {
         const { adapter } = createFeedProviders({ http: context.http, clock: context.clock, timeoutMs: REQUEST_TIMEOUT_MS })[config.provider];
         const session = adapter.connect(config, context.tokens.forAccount(config), AbortSignal.timeout(TEST_TIMEOUT_MS));
-        for (const path of paths) await session.resolveMailbox(path);
+        // Without a mailbox there would be no request, and a lost login would look fine. Every account has an inbox.
+        for (const path of paths.length > 0 ? paths : ['INBOX']) await session.resolveMailbox(path);
         return;
       }
       const password = await credentials.get(config.credentialRef);

@@ -93,12 +93,16 @@ test('channels and sections from the command line', { skip: NOT_MACOS }, async (
 
   const db = openDatabase(env.MAILTRIX_HOME, 'readwrite');
   // Only the row matters here, not the account that it belongs to.
-  db.exec("PRAGMA foreign_keys=OFF; INSERT INTO notifications (dedup_key, kind, severity, account_id, channel, state, reason, created_at) VALUES ('x', 'system', 'important', 'a', 'hook', 'failed', 'channel_rejected', 1)");
+  db.exec("PRAGMA foreign_keys=OFF; INSERT INTO notifications (dedup_key, kind, severity, account_id, channel, state, reason, created_at) VALUES ('x', 'system', 'important', 'a', 'hook', 'failed', 'channel_rejected', 9e12)");
   db.close();
   const doctor = await cli(['doctor', '--json']);
   assert.deepEqual([doctor.code, JSON.parse(doctor.stdout).checks.find((c: { name: string }) => c.name === 'channel hook').ok], [1, false]);
   for (const id of ['hook', 'chat']) await ok(['channel', 'remove', id]);
   assert.equal((await cli(['doctor'])).code, 0);
+  // Nothing is stored any more, but the next login could not be stored either.
+  const lost = await runCli({ ...env, MAILTRIX_KEYCHAIN: `${env.MAILTRIX_KEYCHAIN}.missing` }, ['doctor']);
+  assert.equal(lost.code, 1);
+  assert.match(lost.stdout, /PROBLEM +keychain/);
 
   assert.deepEqual(await ok(['section', 'add', '--id', 'news', '--title', 'News']), { ok: true, id: 'news' });
   assert.equal((await cli(['section', 'add', '--id', 'news', '--title', 'News'])).code, 1);

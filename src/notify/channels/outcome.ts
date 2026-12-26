@@ -22,6 +22,9 @@ export interface ChannelAdapter<S> {
   askedWaitMs?(response: HttpResponse): number | null;
 }
 
+/** What is known of an answer before its body. */
+export type Head = Pick<HttpResponse, 'status' | 'headers'>;
+
 export const ANSWER_MAX_BYTES = 64 * 1024;
 
 export function outcomeOf(response: HttpResponse, adapter: Pick<ChannelAdapter<never>, 'accepted' | 'askedWaitMs'>, now: Date): Outcome {
@@ -32,9 +35,10 @@ export function outcomeOf(response: HttpResponse, adapter: Pick<ChannelAdapter<n
   return { kind: 'rejected' };
 }
 
-/** The request got no complete answer. */
-export function outcomeOfError(error: unknown): Outcome {
+/** The request got no complete answer. A status that arrived and is no success still tells how it ended. */
+export function outcomeOfError(error: unknown, head: Head | null, now: Date): Outcome {
   if (!(error instanceof MailtrixError)) throw error;
+  if (head && (head.status < 200 || head.status >= 300)) return outcomeOf({ ...head, body: '' }, { accepted: () => false }, now);
   if (error.code === 'channel_rejected' || error.code === 'invalid_input') return { kind: 'rejected' };
   if (error.code === 'timeout' && error.requestSent) return { kind: 'unknown' };
   return { kind: 'retry', code: error.code, retryAfterMs: null };

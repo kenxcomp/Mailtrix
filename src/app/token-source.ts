@@ -48,8 +48,12 @@ interface Refresh { result: Promise<LoadedBundle | null>; waiting: number; reque
 export function createTokenSource(deps: TokenSourceDeps): TokenSource {
   const running = new Map<string, Refresh>();
 
-  /** Every caller for one account waits for the same request. It is given up only when nobody waits any more. */
+  /**
+   * Every caller for one account waits for the same request. It is given up only when nobody waits any more, and the
+   * last caller stays until it has ended, because it may be storing the new login.
+   */
   const refresh = async (owner: Owner, loaded: LoadedBundle, signal: AbortSignal): Promise<LoadedBundle | null> => {
+    if (signal.aborted) throw stopped();
     const key = `${owner.id}\0${owner.generation}`;
     let current = running.get(key);
     if (!current) {
@@ -59,9 +63,13 @@ export function createTokenSource(deps: TokenSourceDeps): TokenSource {
     }
     const shared = current;
     shared.waiting += 1;
-    const leave = () => { shared.waiting -= 1; if (shared.waiting === 0) shared.request.abort(); };
-    if (signal.aborted) leave(); else signal.addEventListener('abort', leave, { once: true });
-    try { return await shared.result; } finally { signal.removeEventListener('abort', leave); }
+    const left = Promise.withResolvers<never>();
+    const leave = () => {
+      shared.waiting -= 1;
+      if (shared.waiting === 0) shared.request.abort(); else left.reject(stopped());
+    };
+    signal.addEventListener('abort', leave, { once: true });
+    try { return await Promise.race([shared.result, left.promise]); } finally { signal.removeEventListener('abort', leave); }
   };
 
   return {
@@ -88,6 +96,8 @@ export function createTokenSource(deps: TokenSourceDeps): TokenSource {
   };
 }
 
+const stopped = () => new MailtrixError('timeout', 'the request was stopped');
+
 /** Null when another process replaced the login meanwhile, so the current one has to be looked at again. */
 async function refreshOnce(deps: TokenSourceDeps, owner: Owner, { account, bundle }: LoadedBundle, signal: AbortSignal): Promise<LoadedBundle | null> {
   const client: OAuthClient = {
@@ -98,7 +108,7 @@ async function refreshOnce(deps: TokenSourceDeps, owner: Owner, { account, bundl
   let next: TokenBundle;
   try {
     const answer = readTokens(deps, client, response);
-    if (answer.scopes) checkScopes(account.provider, answer.scopes);
+    if (answer.scopes) checkScopes(account.provider, answer.scopes, deps.redactor);
     next = {
       access_token: answer.accessToken.reveal(), refresh_token: answer.refreshToken?.reveal() ?? bundle.refresh_token, expires_at: answer.expiresAt,
       scopes: answer.scopes ?? bundle.scopes, client_secret: bundle.client_secret,

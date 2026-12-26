@@ -89,6 +89,13 @@ export interface HttpRequest {
   onLimit?: 'fail' | 'truncate';
   /** Refuse every address that is not public, with `channel_rejected`, before a connection is made. Implies `direct`. */
   guard?: 'public';
+  /** Told while the request runs, for a caller that must know how far it came when no complete answer follows. */
+  progress?: {
+    /** The request was written completely. */
+    written(): void;
+    /** The answer began. Its body may still fail or never end. */
+    answered(head: Pick<HttpResponse, 'status' | 'headers'>): void;
+  };
 }
 export interface HttpResponse {
   status: number;

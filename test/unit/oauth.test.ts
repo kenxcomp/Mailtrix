@@ -8,6 +8,7 @@ import { createServices } from '../../src/app/services.ts';
 import { tokenBundleSchema } from '../../src/domain/contracts/oauth.ts';
 import { Secret } from '../../src/domain/secret.ts';
 import { readBundle } from '../../src/credentials/bundle.ts';
+import { createRedactor } from '../../src/credentials/redactor.ts';
 import { receiveCode } from '../../src/oauth/loopback.ts';
 import { checkScopes } from '../../src/oauth/scopes.ts';
 import { validTenant } from '../../src/oauth/tenant.ts';
@@ -41,14 +42,19 @@ async function setup(t: test.TestContext, provider: 'gmail' | 'outlook') {
 }
 
 test('scopes are compared without regard to spelling, and nothing extra passes', () => {
-  checkScopes('outlook', ['mail.read', 'HTTPS://graph.microsoft.com/user.read', 'offline_access']);
-  checkScopes('gmail', ['https://www.googleapis.com/auth/gmail.readonly', 'openid']);
+  const redactor = createRedactor();
+  const check = (provider: 'gmail' | 'outlook', granted: string[]) => checkScopes(provider, granted, redactor);
+  check('outlook', ['mail.read', 'HTTPS://graph.microsoft.com/user.read', 'offline_access']);
+  check('gmail', ['https://www.googleapis.com/auth/gmail.readonly', 'openid']);
   for (const extra of ['Mail.ReadWrite', 'https://graph.microsoft.com/MAIL.SEND', 'Mail.Read.Shared', 'Files.Read']) {
-    assert.throws(() => checkScopes('outlook', ['Mail.Read', extra]), (e: Error & { code: string }) => e.code === 'oauth_scope_missing' && e.message.includes(extra), extra);
+    assert.throws(() => check('outlook', ['Mail.Read', extra]), (e: Error & { code: string }) => e.code === 'oauth_scope_missing' && e.message.includes(extra), extra);
   }
-  assert.throws(() => checkScopes('gmail', ['https://www.googleapis.com/auth/gmail.readonly', 'https://mail.google.com/']), { code: 'oauth_scope_missing' });
-  assert.throws(() => checkScopes('outlook', ['Mail.Read', 'a\u001b[31m']), (e: Error) => !e.message.includes('\u001b'));
-  assert.throws(() => checkScopes('gmail', ['openid']), { code: 'oauth_scope_missing' });
+  assert.throws(() => check('gmail', ['https://www.googleapis.com/auth/gmail.readonly', 'https://mail.google.com/']), { code: 'oauth_scope_missing' });
+  assert.throws(() => check('outlook', ['Mail.Read', 'a\u001b[31m']), (e: Error) => !e.message.includes('\u001b'));
+  // A server that repeats a token as a scope does not get it into the message.
+  redactor.register(new Secret('token-canary-1'));
+  assert.throws(() => check('gmail', ['token-canary-1', 'x/token-canary-1', 'Files.Read']), (e: Error) => e.message.includes('Files.Read') && !e.message.includes('canary'));
+  assert.throws(() => check('gmail', ['openid']), { code: 'oauth_scope_missing' });
 });
 
 test('only the documented tenant forms pass', () => {
@@ -186,6 +192,11 @@ test('device code: pending, slow down and outages stretch the interval, a refusa
   await assert.rejects(short.done, { code: 'timeout' });
   for (const verification_uri of ['http://microsoft.com/x', 'https://microsoft.com.evil.test/', 'https://microsoft.com:8443/', 'https://user@microsoft.com/', 'javascript:alert(1)']) {
     s.oauth.deviceAnswer = { verification_uri };
+    await assert.rejects(s.services.accounts.addOAuth({ ...s.input, id: 'b' }, s.browser({}, { method: 'device_code', prompt: () => assert.fail('shown') })), { code: 'oauth_failed' });
+  }
+  // Both texts are printed, and the device code itself is a secret.
+  for (const [user_code, query] of [['ABCD-1234', '?code=device-code-canary'], ['device-code-canary', '']]) {
+    s.oauth.host.intercept = () => ({ json: { device_code: 'device-code-canary', user_code, verification_uri: `https://microsoft.com/devicelogin${query}`, expires_in: 60 } });
     await assert.rejects(s.services.accounts.addOAuth({ ...s.input, id: 'b' }, s.browser({}, { method: 'device_code', prompt: () => assert.fail('shown') })), { code: 'oauth_failed' });
   }
   assert.equal(s.services.accounts.list().length, 1);

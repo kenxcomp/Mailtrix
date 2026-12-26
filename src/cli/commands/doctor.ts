@@ -79,7 +79,7 @@ async function checkKeychain({ credentials, redactor, keychain }: CommandContext
   for (const [name, read] of reads) {
     try { await read(); } catch (error) { problems.push(`${name}: ${toSafeResult(error).code}`); }
   }
-  return { name: 'keychain', ok: problems.length === 0, detail: [state, ...(problems.length > 0 ? problems : [`${reads.length} items readable`])].join('; ') };
+  return { name: 'keychain', ok: state === 'unlocked' && problems.length === 0, detail: [state, ...(problems.length > 0 ? problems : [`${reads.length} items readable`])].join('; ') };
 }
 
 function checkChannels(db: DatabaseSync): Check[] {

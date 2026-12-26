@@ -15,7 +15,7 @@ import { openDatabase } from '../../src/storage/database.ts';
 import { FakeGmail } from '../support/fake-gmail.ts';
 import { FakeOAuth } from '../support/fake-oauth.ts';
 import { FakeClock, MemoryCredentialStore } from '../support/fakes.ts';
-import { tempDir } from '../support/system.ts';
+import { eventually, tempDir } from '../support/system.ts';
 import { VendorNet } from '../support/vendor-net.ts';
 
 const HOUR = 60 * 60_000;
@@ -68,6 +68,25 @@ test('parallel callers share one refresh, and a refresh keeps or replaces the re
   assert.equal(s.refreshes(), 2);
   assert.notEqual((await s.stored()).refresh_token, kept);
   assert.equal(await get(sessions[0]!), (await s.stored()).access_token);
+});
+
+test('a caller that gives up does not wait for the refresh of the others, and one that already did starts none', async (t) => {
+  const s = await setup(t);
+  await s.clock.jump(HOUR);
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const source = s.source(async (name) => { if (name === 'oauth.refresh_answered') await held; });
+  await assert.rejects(source.forAccount(s.owner()).get(AbortSignal.abort()), { code: 'timeout' });
+  assert.equal(s.refreshes(), 0);
+  const gone = new AbortController();
+  const first = source.forAccount(s.owner()).get(gone.signal);
+  const second = get(source.forAccount(s.owner()));
+  await eventually(() => s.refreshes() === 1);
+  gone.abort();
+  await assert.rejects(first, { code: 'timeout' });
+  release();
+  assert.equal(await second, (await s.stored()).access_token);
+  assert.equal(s.refreshes(), 1);
 });
 
 test('a permanent refusal is stored once with a notice, a temporary one is not', async (t) => {

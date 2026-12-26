@@ -69,7 +69,8 @@ export interface Engine {
   /**
    * One pass, then resolves: for every account that is due at `clock.now()`, sync until caught up, triage
    * every pending job, and deliver notifications that are due. Accounts run independently.
-   * `force` ignores the poll interval and backoff, but never `auth_failed` or `credential_missing`.
+   * `force` ignores the poll interval and backoff, but never `auth_failed` or `credential_missing`, nor a time
+   * until which the server asked to wait: such an account is reported with its stored error.
    */
   runOnce(options?: { force?: boolean }): Promise<RunReport>;
   /** Starts the scheduler: a first cycle at once for each account, then by poll interval and backoff. */
@@ -150,7 +151,7 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
   const pass = async (worker: AccountWorker, force: boolean): Promise<AccountCycleReport | null> => {
     const due = worker.dueAt();
     // An account that needs the user is reported, not tried.
-    const report = force || due === null || due <= now().getTime() ? await worker.sync() : null;
+    const report = force || due === null || due <= now().getTime() ? worker.heldBack() ?? await worker.sync() : null;
     try {
       await worker.triage();
       await worker.notifyAll();

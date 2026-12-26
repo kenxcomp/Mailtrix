@@ -39,7 +39,13 @@ class Bell {
 }
 
 /** What runs for one worker. A channel stays listed until its loop has ended, so it never has two. */
-interface Loops { sync: Bell; triage: Bell; channels: Map<string, { bell: Bell; gone: AbortController }> }
+interface Loops {
+  sync: Bell;
+  /** The sync loop waits without a limit, because only the user could make the account work again. */
+  parked: boolean;
+  triage: Bell;
+  channels: Map<string, { bell: Bell; gone: AbortController }>;
+}
 
 /**
  * Loops per account: one for sync, one for triage and one for each channel. A slow model or a hanging webhook therefore
@@ -51,7 +57,7 @@ export function startScheduler(deps: SchedulerDeps): void {
   const now = () => deps.clock.now().getTime();
 
   const begin = (worker: AccountWorker) => {
-    const loops: Loops = { sync: new Bell(), triage: new Bell(), channels: new Map() };
+    const loops: Loops = { sync: new Bell(), parked: false, triage: new Bell(), channels: new Map() };
     running.set(worker, loops);
     worker.onFollowup = (work) => {
       if (work === 'triage') loops.triage.ring();
@@ -61,8 +67,10 @@ export function startScheduler(deps: SchedulerDeps): void {
 
     loop('sync', async () => {
       const due = worker.dueAt();
-      if (due === null || due > now()) { await loops.sync.wait(deps.clock, due === null ? null : due - now(), worker.stopping); return; }
-      await worker.sync();
+      if (due !== null && due <= now()) { await worker.sync(); return; }
+      loops.parked = due === null;
+      await loops.sync.wait(deps.clock, due === null ? null : due - now(), worker.stopping);
+      loops.parked = false;
     });
     // As the loops of the channels, it starts with work that an earlier process left behind.
     loop('triage', async () => { await worker.triage(); await loops.triage.wait(deps.clock, null, worker.stopping); });
@@ -84,6 +92,12 @@ export function startScheduler(deps: SchedulerDeps): void {
         await bell.wait(deps.clock, due === null ? null : due - now(), stop);
       }).finally(() => channels.delete(id)));
     }
+  };
+
+  /** Another process may have repaired the login. That keeps the generation, so no new worker starts. */
+  const unpark = (worker: AccountWorker) => {
+    const { parked, sync } = running.get(worker)!;
+    if (parked && worker.dueAt() !== null) sync.ring();
   };
 
   const wake = async (worker: AccountWorker) => {
@@ -108,6 +122,7 @@ export function startScheduler(deps: SchedulerDeps): void {
         for (const worker of workers) {
           if (!running.has(worker)) begin(worker);
           else if (woke) deps.track(wake(worker));
+          else unpark(worker);
           attach(worker, enabled);
         }
         if (deps.clock.now().getTime() >= daily) { daily = deps.clock.now().getTime() + DAY_MS; deps.daily(); }

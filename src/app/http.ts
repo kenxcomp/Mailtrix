@@ -37,11 +37,13 @@ export function createHttpTransport({ lookup = systemLookup as LookupFunction }:
       if (request.guard && literal !== null && !isPublicAddress(literal, false)) { refused = true; onError(); return; }
       const resolver = request.guard ? guardedLookup(lookup, () => { refused = true; }) : lookup;
       call = (url.protocol === 'https:' ? https : http).request(url, requestOptions(request, url, resolver, signal), (response) => {
+        const head = { status: response.statusCode ?? 0, headers: flatten(response.headers) };
+        request.progress?.answered(head);
         const chunks: Buffer[] = [];
         let size = 0;
         const finish = (truncated: boolean) => {
           const bytes = Buffer.concat(chunks);
-          resolve({ status: response.statusCode ?? 0, headers: flatten(response.headers), body: bytes.toString('utf8'), bytes, ...(truncated ? { truncated } : {}) });
+          resolve({ ...head, body: bytes.toString('utf8'), bytes, ...(truncated ? { truncated } : {}) });
         };
         response.on('data', (chunk: Buffer) => {
           const room = request.maxResponseBytes - size;
@@ -56,7 +58,7 @@ export function createHttpTransport({ lookup = systemLookup as LookupFunction }:
         response.on('end', () => { if (response.complete) finish(false); else onError(); });
       });
       // Every byte of the request went to the system, so the server may act on it whatever happens next.
-      call.on('finish', () => { sent = true; });
+      call.on('finish', () => { sent = true; request.progress?.written(); });
       call.on('error', onError);
       call.end(request.body);
     } catch {

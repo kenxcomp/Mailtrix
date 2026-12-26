@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { matchVendorRequest } from '../../src/domain/contracts/vendor-requests.ts';
 import { decodeCursor, encodeCursor } from '../../src/providers/graph/links.ts';
+import { FakeChannels, WEBHOOK_URL } from '../support/fake-channels.ts';
 import { graphFailure } from '../support/fake-graph.ts';
 import { mail } from '../support/mail.ts';
 import { graphHome } from './support.ts';
@@ -96,4 +97,39 @@ test('a foreign link is never requested, and Retry-After decides the next attemp
   await engine.runOnce({ force: true });
   assert.equal(f.status(), 'backoff rate_limited');
   assert.deepEqual(f.rows('SELECT next_attempt_at FROM account_status'), [String(f.clock.now().getTime() + 7_200_000)]);
+});
+
+test('a forced run keeps the time the server asked to wait, but not the ordinary backoff', async (t) => {
+  const f = await graphHome(t);
+  const engine = await f.engine();
+  const forced = async () => (await engine.runOnce({ force: true })).accounts;
+  f.graph.host.intercept = () => graphFailure(503, 'ServiceUnavailable');
+  assert.equal((await engine.runOnce()).accounts[0]?.ok, false);
+  f.graph.host.intercept = () => graphFailure(429, 'TooManyRequests', { 'retry-after': '7200' });
+  assert.equal((await forced())[0]?.errorCode, 'rate_limited');
+  f.graph.host.intercept = () => undefined;
+  const requests = f.net.sent.length;
+  await f.clock.advance(7_199_000);
+  assert.deepEqual(await forced(), [{ accountId: 'a', ok: false, errorCode: 'rate_limited', stored: 0 }]);
+  assert.equal(f.net.sent.length, requests);
+  assert.equal(f.status(), 'backoff rate_limited');
+  await f.clock.advance(1_000);
+  assert.deepEqual(await forced(), [{ accountId: 'a', ok: true, errorCode: null, stored: 0 }]);
+});
+
+test('an account that has to wait still triages and notifies in a forced run', async (t) => {
+  const f = await graphHome(t);
+  const channels = await FakeChannels.start(f.net);
+  await f.services.channels.add({ id: 'hook', kind: 'webhook' }, { url: WEBHOOK_URL });
+  const first = await f.engine();
+  await first.runOnce();
+  f.graph.deliver(mail({ subject: 'stored before', to: f.graph.address, text: 'Shall we meet?', headers: ['X-Priority: 1'] }));
+  const doomed = await f.engine({ checkpoint: (name) => { if (name === 'triage.started') throw new Error('crash'); } });
+  await assert.rejects(doomed.runOnce({ force: true }), /crash/);
+  f.db.prepare("UPDATE account_status SET state = 'backoff', error_code = NULL, next_attempt_at = ?1, retry_after_until = ?1").run(f.clock.now().getTime() + HOUR);
+  const requests = f.graph.host.requests.length;
+  const engine = await f.engine();
+  assert.deepEqual((await engine.runOnce({ force: true })).accounts, [{ accountId: 'a', ok: false, errorCode: 'rate_limited', stored: 0 }]);
+  assert.equal(f.graph.host.requests.length, requests);
+  assert.deepEqual([f.notifier.delivered.length, channels.webhook.requests.length], [1, 1]);
 });

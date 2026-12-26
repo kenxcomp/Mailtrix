@@ -71,7 +71,7 @@ async function logIn({ http, clock, redactor }: ServiceContext, account: Target,
   const client: OAuthClient = { provider: account.provider, tenant: account.tenant, clientId: account.clientId, clientSecret, slot: account.id };
   const answer = await runLogin({ http, clock, redactor }, client, account.address, login);
   if (answer.scopes === null) throw new MailtrixError('oauth_scope_missing', 'the login service did not name the granted permissions');
-  checkScopes(account.provider, answer.scopes);
+  checkScopes(account.provider, answer.scopes, redactor);
   if (answer.refreshToken === null) throw new MailtrixError('oauth_failed', 'the login service gave no permission for longer use (no refresh token)');
   const identity = await readIdentity(account.provider, { http, clock }, answer.accessToken, login.signal).catch((error: unknown) => {
     throw login.signal?.aborted ? new MailtrixError('oauth_failed', 'the login was stopped') : error;

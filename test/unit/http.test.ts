@@ -53,6 +53,14 @@ test('a failure tells whether the request had been written', async (t) => {
   await assert.rejects(send(get('http://127.0.0.1:1/', { headers: { a: 'b\r\nc' } }), signal()), { code: 'invalid_input', requestSent: false });
 });
 
+test('the caller learns when the request is written and when the answer begins', async (t) => {
+  const events: string[] = [];
+  const progress = { written: () => { events.push('written'); }, answered: ({ status, headers }: { status: number; headers: Record<string, string> }) => { events.push(`${status} ${headers['retry-after']}`); } };
+  const stalls = await serve(t, http.createServer((req, res) => { req.resume().on('end', () => { res.writeHead(429, { 'retry-after': '7' }); res.write('x'); }); }));
+  await assert.rejects(createHttpTransport()(get(`http://127.0.0.1:${stalls}/`, { method: 'POST', body: 'x', progress }), AbortSignal.timeout(300)), { code: 'timeout', requestSent: true });
+  assert.deepEqual(events, ['written', '429 7']);
+});
+
 test('the guard refuses before a connection is made', async (t) => {
   let connections = 0;
   const server = http.createServer((_req, res) => res.end('reached'));
