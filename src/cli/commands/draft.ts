@@ -4,7 +4,7 @@ import type { NewDraft, RequestReceipt } from '../../app/write-services.ts';
 import { LIMITS } from '../../domain/contracts/limits.ts';
 import type { DraftKind, DraftTarget } from '../../domain/contracts/writes.ts';
 import { given, usage, type Args } from '../args.ts';
-import type { Command } from '../context.ts';
+import type { Command, CommandContext } from '../context.ts';
 import { draftsText, draftText, requestText } from '../format-writes.ts';
 import { readStdin } from '../secret-input.ts';
 import { change } from './account.ts';
@@ -30,7 +30,7 @@ export const draftCommands: Record<string, Command> = {
       };
       const draft = await context.withServices((services) => services.drafts.create(input));
       if (draft.fallbackReason !== null) context.note(`No model wrote the notes out (${draft.fallbackReason}). The text of the draft is the notes themselves.`);
-      context.print(toDraftResult(draft), `Created draft ${draft.id}. Read it with: mailtrix draft show ${draft.id}`);
+      context.done(`Created draft ${draft.id}. Read it with: mailtrix draft show ${draft.id}`, draft.id);
     },
   },
   'draft list': {
@@ -68,11 +68,9 @@ export const draftCommands: Record<string, Command> = {
 
 /** A command that asks for something and changes nothing yet. */
 function request(make: (services: Services, args: Args) => RequestReceipt | Promise<RequestReceipt>, positionals: readonly string[]): Command {
-  return { positionals, run: async (context, args) => {
-    const receipt = await context.withServices((services) => make(services, args));
-    context.done(requestText(receipt), receipt.approvalId);
-  } };
+  return { positionals, run: async (context, args) => showReceipt(context, await context.withServices((services) => make(services, args))) };
 }
+export function showReceipt(context: CommandContext, receipt: RequestReceipt): void { context.done(requestText(receipt), receipt.approvalId); }
 
 function oneOf<T extends string>(option: string, values: readonly T[], value: string): T {
   const found = values.find((known) => known === value);

@@ -1,11 +1,10 @@
-import { toReceiptResult } from '../../app/read/write-rows.ts';
 import type { KenotexItemInput } from '../../app/write-services.ts';
 import { given, usage } from '../args.ts';
 import type { Command } from '../context.ts';
 import { plainLine, table } from '../format.ts';
-import { requestText } from '../format-writes.ts';
 import { assertTerminal } from '../secret-input.ts';
 import { change } from './account.ts';
+import { showReceipt } from './draft.ts';
 
 const text = { type: 'string' } as const;
 
@@ -42,8 +41,7 @@ export const kenotexCommands: Record<string, Command> = {
       const kind = args.text('kind');
       if (kind !== undefined && kind !== 'todo' && kind !== 'event') throw usage('--kind must be one of: todo, event');
       const input = given<KenotexItemInput>({ kind, title: args.text('title'), deadline: args.text('deadline'), start: args.text('start'), end: args.text('end') });
-      const receipt = await context.withServices((services) => services.kenotex.propose(args.positional(0), input));
-      context.print(toReceiptResult(receipt), requestText(receipt));
+      showReceipt(context, await context.withServices((services) => services.kenotex.propose(args.positional(0), input)));
     },
   },
 };

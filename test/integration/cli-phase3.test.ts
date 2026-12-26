@@ -24,10 +24,11 @@ test('CLI-05 write CLI parses frozen JSON, preserves existing commands and repor
   TOOL_SCHEMAS.list_rules.result.parse(await invoke(['rule', 'list']));
   const status = CLI_RESULT_SCHEMAS['kenotex status'].parse(await invoke(['kenotex', 'status']));
   assert.equal(status.enabled, false);
-  const draft = draftSchema.parse(await invoke(['draft', 'create', '--account', r.account.id, '--kind', 'new',
-    '--to', outgoing.to[0]!, '--subject', outgoing.subject, '--body-stdin'], 0, outgoing.body));
-  assert.equal(draft.state, 'ready');
-  assert.equal(draftSchema.parse(await invoke(['draft', 'show', draft.id])).id, draft.id);
+  const made = await invoke(['draft', 'create', '--account', r.account.id, '--kind', 'new',
+    '--to', outgoing.to[0]!, '--subject', outgoing.subject, '--body-stdin'], 0, outgoing.body) as { ok: boolean; id: string };
+  assert.deepEqual(made, { ok: true, id: made.id });
+  const draft = draftSchema.parse(await invoke(['draft', 'show', made.id]));
+  assert.deepEqual([draft.id, draft.state], [made.id, 'ready']);
   const listed = WRITE_TOOL_SCHEMAS.list_drafts.result.parse(await invoke(['draft', 'list']));
   assert.equal(listed.drafts[0]?.id, draft.id);
   await invoke(['draft', 'update', draft.id, '--body-stdin'], 0, 'Changed');
@@ -68,8 +69,8 @@ test('CLI-05 CLI requests, approvals, SMTP configuration and Kenotex commands ac
   const wrongSmtp = await invoke(['account', 'set-smtp', id, '--host', smtp.host, '--port', '0', '--trust-cert', pem], 2);
   assert.equal(errorResultSchema.parse(wrongSmtp).error.code, 'invalid_input');
   await invoke(['account', 'set-folder', id, 'junk', r.folders.junk]);
-  const draft = draftSchema.parse(await invoke(['draft', 'create', '--account', id, '--kind', 'new', '--to', 'alice@example.test',
-    '--subject', 'CLI draft', '--body-stdin'], 0, 'CLI text'));
+  const draft = await invoke(['draft', 'create', '--account', id, '--kind', 'new', '--to', 'alice@example.test',
+    '--subject', 'CLI draft', '--body-stdin'], 0, 'CLI text') as { ok: boolean; id: string };
   await invoke(['draft', 'save', draft.id]);
   const requests = [];
   for (const args of [
@@ -99,7 +100,8 @@ test('CLI-05 CLI requests, approvals, SMTP configuration and Kenotex commands ac
   assert.equal(await terminal.exit, 0, terminal.output());
   assert.ok(terminal.output().includes(fake.identity));
   const proposal = await invoke(['kenotex', 'propose', source.id, '--title', 'CLI todo']);
-  assert.ok(JSON.stringify(proposal).includes(String(proposal.id ?? proposal.approval_id)));
+  assert.deepEqual(proposal, { ok: true, id: proposal.id });
+  assert.equal(CLI_RESULT_SCHEMAS['approval show'].parse(await invoke(['approval', 'show', String(proposal.id)])).action, 'kenotex_todo');
   await invoke(['kenotex', 'disable']);
   const send = await invoke(['draft', 'send', draft.id]);
   const preview = CLI_RESULT_SCHEMAS['approval show'].parse(await invoke(['approval', 'show', String(send.id)]));
