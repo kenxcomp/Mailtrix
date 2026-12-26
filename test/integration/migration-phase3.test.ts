@@ -299,7 +299,8 @@ test('MIG-04 doctor reports both backup versions and the daemon ages both on the
   void daemon.catch(() => {});
   try {
     await Promise.race([ready.promise, daemon.then(() => assert.fail('Daemon exited before backup maintenance'))]);
-    await r.clock.advance(2 * day);
+    // One jump: stepping through two days of one-minute ticks takes half a minute, and MIG-02 already does it.
+    await r.clock.jump(2 * day);
     await eventually(() => paths.every((path) => !existsSync(path)), 5000, 'both backup versions are expired');
   } finally {
     stop.abort();
