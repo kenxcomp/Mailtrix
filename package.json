@@ -1,7 +1,7 @@
 {
   "name": "mailtrix",
   "version": "0.1.0",
-  "description": "Local-first, client-agnostic, read-only email agent: daemon, CLI and MCP server",
+  "description": "Local-first, client-agnostic email agent: daemon, CLI and MCP server. Read-only until you allow more",
   "private": true,
   "type": "module",
   "engines": {
