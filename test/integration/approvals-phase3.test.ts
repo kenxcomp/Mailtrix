@@ -10,8 +10,8 @@ import { join } from 'node:path';
 import { cliTerminal } from '../support/terminal.ts';
 import { NOT_MACOS, eventually, runCli, tempDir, tempKeychain } from '../support/system.ts';
 
-async function ready(t: Parameters<typeof writeRig>[0], checkpoint?: (name: ServiceCheckpoint) => void | Promise<void>) {
-  const r = await writeRig(t, { services: checkpoint ? { checkpoint } : {} });
+async function ready(t: Parameters<typeof writeRig>[0], checkpoint?: (name: ServiceCheckpoint) => void | Promise<void>, startMs?: number) {
+  const r = await writeRig(t, { services: checkpoint ? { checkpoint } : {}, ...(startMs === undefined ? {} : { startMs }) });
   const message = await r.receive();
   const smtp = await r.smtp();
   await r.configureSmtp(smtp);
@@ -166,7 +166,8 @@ test('APPR-05 a process waking after its claim expires cannot send', bounded, as
 });
 
 test('APPR-06 wrong code, piped code, EOF and a skip option cannot make a decision', bounded, async (t) => {
-  const r = await ready(t);
+  // The CLI is a process of its own with the real time.
+  const r = await ready(t, undefined, Date.now());
   const id = r.request.approvalId;
   const connections = r.delivery.connections;
   const preview = r.services.approvals.show(id);
@@ -206,7 +207,7 @@ test('APPR-07 preview includes complete sanitized forwarded text, recipients, ha
 });
 
 test('APPR-08 repeated requests deduplicate by revision and have action-specific validity', bounded, async (t) => {
-  const r = await ready(t);
+  const r = await ready(t, undefined, Date.now());
   assert.equal(r.services.drafts.send(r.draft.id).approvalId, r.request.approvalId);
   r.services.drafts.update(r.draft.id, 'Second revision');
   assert.notEqual(r.services.drafts.send(r.draft.id).approvalId, r.request.approvalId);
@@ -224,13 +225,21 @@ test('APPR-08 repeated requests deduplicate by revision and have action-specific
   const blocked = await api.raw('apply_label', { message_id: r.message.id, label: 'Overflow' });
   assert.equal(blocked.isError, true);
   assert.match(JSON.stringify(blocked.content), /conflict/);
-  await r.clock.advance(7 * day + 1);
-  await api.call('apply_label', { message_id: r.message.id, label: 'Overflow' });
+  // The MCP process has the real time, so another one that lives a week later asks again.
+  const later = await writeMcp(t, r.home, [], `
+    const Present = Date;
+    const ahead = ${7 * day + 60_000};
+    globalThis.Date = class extends Present {
+      constructor(...args) { if (args.length > 0) super(...args); else super(Present.now() + ahead); }
+      static now() { return Present.now() + ahead; }
+    };
+  `);
+  await later.call('apply_label', { message_id: r.message.id, label: 'Overflow' });
   assert.deepEqual(r.changes(), []);
 });
 
 test('APPR-06 a redirected error stream and EOF at a terminal leave the request open', { ...bounded, skip: NOT_MACOS }, async (t) => {
-  const r = await ready(t);
+  const r = await ready(t, undefined, Date.now());
   const id = r.request.approvalId;
   const env = isolatedEnv(r.home);
   const show = r.services.approvals.show(id);

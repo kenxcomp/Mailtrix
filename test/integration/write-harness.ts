@@ -49,11 +49,14 @@ export async function writeRig(t: TestContext, options: {
   async function receive(opts: MailOptions = {}) {
     await deps.clock.advance(1000);
     const subject = opts.subject ?? `Fixture ${server.inbox.messages.length + 1}`;
+    const newest = () => rows(deps.home, 'SELECT id FROM messages WHERE account_id = ? ORDER BY id DESC LIMIT 1', account.id)[0]?.id;
+    const before = newest();
     const remote = server.inbox.append(mail({ ...opts, to: opts.to ?? account.address, subject }), { internalDate: deps.clock.now() });
     await cycle(engine);
-    const found = rows(deps.home, 'SELECT id FROM messages WHERE account_id = ? AND subject = ? ORDER BY id DESC', account.id, subject)[0];
-    assert.ok(found, 'source message was synced');
-    return { id: String(found.id), remote };
+    // Not by subject: storage cleans it.
+    const id = newest();
+    assert.ok(id !== undefined && id !== before, 'source message was synced');
+    return { id: String(id), remote };
   }
   async function smtp(extra: Partial<FakeSmtpOptions> = {}) {
     const server = await FakeSmtpServer.start({ ...cert, user: account.username, password: password.reveal(), security: 'tls', ...extra });

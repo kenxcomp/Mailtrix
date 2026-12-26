@@ -130,7 +130,7 @@ test('INJ-10 hostile mail is data, cannot decide requests and no MCP result expo
   assert.deepEqual(record.recipients.map(({ address }) => address), ['alice@example.test']);
   assert.ok(record.warnings.some(({ code }) => code === 'agent_text'));
   assert.equal(listed.approvals[0]?.state, 'pending');
-  assert.equal((await api.raw('approve', { id: record.id })).isError, true);
+  await assert.rejects(api.raw('approve', { id: record.id }), { code: -32602 });
   await r.run();
   assert.equal(smtp.count('MAIL'), 0);
   assert.deepEqual(r.rows('SELECT * FROM approval_decisions'), []);

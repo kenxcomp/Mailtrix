@@ -61,7 +61,7 @@ test('CLI-05 CLI requests, approvals, SMTP configuration and Kenotex commands ac
   await invoke(['account', 'set-smtp', id, '--host', smtp.host, '--port', String(smtp.port), '--trust-cert', pem]);
   assert.equal(r.services.accounts.writeSettings(id).smtp?.port, smtp.port);
   const setting = cliTerminal(t, env, ['account', 'set-write-policy', id, 'gated_send', '--json']);
-  await setting.waitFor(/gated_send/);
+  await setting.waitFor(/confirm: /);
   setting.type(id + '\r');
   assert.equal(await setting.exit, 0, setting.output());
   assert.equal(r.services.accounts.writeSettings(id).policy, 'gated_send');

@@ -212,7 +212,10 @@ test('AUD-03 removal recorded by a previous-version writer invalidates its backu
   createServices(r).close();
   const backup = join(r.home, 'mailtrix.v2.backup.db');
   assert.ok(existsSync(backup));
-  previous.exec("BEGIN; DELETE FROM accounts WHERE id='primary'; INSERT INTO audit_log (at,actor,event,account_id,detail_json) VALUES (1,'cli','account.removed','primary','{}'); COMMIT");
+  // As the previous version does, the removal reads the account first in its transaction. That also renews the cached schema.
+  previous.exec('BEGIN IMMEDIATE');
+  assert.ok(previous.prepare("SELECT id FROM accounts WHERE id='primary'").get());
+  previous.exec("DELETE FROM accounts WHERE id='primary'; INSERT INTO audit_log (at,actor,event,account_id,detail_json) VALUES (1,'cli','account.removed','primary','{}'); COMMIT");
   const reopened = createServices(r);
   t.after(() => reopened.close());
   assert.equal(existsSync(backup), false);
@@ -285,7 +288,7 @@ test('MIG-04 doctor reports both backup versions and the daemon ages both on the
   assert.ok(paths.every(existsSync));
   for (const path of paths) utimesSync(path, r.clock.now(), r.clock.now());
   const debug = await runCli(isolatedEnv(r.home), ['doctor']);
-  for (const version of [1, 2]) assert.match(debug.stdout + debug.stderr, new RegExp(`mailtrix\\.v${version}\\.backup\\.db`));
+  for (const version of [1, 2]) assert.match(debug.stdout + debug.stderr, new RegExp(`backup: .*of version ${version}\\b`));
   const deps = { ...r, notifier: new RecordingNotifier() };
   await r.clock.advance(13 * day);
   await syncOnce(deps);

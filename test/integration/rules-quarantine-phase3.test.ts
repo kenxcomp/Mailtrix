@@ -275,7 +275,7 @@ test('NOTE-05 different notice topics keep independent counts and clocks', bound
   const seed = await r.receive({ subject: 'NOTICE TOPIC SOURCE', text: 'PRIVATE_NOTICE_DATA' });
   const base = r.notifier.delivered.length;
   const quarantine = r.services.mail.quarantine(seed.id);
-  const label = r.services.mail.label(seed.id, 'Keep pending');
+  const label = r.services.mail.label(seed.id, 'Keep-pending');
   assert.equal((await r.approve(quarantine.approvalId)).state, 'done');
   await r.run();
   const rows = () => r.rows("SELECT topic FROM notifications WHERE topic IS NOT NULL ORDER BY topic");

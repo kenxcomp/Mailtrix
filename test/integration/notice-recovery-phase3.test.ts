@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { FakeChannels, FEISHU_URL, WEBHOOK_URL } from '../support/fake-channels.ts';
 import { mail } from '../support/mail.ts';
-import { tempDir } from '../support/system.ts';
+import { eventually, tempDir } from '../support/system.ts';
 import { bounded, cycle } from './harness.ts';
 import { syncOnce } from '../../src/daemon/run.ts';
 import { writeRig } from './write-harness.ts';
@@ -18,10 +18,11 @@ test('NOTE-05 one atomic notice batch survives a crash between channels and a ba
   await r.services.channels.add({ id: 'chat', kind: 'feishu', accountIds: ['gmail'], content: 'full' }, { url: FEISHU_URL });
   let crashOnNext = false;
   const crash = new Error('notice recovery barrier');
-  const engine = await r.engine({ checkpoint: (name) => {
-    if (crashOnNext && name === 'notify.before_authorize' && r.rows(
-      "SELECT id FROM notifications WHERE topic='approval_waiting' AND state='sent'",
-    ).length > 0) throw crash;
+  const engine = await r.engine({ checkpoint: async (name) => {
+    if (!crashOnNext || name !== 'notify.before_authorize') return;
+    // The channels deliver at the same time. The other ones wait here until the native one is done.
+    await eventually(() => r.rows("SELECT id FROM notifications WHERE topic='approval_waiting' AND state='sent'").length > 0);
+    throw crash;
   } });
   api.deliver(mail({ to: api.address, subject: 'NOTICE_SUBJECT_CANARY', text: 'NOTICE_BODY_CANARY' }));
   await cycle(engine, 'gmail');
@@ -38,18 +39,20 @@ test('NOTE-05 one atomic notice batch survives a crash between channels and a ba
   const recovered = await r.engine();
   await cycle(recovered, 'gmail');
   assert.deepEqual(notices().map(({ dedup_key }) => dedup_key), first);
-  const cursor = r.rows("SELECT upto,at FROM notice_cursors WHERE topic='approval_waiting'");
   r.services.mail.label(message, 'Third');
+  await cycle(recovered, 'gmail');
+  assert.equal(notices().length, 3);
+  // A clock that was set back does not make the pause longer. What was counted is not counted again.
   await r.clock.jump(-1000);
   await cycle(recovered, 'gmail');
-  assert.deepEqual(r.rows("SELECT upto,at FROM notice_cursors WHERE topic='approval_waiting'"), cursor);
+  assert.equal(notices().length, 6);
   await r.clock.advance(601_001);
   await cycle(recovered, 'gmail');
   assert.equal(notices().length, 6);
   for (const requests of [channels.webhook.requests, channels.feishu.requests]) {
     const observed = requests.filter(({ body }) => body.includes('mailtrix approval list'));
     assert.ok(observed.some(({ body }) => body.includes('2 requests')));
-    assert.equal(observed.filter(({ body }) => /\b1 request/.test(body)).length, 1);
+    assert.equal(observed.filter(({ body }) => /(?<!\d)1 request/.test(body)).length, 1);
     assert.ok(observed.every(({ body }) => !/NOTICE_(SUBJECT|BODY)_CANARY/.test(body)));
   }
 });

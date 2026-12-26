@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createKeychainStore } from '../../src/credentials/keychain.ts';
 import { CLI_RESULT_SCHEMAS } from '../../src/domain/contracts/write-schemas.ts';
 import { chmodSync, existsSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -335,14 +336,14 @@ test('KTX-01 CLI status and disabled sync never inspect instance or token files'
     }
     syncBuiltinESMExports();
   `;
-  const launch = (...args: string[]) => {
-    const result = spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(preload), CLI_ENTRY, ...args],
+  // Not synchronous: the mail server that the child talks to lives in this process. Rejects unless the child exits with 0.
+  const launch = async (...args: string[]) => {
+    const { stdout } = await promisify(execFile)(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(preload), CLI_ENTRY, ...args],
       { env: childEnv({ ...isolatedEnv(r.home), MAILTRIX_KEYCHAIN: keychain }), encoding: 'utf8', timeout: 8000 });
-    assert.equal(result.status, 0, result.stderr);
-    return result.stdout;
+    return stdout;
   };
-  assert.equal(CLI_RESULT_SCHEMAS['kenotex status'].parse(JSON.parse(launch('kenotex', 'status', '--json'))).enabled, false);
-  launch('sync', '--once');
+  assert.equal(CLI_RESULT_SCHEMAS['kenotex status'].parse(JSON.parse(await launch('kenotex', 'status', '--json'))).enabled, false);
+  await launch('sync', '--once');
   assert.equal(existsSync(probe), false);
   assert.deepEqual(r.fake.requests, []);
 });

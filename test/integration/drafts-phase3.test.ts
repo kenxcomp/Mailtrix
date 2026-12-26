@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { simpleParser } from 'mailparser';
 import test, { type TestContext } from 'node:test';
+import { syncOnce } from '../../src/daemon/run.ts';
 import { LIMITS } from '../../src/domain/contracts/limits.ts';
 import { mail } from '../support/mail.ts';
 import { MockHttpServer } from '../support/fakes.ts';
@@ -246,7 +247,8 @@ test('DRAFT-04 timeout and unavailable credentials leave readable templates', bo
 });
 
 test('DRAFT-06 the MCP cap excludes discarded drafts, and retention uses the last modification time', bounded, async (t) => {
-  const r = await writeRig(t);
+  // The MCP process has the real time.
+  const r = await writeRig(t, { startMs: Date.now() });
   const api = await writeMcp(t, r.home);
   const input = { account_id: r.account.id, kind: 'new', to: outgoing.to, body: 'Draft text' } as const;
   const first = await api.call('create_draft', { ...input, subject: 'First' });
@@ -259,7 +261,8 @@ test('DRAFT-06 the MCP cap excludes discarded drafts, and retention uses the las
   await r.clock.advance(29 * day);
   r.services.drafts.update(last.id, 'Renewed text');
   await r.clock.advance(2 * day);
-  await r.run();
+  // Old drafts go when an engine starts, and once a day in the daemon.
+  await syncOnce({ home: r.home, clock: r.clock, credentials: r.credentials, kenotexDir: r.kenotexDir, notifier: r.notifier });
   assert.deepEqual(r.services.drafts.list(r.account.id).map(({ id }) => id), [last.id]);
   assert.deepEqual(r.changes(), []);
 });
