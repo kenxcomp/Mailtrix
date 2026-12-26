@@ -1,5 +1,4 @@
 import type { FeedContext } from './cycle.ts';
-import { latestFailureLast } from './failures.ts';
 import type { FeedRow } from './ports.ts';
 
 /** Reads the current state of messages. No message is read twice in one cycle. */
@@ -14,10 +13,10 @@ export class Checker {
     for (const row of deps.store.toCheck(account.id)) if (this.isFresh(row) && !(deps.newestFirst && row.waits)) await this.check(row);
   }
 
-  /** What failed in an earlier cycle. It comes last, so that it takes nothing from the others. */
-  async checkFailed(): Promise<void> {
-    const { deps, account, memory } = this.#context;
-    for (const row of latestFailureLast(deps.store.toCheck(account.id), memory.failed)) if (!this.isFresh(row) && !row.waits) await this.check(row);
+  /** What failed before. */
+  failed(): FeedRow[] {
+    const { deps, account } = this.#context;
+    return deps.store.toCheck(account.id).filter((row) => !this.isFresh(row) && !row.waits);
   }
 
   /** No attempt has failed yet, now or earlier. */

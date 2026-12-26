@@ -306,6 +306,20 @@ test('a message that always gets a request to wait does not hold up others that 
   }
 });
 
+test('a state that always gets a request to wait does not hold up a download that failed', async (t) => {
+  const f = setup(t);
+  f.service.add(3 * HOUR);
+  await f.cycle();
+  const download = f.service.add();
+  f.service.faults.set(`source ${download}`, 'timeout');
+  await f.cycle();
+  f.service.faults.clear();
+  const state = f.service.add();
+  f.service.before = (call) => { if (call === `state ${state}`) throw asksToWait(); };
+  for (let i = 0; i < 2; i += 1) await assert.rejects(f.cycle(), { retryAfterMs: HOUR });
+  assert.equal(f.visible().includes(download), true);
+});
+
 test('a request to wait during a listing ends the cycle before the next mailbox', async (t) => {
   const f = setup(t, { mailboxes: ['A', 'B'] });
   f.service.before = (call) => { if (call === 'resolve A') throw asksToWait('protocol_error'); };

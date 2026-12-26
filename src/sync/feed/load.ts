@@ -1,10 +1,9 @@
 import { LIMITS } from '../../domain/contracts/limits.ts';
 import type { FeedContext } from './cycle.ts';
-import { latestFailureLast } from './failures.ts';
 import type { LoadedMessage, PendingMessage } from './ports.ts';
 
 /**
- * Loads what waits, oldest first. Both steps share the budget of the cycle, and return false when that or a stop ended
+ * Loads what waits, oldest first. All steps share the budget of the cycle, and return false when that or a stop ended
  * them before the last message. No message is tried twice in one cycle, so a failure counts only once.
  */
 export class Loader {
@@ -20,13 +19,20 @@ export class Loader {
     return true;
   }
 
-  /** What is left. What failed before comes last and one at a time, so that none of them takes others with it. */
+  /** What failed before. */
+  failed(): PendingMessage[] { return this.#waiting().filter((message) => this.#failedBefore(message) && !this.#tried.has(message.remoteId)); }
+
+  /** For what failed before, so that none of it takes others with it. */
+  async loadAlone(message: PendingMessage): Promise<boolean> {
+    const added = await this.#add(message);
+    await this.#batches.flush();
+    return added;
+  }
+
+  /** What became ready since. */
   async loadRest(): Promise<boolean> {
     if (!(await this.loadFresh())) return false;
-    for (const message of latestFailureLast(this.#waiting(), this.#context.memory.failed)) {
-      if (!this.#tried.has(message.remoteId) && !(await this.#add(message))) return false;
-      await this.#batches.flush();
-    }
+    for (const message of this.failed()) if (!(await this.loadAlone(message))) return false;
     return true;
   }
 

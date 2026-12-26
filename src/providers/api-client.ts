@@ -4,6 +4,7 @@ import { matchVendorRequest } from '../domain/contracts/vendor-requests.ts';
 import { MailtrixError } from '../domain/errors.ts';
 import type { AccessTokens, Clock, HttpResponse, HttpTransport } from '../domain/ports.ts';
 import type { Secret } from '../domain/secret.ts';
+import { ask } from './ask.ts';
 import { UncodedLoginRefusal } from './imap/errors.ts';
 import { retryAfterMs } from './retry-after.ts';
 
@@ -52,10 +53,10 @@ export class UnexplainedRefusal extends MailtrixError {}
 export function createApiClient(vendor: ApiVendor, { http, clock, tokens, signal, timeoutMs, pace }: ApiDeps): ApiClient {
   const send = async (url: string, token: Secret, { maxBytes = JSON_MAX_BYTES, truncate = false, cost = 1, headers = {} }: ApiOptions): Promise<HttpResponse> => {
     await pace?.(cost);
-    return http({
+    return ask(http, {
       url, method: 'GET', headers: { accept: 'application/json', ...vendor.headers, ...headers, authorization: `Bearer ${token.reveal()}` },
       maxResponseBytes: maxBytes, direct: false, ...(truncate ? { onLimit: 'truncate' as const } : {}),
-    }, AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]));
+    }, signal, timeoutMs);
   };
   const get = async (url: string, options: ApiOptions = {}): Promise<HttpResponse> => {
     if (matchVendorRequest(vendor.provider, 'GET', url) === null) throw new MailtrixError('protocol_error', 'the mail service named an address that Mailtrix does not use');

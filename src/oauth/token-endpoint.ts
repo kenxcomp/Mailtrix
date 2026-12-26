@@ -6,6 +6,7 @@ import { OAUTH_SCOPES, oauthEndpoints } from '../domain/contracts/oauth.ts';
 import { MailtrixError } from '../domain/errors.ts';
 import type { Clock, HttpResponse, HttpTransport } from '../domain/ports.ts';
 import { Secret } from '../domain/secret.ts';
+import { ask } from '../providers/ask.ts';
 import { oauthFailure } from './errors.ts';
 
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -28,11 +29,10 @@ const answerSchema = z.object({
 
 /** A form post. Only the token and the device-code endpoint are ever addressed this way. */
 export function postForm({ http }: OAuthDeps, url: string, form: Record<string, string>, signal: AbortSignal | undefined): Promise<HttpResponse> {
-  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-  return http({
+  return ask(http, {
     url, method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' }, body: new URLSearchParams(form).toString(),
     maxResponseBytes: LIMITS.oauthResponseMaxBytes, direct: false,
-  }, signal ? AbortSignal.any([signal, timeout]) : timeout);
+  }, signal, REQUEST_TIMEOUT_MS);
 }
 
 export function requestTokens(deps: OAuthDeps, client: OAuthClient, grant: Record<string, string>, signal: AbortSignal | undefined): Promise<HttpResponse> {

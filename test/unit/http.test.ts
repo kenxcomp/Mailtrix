@@ -5,8 +5,14 @@ import https from 'node:https';
 import net, { type AddressInfo, type LookupFunction } from 'node:net';
 import test from 'node:test';
 import { createHttpTransport } from '../../src/app/http.ts';
-import type { HttpRequest } from '../../src/domain/ports.ts';
+import type { HttpRequest, HttpTransport } from '../../src/domain/ports.ts';
+import { Secret } from '../../src/domain/secret.ts';
+import { createRedactor } from '../../src/credentials/redactor.ts';
+import { readTokens, requestTokens, type OAuthClient } from '../../src/oauth/token-endpoint.ts';
+import { createApiClient } from '../../src/providers/api-client.ts';
+import { GMAIL } from '../../src/providers/gmail/errors.ts';
 import { selfSignedCert } from '../support/certs.ts';
+import { FakeClock } from '../support/fakes.ts';
 
 const signal = () => AbortSignal.timeout(5000);
 async function serve(t: test.TestContext, server: net.Server): Promise<number> {
@@ -59,6 +65,29 @@ test('the caller learns when the request is written and when the answer begins',
   const stalls = await serve(t, http.createServer((req, res) => { req.resume().on('end', () => { res.writeHead(429, { 'retry-after': '7' }); res.write('x'); }); }));
   await assert.rejects(createHttpTransport()(get(`http://127.0.0.1:${stalls}/`, { method: 'POST', body: 'x', progress }), AbortSignal.timeout(300)), { code: 'timeout', requestSent: true });
   assert.deepEqual(events, ['written', '429 7']);
+});
+
+test('a mail or login service that asks to wait is understood when its answer breaks off', async (t) => {
+  let status = 503;
+  const port = await serve(t, http.createServer((req, res) => { req.resume().on('end', () => { res.writeHead(status, { 'retry-after': '120', 'content-length': '9' }); res.write('x', () => res.destroy()); }); }));
+  const local: HttpTransport = (request, stop) => createHttpTransport()({ ...request, url: `http://127.0.0.1:${port}/` }, stop);
+  const clock = new FakeClock();
+  const stop = new AbortController();
+  const tokens = { get: async () => new Secret('t'), replace: async () => new Secret('t') };
+  const api = createApiClient(GMAIL, { http: local, clock, tokens, signal: stop.signal, timeoutMs: 5000 });
+  const client: OAuthClient = { provider: 'gmail', tenant: null, clientId: 'c', clientSecret: null, slot: 's' };
+  const deps = { http: local, clock, redactor: createRedactor() };
+  const requests = [() => api.get('https://gmail.googleapis.com/gmail/v1/users/me/profile'), async () => readTokens(deps, client, await requestTokens(deps, client, {}, stop.signal))];
+  for (const request of requests) {
+    for (const [answer, code] of [[503, 'network_error'], [429, 'rate_limited'], [408, 'timeout']] as const) {
+      status = answer;
+      await assert.rejects(request(), { code, retryAfterMs: 120_000 });
+    }
+    // Only the body could tell what these mean.
+    for (status of [200, 400]) await assert.rejects(request(), { code: 'network_error', retryAfterMs: null });
+  }
+  stop.abort();
+  for (const request of requests) await assert.rejects(request(), { code: 'timeout', retryAfterMs: null });
 });
 
 test('the guard refuses before a connection is made', async (t) => {

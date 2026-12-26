@@ -5,7 +5,7 @@ import type { OAuthAccountConfig } from '../../domain/types.ts';
 import type { CycleResult } from '../cycle.ts';
 import type { Owner } from '../ports.ts';
 import { Checker } from './check.ts';
-import { concernsAccount, Failures } from './failures.ts';
+import { concernsAccount, Failures, latestFailureLast } from './failures.ts';
 import { readFeed } from './intake.ts';
 import { chooseNewest } from './listing.ts';
 import { Loader } from './load.ts';
@@ -93,8 +93,13 @@ async function run(context: FeedContext): Promise<boolean> {
   }
   // What is ready is loaded before anything that failed earlier, because that may end the cycle again.
   const loader = new Loader(context);
-  const caughtUp = await loader.loadFresh();
-  await checker.checkFailed();
+  let caughtUp = await loader.loadFresh();
+  // One order for both kinds of request, so that neither can keep the other from its turn for ever.
+  const retries = [
+    ...checker.failed().map((row) => ({ remoteId: row.remoteId, retry: async () => { await checker.check(row); } })),
+    ...loader.failed().map((message) => ({ remoteId: message.remoteId, retry: async () => { caughtUp &&= await loader.loadAlone(message); } })),
+  ];
+  for (const { retry } of latestFailureLast(retries, context.memory.failed)) await retry();
   if (!caughtUp || !(await loader.loadRest())) more = true;
   if (stop.aborted) return true;
 
