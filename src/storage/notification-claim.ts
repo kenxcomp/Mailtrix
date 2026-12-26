@@ -170,16 +170,17 @@ export class NotificationStorage {
     return this.#isMuted(loadRulebook(this.#db).rules, loadSubject(this.#db, messageId)!, category) ? 'muted' : null;
   }
 
-  /** Thread cooldown, then storm control. A row held back by the storm limit is added to the summary of its window. */
+  /** Thread cooldown, then storm control. Both look at a span with two ends, as the clock may have been set back. A row held back by the storm limit is added to the summary of its window. */
   #rate(accountId: string, row: { threadId: number; severity: Severity; channel: string; exempt: boolean }, now: number): SuppressionReason | null {
     const atLeast = SEVERITIES.slice(SEVERITIES.indexOf(row.severity));
     const recent = this.#db.prepare(`SELECT 1 FROM notifications WHERE account_id = ? AND thread_id = ? AND kind = 'message' AND channel = ? AND state = 'sent'
-      AND sent_at > ? AND severity IN (${atLeast.map(() => '?').join(', ')})`).get(accountId, row.threadId, row.channel, now - LIMITS.threadCooldownMs, ...atLeast);
+      AND sent_at > ? AND sent_at < ? AND severity IN (${atLeast.map(() => '?').join(', ')})`)
+      .get(accountId, row.threadId, row.channel, now - LIMITS.threadCooldownMs, now + LIMITS.threadCooldownMs, ...atLeast);
     if (recent) return 'thread_cooldown';
     if (row.exempt) return null;
     const window = Math.floor(now / LIMITS.stormWindowMs) * LIMITS.stormWindowMs;
-    const sent = Number(this.#db.prepare(`SELECT count(*) AS n FROM notifications WHERE account_id = ? AND kind = 'message' AND channel = ? AND state = 'sent' AND sent_at >= ?`)
-      .get(accountId, row.channel, window)?.['n']);
+    const sent = Number(this.#db.prepare(`SELECT count(*) AS n FROM notifications WHERE account_id = ? AND kind = 'message' AND channel = ? AND state = 'sent' AND sent_at >= ? AND sent_at < ?`)
+      .get(accountId, row.channel, window, window + LIMITS.stormWindowMs)?.['n']);
     if (sent < LIMITS.stormMaxPerWindow) return null;
     this.#db.prepare(`INSERT INTO notifications (dedup_key, account_id, kind, severity, channel, state, suppressed_count, not_before, created_at)
       VALUES (?, ?, 'storm', 'important', ?, 'pending', 1, ?, ?) ON CONFLICT (dedup_key) DO UPDATE SET suppressed_count = suppressed_count + 1`)

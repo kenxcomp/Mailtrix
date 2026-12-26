@@ -5,16 +5,17 @@ import type { LoadedMessage, PendingMessage } from './ports.ts';
 
 /**
  * Loads what waits, oldest first. Both steps share the budget of the cycle, and return false when that or a stop ended
- * them before the last message.
+ * them before the last message. No message is tried twice in one cycle, so a failure counts only once.
  */
 export class Loader {
   readonly #context: FeedContext;
   readonly #batches: Batches;
+  readonly #tried = new Set<string>();
   constructor(context: FeedContext) { this.#context = context; this.#batches = new Batches(context); }
 
   /** Everything that did not fail before. */
   async loadFresh(): Promise<boolean> {
-    for (const message of this.#waiting()) if (!this.#failedBefore(message) && !(await this.#batches.add(message))) return false;
+    for (const message of this.#waiting()) if (!this.#failedBefore(message) && !(await this.#add(message))) return false;
     await this.#batches.flush();
     return true;
   }
@@ -23,12 +24,13 @@ export class Loader {
   async loadRest(): Promise<boolean> {
     if (!(await this.loadFresh())) return false;
     for (const message of latestFailureLast(this.#waiting(), this.#context.memory.failed)) {
-      if (!(await this.#batches.add(message))) return false;
+      if (!this.#tried.has(message.remoteId) && !(await this.#add(message))) return false;
       await this.#batches.flush();
     }
     return true;
   }
 
+  #add(message: PendingMessage): Promise<boolean> { this.#tried.add(message.remoteId); return this.#batches.add(message); }
   #waiting(): PendingMessage[] { return this.#context.deps.store.toLoad(this.#context.account.id); }
   #failedBefore({ remoteId, failures }: PendingMessage): boolean { return failures > 0 || this.#context.memory.failed.has(remoteId); }
 }

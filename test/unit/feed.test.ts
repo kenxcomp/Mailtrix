@@ -226,6 +226,24 @@ test('a failure counts only while the same request works for another message', a
   assert.equal(f.service.count(`source ${bad}`), 1);
 });
 
+test('a message is tried once in a cycle, so three cycles in a row give it up', async (t) => {
+  for (const kind of ['state', 'source']) {
+    const f = setup(t);
+    f.service.add(2 * HOUR);
+    await f.cycle();
+    const bad = f.service.add();
+    f.service.faults.set(`${kind} ${bad}`, 'timeout');
+    for (const failures of [1, 2]) {
+      f.service.calls.length = 0;
+      await f.cycle();
+      assert.equal(f.service.count(`${kind} ${bad}`), 1, kind);
+      assert.deepEqual(f.rows(`SELECT failures FROM remote_items WHERE remote_id = '${bad}'`), [String(failures)]);
+    }
+    await f.cycle();
+    assert.equal(f.visible().includes(bad), true);
+  }
+});
+
 test('login problems and limits end the cycle and never count, and what was loaded is kept', async (t) => {
   const f = setup(t);
   const [first, second] = [f.service.add(2 * HOUR), f.service.add(HOUR)];

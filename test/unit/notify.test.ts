@@ -80,6 +80,16 @@ test('thread cooldown lets only a higher severity through', async (t) => {
   assert.equal(channel.delivered.length, 4);
 });
 
+test('what was sent before the clock was set back holds nothing back', async (t) => {
+  const { add, deliver, rows, clock } = await setup(t);
+  for (let i = 0; i < 10; i += 1) await add('important');
+  await deliver();
+  await clock.advance(-24 * 60 * MINUTE);
+  await add('important', { thread: '<1>' });
+  await deliver();
+  assert.equal(rows().at(-1), 'sent:null');
+});
+
 test('state is checked again before sending', async (t) => {
   const { db, add, deliver, rows, mail, owner, epoch, clock } = await setup(t);
   await add('urgent', { seen: true });

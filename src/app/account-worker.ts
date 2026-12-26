@@ -71,7 +71,8 @@ export class AccountWorker {
   dueAt(): number | null {
     const status = getStatus(this.#context.db, this.owner.id);
     if (needsUser(status.state)) return null;
-    return dueTime(status.nextAttemptAt ?? this.#nextPollAt, this.#context.clock.now().getTime());
+    const now = this.#context.clock.now().getTime();
+    return status.nextAttemptAt === null ? dueTime(this.#nextPollAt, now, now + this.#account.pollSeconds * 1000) : dueTime(status.nextAttemptAt, now);
   }
 
   /** The report of an account whose server asked to wait and is not to be reached before that time, or null. */

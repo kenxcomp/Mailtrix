@@ -176,8 +176,11 @@ test('a clock that is set back does not prolong the time to wait', async (t) => 
     assert.equal(untilNextAttempt()! > 2 * 24 * HOUR, true);
     assert.deepEqual(await engine.runOnce({ force }), { accounts: [{ accountId: 'a', ok: true, errorCode: null, stored: 0 }] });
     // The poll interval is kept in memory, by the same clock.
-    await f.clock.advance(-3 * 24 * HOUR);
-    assert.equal((await engine.runOnce()).accounts.length, 1);
+    for (const back of [2 * HOUR, 3 * 24 * HOUR]) {
+      await f.clock.advance(-back);
+      assert.equal((await engine.runOnce()).accounts.length, 1);
+    }
+    assert.equal((await engine.runOnce()).accounts.length, 0);
   }
 
   failWith(24 * 3600);
