@@ -141,7 +141,7 @@ test('WGMAIL-01 mail that was archived after the request is left alone, although
   assert.deepEqual([...first.labels], before);
 });
 
-test('WGMAIL-01 mail that came back to the inbox after the request is left alone, unless the inbox is not synced', bounded, async (t) => {
+test('WGMAIL-01 mail that came back to the inbox after the request is left alone, also if the inbox is not synced', bounded, async (t) => {
   for (const mailboxes of [['INBOX', 'Work'], ['Work']]) {
     await t.test(mailboxes.join(' and '), bounded, async (sub) => {
       const r = await setup(sub, 'gmail', undefined, 'Work', mailboxes);
@@ -152,12 +152,11 @@ test('WGMAIL-01 mail that came back to the inbox after the request is left alone
       assert.ok((await r.engine.runOnce({ force: true })).accounts[0]?.ok);
       const make = [() => actions.label(r.id, 'Later'), () => actions.archive(r.id), () => actions.quarantine(r.id), () => actions.delete(r.id)];
       const requests = make.map((request) => request());
-      const isSynced = mailboxes.includes('INBOX');
       for (const { approvalId } of requests) {
         backToInbox(api, first.id);
-        assert.equal((await r.approve(approvalId)).outcome, isSynced ? 'gone' : 'done');
+        assert.equal((await r.approve(approvalId)).outcome, 'gone');
       }
-      assert.equal(r.mutations().length, isSynced ? 0 : 4);
+      assert.deepEqual(r.mutations(), []);
     });
   }
 });
