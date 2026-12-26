@@ -30,9 +30,10 @@ export async function runCommand(argv: string[], env: NodeJS.ProcessEnv): Promis
     const options = { ...command.options, ...(command.json === false ? {} : { json: { type: 'boolean' as const } }) };
     return (await command.run(context, new Args(rest, options, command.positionals))) ?? 0;
   } catch (error) {
-    const safe = toSafeResult(error);
-    const line = context.json ? JSON.stringify({ error: safe }) : `error: ${safe.code}: ${safe.message}`;
-    process.stderr.write(`${context.redactor.redact(line)}\n`);
+    const { code, message } = toSafeResult(error);
+    // Before it is serialized: a secret that looks like a key or the code must not change the form of the answer.
+    const safe = { code, message: context.redactor.redact(message) };
+    process.stderr.write(`${context.json ? JSON.stringify({ error: safe }) : `error: ${safe.code}: ${safe.message}`}\n`);
     return exitCodeOf(error);
   }
 }

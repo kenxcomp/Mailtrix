@@ -5,14 +5,18 @@ const STRING_FIELDS = ['accountId', 'profileId', 'channelId', 'code', 'state'] a
 const NUMBER_FIELDS = ['mailboxId', 'messageId', 'count', 'durationMs'] as const;
 const MAX_FIELD_CHARS = 100;
 
-/** One JSON object per line. Unknown fields are dropped. */
+/** One JSON object per line. Unknown fields are dropped. Each value is redacted on its own, so the line stays valid JSON. */
 export function createLogger(write: (line: string) => void, redactor: Redactor): Logger {
+  const clean = (value: string) => redactor.redact(value).slice(0, MAX_FIELD_CHARS);
   return {
     log(level, event, fields: LogFields = {}) {
-      const line: Record<string, string | number> = { at: new Date().toISOString(), level, event: String(event).slice(0, MAX_FIELD_CHARS) };
-      for (const key of STRING_FIELDS) if (typeof fields[key] === 'string') line[key] = fields[key].slice(0, MAX_FIELD_CHARS);
-      for (const key of NUMBER_FIELDS) if (typeof fields[key] === 'number') line[key] = fields[key];
-      write(redactor.redact(JSON.stringify(line)));
+      const line: Record<string, string | number> = { at: new Date().toISOString(), level, event: clean(String(event)) };
+      for (const key of STRING_FIELDS) if (typeof fields[key] === 'string') line[key] = clean(fields[key]);
+      for (const key of NUMBER_FIELDS) {
+        const value = fields[key];
+        if (typeof value === 'number') line[key] = clean(String(value)) === String(value) ? value : clean(String(value));
+      }
+      write(JSON.stringify(line));
     },
   };
 }
