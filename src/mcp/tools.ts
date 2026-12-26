@@ -13,4 +13,5 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   list_rules: 'Lists the user\'s triage rules in the order they apply, and the free-text preferences.',
   get_digest: 'Returns the newsletters and mailing list messages of one local calendar day, grouped by subscription. The default is today.',
   list_subscriptions: 'Lists mailing lists and newsletters with message counts and dates, most recently active first.',
+  list_digest_sections: 'Lists the digest sections that the user created, in digest order, with the number of subscriptions and unread messages in each and in none of them.',
 };

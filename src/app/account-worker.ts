@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { createContentParser, type ContentParser } from '../content/parser.ts';
 import type { ErrorCode } from '../domain/contracts/enums.ts';
-import { MailtrixError } from '../domain/errors.ts';
+import { MailtrixError, notImplemented } from '../domain/errors.ts';
 import type { Clock, CredentialStore, Logger, MailProviderAdapter, NotifierChannel, SecurityAnalyzer } from '../domain/ports.ts';
 import type { AccountConfig, AccountCycleReport } from '../domain/types.ts';
 import { deliverDue, type NotificationStore } from '../notify/dispatcher.ts';
@@ -160,10 +160,12 @@ export class AccountWorker {
 
   #runCycle(credential: Awaited<ReturnType<CredentialStore['get']>>, signal: AbortSignal) {
     const { mail, clock, provider, analyzer, timings } = this.#context;
+    const account = this.#account;
+    if (account.provider !== 'imap') notImplemented(`${account.provider} sync`);
     return runSyncCycle({
       store: mail, now: () => clock.now(), ...createMessageReader(this.#parser, analyzer),
       checkpoint: async (name) => { await this.#reach(name); if (name === 'sync.after_commit') this.onFollowup('triage'); },
-    }, provider, this.#account, credential, { signal, stop: this.stopping, deadlineMs: timings.cycleMs });
+    }, provider, account, credential, { signal, stop: this.stopping, deadlineMs: timings.cycleMs });
   }
 
   #succeeded(): Promise<void> {

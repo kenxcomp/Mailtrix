@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { IMAP_COMMAND_ALLOWLIST } from '../../src/domain/contracts/enums.ts';
 import { Secret } from '../../src/domain/secret.ts';
-import type { AccountConfig, EngineTimings } from '../../src/domain/types.ts';
+import type { EngineTimings, ImapAccountConfig } from '../../src/domain/types.ts';
 import { toSafeError, UncodedLoginRefusal } from '../../src/providers/imap/errors.ts';
 import { createImapProvider } from '../../src/providers/imap/provider.ts';
 import { compressUids } from '../../src/providers/imap/uid-set.ts';
@@ -17,7 +17,7 @@ async function setup(t: test.TestContext, options: { security?: 'tls' | 'starttl
   const security = options.security ?? 'tls';
   const server = await FakeImapServer.start({ security, ...pair, ...(options.hideStarttls ? { hideStarttls: true } : {}) });
   t.after(() => server.stop());
-  const account = { host: server.host, port: server.port, tlsMode: security, trustedCertPem: options.cert === undefined ? pair.cert : options.cert, username: server.user } as AccountConfig;
+  const account = { host: server.host, port: server.port, tlsMode: security, trustedCertPem: options.cert === undefined ? pair.cert : options.cert, username: server.user } as ImapAccountConfig;
   const connect = (signal = new AbortController().signal) => createImapProvider(options.timings).connect(account, new Secret(server.password), signal);
   const only = (name: string, fault: Fault | ((c: FakeCommand) => Fault | undefined)) => { server.fault = (c) => (c.name === name ? (typeof fault === 'function' ? fault(c) : fault) : undefined); };
   return { server, connect, only };

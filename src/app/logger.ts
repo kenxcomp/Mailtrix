@@ -1,7 +1,7 @@
 import type { Redactor } from '../credentials/redactor.ts';
 import type { LogFields, Logger } from '../domain/ports.ts';
 
-const STRING_FIELDS = ['accountId', 'profileId', 'code', 'state'] as const;
+const STRING_FIELDS = ['accountId', 'profileId', 'channelId', 'code', 'state'] as const;
 const NUMBER_FIELDS = ['mailboxId', 'messageId', 'count', 'durationMs'] as const;
 const MAX_FIELD_CHARS = 100;
 

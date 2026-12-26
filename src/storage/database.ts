@@ -12,10 +12,26 @@ const WAL_ATTEMPTS = 40;
 const WAL_WAIT_MS = 50;
 
 /**
+ * Points of an upgrade where a test may simulate a crash or let another process act, in this order. The callback runs
+ * synchronously. `upgrade.locked`: both locks are held. `upgrade.backup_written`: the backup has its final name.
+ */
+export type UpgradeCheckpoint = 'upgrade.locked' | 'upgrade.backup_written' | 'upgrade.before_commit' | 'upgrade.committed';
+
+export interface OpenOptions {
+  /** The caller holds the daemon lock of this home, so an upgrade does not take it. */
+  holdsDaemonLock?: boolean;
+  /** How long an upgrade waits for the daemon lock. Defaults to `LIMITS.upgradeLockWaitMs`. */
+  lockWaitMs?: number;
+  /** Decides whether the backup is old enough to go: its age is this minus the modification time of the file. */
+  now?: () => Date;
+  checkpoint?: (name: UpgradeCheckpoint) => void;
+}
+
+/**
  * `readwrite` creates the file (0600), sets the pragmas of plan section 5 and migrates.
  * `readonly` never writes: `schema_not_ready` if missing or older, `schema_too_new` if newer.
  */
-export function openDatabase(home: string, mode: 'readwrite' | 'readonly', migrations: readonly Migration[] = MIGRATIONS): DatabaseSync {
+export function openDatabase(home: string, mode: 'readwrite' | 'readonly', migrations: readonly Migration[] = MIGRATIONS, _options: OpenOptions = {}): DatabaseSync {
   const path = join(home, HOME_FILES.database);
   const supported = migrations.at(-1)?.version ?? 0;
   if (mode === 'readonly') return openReadOnly(path, supported);

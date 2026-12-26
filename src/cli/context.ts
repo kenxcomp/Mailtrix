@@ -58,6 +58,7 @@ export class CommandContext {
   #watched(store: CredentialStore): CredentialStore {
     return {
       set: (ref, secret) => { this.redactor.register(secret); return store.set(ref, secret); },
+      setParts: (parts) => { for (const { secret } of parts) this.redactor.register(secret); return store.setParts(parts); },
       get: async (ref) => { const secret = await store.get(ref); this.redactor.register(secret); return secret; },
       delete: (ref) => store.delete(ref),
     };

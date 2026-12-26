@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createImapProvider } from '../../src/providers/imap/provider.ts';
 import { Secret } from '../../src/domain/secret.ts';
-import type { AccountConfig } from '../../src/domain/types.ts';
+import type { ImapAccountConfig } from '../../src/domain/types.ts';
 import { selfSignedCert } from '../support/certs.ts';
 import { cliEnv, NOT_MACOS, runCli } from '../support/system.ts';
 import { bounded, login, mailboxServer } from './harness.ts';
 
-function account(server: Awaited<ReturnType<typeof mailboxServer>>['server'], tlsMode: 'tls' | 'starttls', trustedCertPem: string | null): AccountConfig {
+function account(server: Awaited<ReturnType<typeof mailboxServer>>['server'], tlsMode: 'tls' | 'starttls', trustedCertPem: string | null): ImapAccountConfig {
   return {
     id: 'transport', generation: 'test', credentialRef: 'transport', label: 'Transport', provider: 'imap',
     address: server.user, host: server.host, port: server.port, tlsMode, trustedCertPem,

@@ -1,18 +1,26 @@
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
-import type { AccountState, EgressPolicy, LlmProviderKind, TlsMode } from '../domain/contracts/enums.ts';
+import type { AccountState, EgressPolicy, LlmProviderKind, OAuthProviderKind, TlsMode } from '../domain/contracts/enums.ts';
 import type { AccountConfig, LlmProfile } from '../domain/types.ts';
 
 type Row = Record<string, SQLOutputValue>;
 
 function toAccount(row: Row): AccountConfig {
-  return {
+  const common = {
     id: String(row['id']), generation: String(row['generation']), credentialRef: String(row['credential_ref']),
-    label: String(row['label']), provider: 'imap', address: String(row['address']),
-    host: String(row['host']), port: Number(row['port']), tlsMode: row['tls_mode'] as TlsMode,
-    trustedCertPem: row['trusted_cert_pem'] as string | null, username: String(row['username']),
+    label: String(row['label']), address: String(row['address']),
     pollSeconds: Number(row['poll_seconds']), trustedAuthservIds: JSON.parse(String(row['trusted_authserv_ids'])) as string[],
     egressPolicy: row['egress_policy'] as EgressPolicy, llmProfileId: row['llm_profile_id'] as string | null,
     enabled: row['enabled'] === 1,
+  };
+  if (row['provider'] !== 'imap') {
+    return {
+      ...common, provider: row['provider'] as OAuthProviderKind, clientId: String(row['oauth_client_id']),
+      tenant: row['oauth_tenant'] as string | null, remoteIdentity: row['remote_identity'] as string | null,
+    };
+  }
+  return {
+    ...common, provider: 'imap', host: String(row['host']), port: Number(row['port']), tlsMode: row['tls_mode'] as TlsMode,
+    trustedCertPem: row['trusted_cert_pem'] as string | null, username: String(row['username']),
   };
 }
 
@@ -26,12 +34,15 @@ export function getAccount(db: DatabaseSync, id: string): AccountConfig | null {
 }
 
 export function insertAccount(db: DatabaseSync, account: AccountConfig, mailboxes: string[], createdAt: number): void {
+  const imap = account.provider === 'imap' ? account : null;
+  const oauth = account.provider === 'imap' ? null : account;
   db.prepare(`INSERT INTO accounts (id, generation, credential_ref, label, provider, address, host, port, tls_mode, trusted_cert_pem,
-      username, poll_seconds, trusted_authserv_ids, egress_policy, llm_profile_id, enabled, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-    account.id, account.generation, account.credentialRef, account.label, account.provider, account.address, account.host,
-    account.port, account.tlsMode, account.trustedCertPem, account.username, account.pollSeconds,
+      username, poll_seconds, trusted_authserv_ids, egress_policy, llm_profile_id, enabled, created_at, oauth_client_id, oauth_tenant, remote_identity)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    account.id, account.generation, account.credentialRef, account.label, account.provider, account.address, imap?.host ?? null,
+    imap?.port ?? null, imap?.tlsMode ?? null, imap?.trustedCertPem ?? null, imap?.username ?? null, account.pollSeconds,
     JSON.stringify(account.trustedAuthservIds), account.egressPolicy, account.llmProfileId, account.enabled ? 1 : 0, createdAt,
+    oauth?.clientId ?? null, oauth?.tenant ?? null, oauth?.remoteIdentity ?? null,
   );
   db.prepare('INSERT INTO account_status (account_id) VALUES (?)').run(account.id);
   const insert = db.prepare('INSERT INTO mailboxes (account_id, path) VALUES (?, ?)');

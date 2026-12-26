@@ -4,7 +4,7 @@ import { dayBounds, localDay } from '../digest/catalog.ts';
 import { SEVERITIES, type AccountState, type Category, type Severity } from '../domain/contracts/enums.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
 import { TOOL_SCHEMAS, type ToolInput, type ToolName, type ToolResult } from '../domain/contracts/schemas.ts';
-import { MailtrixError } from '../domain/errors.ts';
+import { MailtrixError, notImplemented } from '../domain/errors.ts';
 import type { Clock } from '../domain/ports.ts';
 import { loadRulebook } from '../storage/rulebook.ts';
 import { loadSubject } from '../storage/subjects.ts';
@@ -139,6 +139,8 @@ export function createQueries(db: DatabaseSync, options: { accounts?: string[]; 
       const { rows, next } = page(found, limit, (r) => ({ at: Number(r['last_seen_at']), id: Number(r['id']) }));
       return { subscriptions: rows.map(toSubscription), next_cursor: next };
     },
+
+    list_digest_sections() { return notImplemented('digest sections'); },
   };
 
   const checked = <T extends ToolName>(name: T) => (input: ToolInput<T>): ToolResult<T> => {
@@ -163,6 +165,6 @@ function toSubscription(row: SqlRow): ToolResult<'list_subscriptions'>['subscrip
     id: String(row['id']), account_id: String(row['account_id']), list_key: wrapTruncated(String(row['list_key']), LIMITS.outAddress).text,
     display_name: wrapNullable(row['display_name'], LIMITS.outName), sender_address: wrapNullable(row['sender_address'], LIMITS.outAddress),
     has_unsubscribe: row['has_unsubscribe'] === 1, message_count: Number(row['message_count']),
-    first_seen_at: Number(row['first_seen_at']), last_seen_at: Number(row['last_seen_at']),
+    first_seen_at: Number(row['first_seen_at']), last_seen_at: Number(row['last_seen_at']), section: null,
   };
 }

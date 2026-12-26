@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { MailtrixError } from '../domain/errors.ts';
+import { MailtrixError, notImplemented } from '../domain/errors.ts';
 import { assertStorable } from '../credentials/keychain.ts';
 import type { AccountConfig } from '../domain/types.ts';
 import { createImapProvider } from '../providers/imap/provider.ts';
@@ -35,6 +35,8 @@ export function accountService({ db, lifecycle, credentials, now }: ServiceConte
         if (config.llmProfileId !== null) audit('llm_profile.assigned', config.id, { profile: config.llmProfileId });
       }));
     },
+    async addOAuth() { notImplemented('OAuth login'); },
+    async reauth() { notImplemented('OAuth login'); },
     list: () => listAccounts(db),
     async setPassword(id, password) {
       // Read before waiting for the lock: an account that is replaced meanwhile must not get this password.
@@ -96,6 +98,7 @@ export function accountService({ db, lifecycle, credentials, now }: ServiceConte
     },
     async test(id) {
       const config = account(id);
+      if (config.provider !== 'imap') notImplemented('OAuth account test');
       const paths = listMailboxPaths(db, id);
       const password = await credentials.get(config.credentialRef);
       const session = await createImapProvider().connect(config, password, AbortSignal.timeout(TEST_TIMEOUT_MS));

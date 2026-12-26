@@ -37,7 +37,7 @@ async function setup(t: test.TestContext, options: { mailboxes?: string[]; timin
     id: 'a', generation: 'g', credentialRef: 'r', label: 'A', provider: 'imap', address: 'user@example.test', host: server.host, port: server.port, tlsMode: 'tls', trustedCertPem: pair.cert,
     username: server.user, pollSeconds: 120, trustedAuthservIds: [], egressPolicy: 'local_only', llmProfileId: null, enabled: true,
   };
-  db.exec("INSERT INTO credential_refs VALUES ('r', 'imap', 'active', 0)");
+  db.exec("INSERT INTO credential_refs (ref, kind, state, updated_at) VALUES ('r', 'imap', 'active', 0)");
   insertAccount(db, account, options.mailboxes ?? ['INBOX'], clock.now().getTime());
   const hook = { at: (_name: SyncCheckpoint): void | Promise<void> => {} };
   const deps = {

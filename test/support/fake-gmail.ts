@@ -1,0 +1,165 @@
+import type { Clock } from '../../src/domain/ports.ts';
+import type { FakeOAuth } from './fake-oauth.ts';
+import type { VendorHost, VendorNet, VendorReply, VendorRequest } from './vendor-net.ts';
+
+export interface GmailMessage { id: string; threadId: string; labels: Set<string>; receivedAt: number; raw: Buffer }
+type Change = 'messagesAdded' | 'messagesDeleted' | 'labelsAdded' | 'labelsRemoved';
+interface HistoryRecord { id: number; change: Change; message: { id: string; threadId: string; labelIds: string[] }; labelIds?: string[] }
+
+const LIST_EXCLUDES = ['TRASH', 'SPAM'];
+const SYSTEM_LABELS = ['INBOX', 'UNREAD', 'STARRED', 'IMPORTANT', 'SENT', 'DRAFT', 'SPAM', 'TRASH', 'CATEGORY_UPDATES'];
+
+/** One Gmail mailbox behind the Gmail API. Changes are made with the methods, never through the API: it has no write route. */
+export class FakeGmail {
+  readonly host: VendorHost;
+  readonly address: string;
+  readonly messages = new Map<string, GmailMessage>();
+  /** Label id to name. */
+  readonly labels = new Map<string, string>(SYSTEM_LABELS.map((name) => [name, name]));
+  /** `messages.get?format=minimal` promises only id, thread and labels. True leaves out the other fields. */
+  sparseMinimal = false;
+  /** Upper limits of a page, below what the client asks for. */
+  pageSize = { messages: 500, history: 500 };
+  /** Changes the records of one history page before it is sent: repeat or reorder them. */
+  shapeHistory: (records: object[]) => object[] = (records) => records;
+  readonly #oauth: FakeOAuth;
+  readonly #clock: Clock;
+  #history: HistoryRecord[] = [];
+  #historyId = 1000;
+  #oldestHistoryId = 0;
+  #sequence = 0;
+  #pageTokensValid = true;
+
+  private constructor(oauth: FakeOAuth, clock: Clock, address: string, host: VendorHost) {
+    this.#oauth = oauth;
+    this.#clock = clock;
+    this.address = address;
+    this.host = host;
+  }
+  static async start(net: VendorNet, oauth: FakeOAuth, clock: Clock, address = 'user@gmail.test'): Promise<FakeGmail> {
+    let self: FakeGmail | null = null;
+    const host = await net.host('https://gmail.googleapis.com', (request) => self!.#handle(request));
+    self = new FakeGmail(oauth, clock, address, host);
+    return self;
+  }
+
+  /** Mail arrives. Without `threadId` it starts a thread. Ids look like the real ones: 16 hex digits. */
+  deliver(source: string | Buffer, options: { labels?: string[]; receivedAt?: Date; threadId?: string } = {}): GmailMessage {
+    this.#sequence += 1;
+    const id = (0x18f0000000000000n + BigInt(this.#sequence)).toString(16);
+    const message: GmailMessage = {
+      id, threadId: options.threadId ?? id, labels: new Set(options.labels ?? ['INBOX', 'UNREAD']), receivedAt: Number(options.receivedAt ?? this.#clock.now()), raw: Buffer.from(source),
+    };
+    this.messages.set(id, message);
+    this.#record('messagesAdded', message);
+    return message;
+  }
+  addLabels(id: string, ...labels: string[]): void {
+    const message = this.#message(id);
+    for (const label of labels) message.labels.add(label);
+    this.#record('labelsAdded', message, labels);
+  }
+  removeLabels(id: string, ...labels: string[]): void {
+    const message = this.#message(id);
+    for (const label of labels) message.labels.delete(label);
+    this.#record('labelsRemoved', message, labels);
+  }
+  trash(id: string): void { this.addLabels(id, 'TRASH'); this.removeLabels(id, 'INBOX'); }
+  /** Deletes for good. */
+  remove(id: string): void {
+    const message = this.#message(id);
+    this.messages.delete(id);
+    this.#record('messagesDeleted', message);
+  }
+  /** Every start id handed out so far is too old: `history.list` answers 404. */
+  expireHistory(): void { this.#oldestHistoryId = ++this.#historyId; this.#history = []; }
+  /** Page tokens handed out so far are refused with 400, but start ids stay valid. */
+  expirePageTokens(): void { this.#pageTokensValid = false; }
+  createLabel(name: string, id = `Label_${this.labels.size}`): string { this.labels.set(id, name); return id; }
+
+  #message(id: string): GmailMessage {
+    const message = this.messages.get(id);
+    if (!message) throw new Error('no such message in the fake mailbox');
+    return message;
+  }
+  #record(change: Change, message: GmailMessage, labelIds?: string[]): void {
+    this.#historyId += 7;
+    this.#history.push({ id: this.#historyId, change, message: { id: message.id, threadId: message.threadId, labelIds: [...message.labels] }, ...(labelIds ? { labelIds } : {}) });
+  }
+
+  #handle(request: VendorRequest): VendorReply {
+    const { method, url, headers } = request;
+    if (this.#oauth.mailboxOf(headers.authorization)?.toLowerCase() !== this.address.toLowerCase()) return failure(401, 'authError', 'UNAUTHENTICATED');
+    if (method !== 'GET') return failure(403, 'insufficientPermissions', 'PERMISSION_DENIED');
+    const path = /^\/gmail\/v1\/users\/me\/(.+)$/.exec(url.pathname)?.[1] ?? '';
+    const q = url.searchParams;
+    if (path === 'profile') return { json: { emailAddress: this.address, messagesTotal: this.messages.size, threadsTotal: this.messages.size, historyId: String(this.#historyId) } };
+    if (path === 'labels') return { json: { labels: [...this.labels].map(([id, name]) => ({ id, name, type: SYSTEM_LABELS.includes(id) ? 'system' : 'user' })) } };
+    if (path === 'messages') return this.#list(q);
+    if (path === 'history') return this.#listHistory(q);
+    const id = /^messages\/([0-9a-f]+)$/.exec(path)?.[1];
+    return id === undefined ? failure(404, 'notFound', 'NOT_FOUND') : this.#get(id, q);
+  }
+
+  #list(q: URLSearchParams): VendorReply {
+    const after = /^after:(\d+)$/.exec(q.get('q') ?? 'after:0');
+    if (!after) return failure(400, 'invalidArgument', 'INVALID_ARGUMENT');
+    const labels = q.getAll('labelIds');
+    if (labels.some((label) => !this.labels.has(label))) return failure(400, 'invalidArgument', 'INVALID_ARGUMENT');
+    const found = [...this.messages.values()]
+      .filter((m) => labels.every((label) => m.labels.has(label)) && !LIST_EXCLUDES.some((label) => m.labels.has(label)) && m.receivedAt >= Number(after[1]) * 1000)
+      .sort((a, b) => b.receivedAt - a.receivedAt || (a.id < b.id ? 1 : -1));
+    // A real page token names a position in the mailbox, so mail that arrives between two pages moves nothing.
+    const token = q.get('pageToken');
+    const start = token === null ? 0 : found.findIndex((m) => `${String(m.receivedAt).padStart(15, '0')}.${m.id}` < token);
+    const size = Math.min(Number(q.get('maxResults') ?? 100), 500, this.pageSize.messages);
+    const page = start < 0 ? [] : found.slice(start, start + size);
+    const last = page.at(-1);
+    const more = last !== undefined && start + size < found.length;
+    return { json: {
+      ...(page.length > 0 ? { messages: page.map((m) => ({ id: m.id, threadId: m.threadId })) } : {}),
+      ...(more ? { nextPageToken: `${String(last.receivedAt).padStart(15, '0')}.${last.id}` } : {}), resultSizeEstimate: found.length,
+    } };
+  }
+
+  #listHistory(q: URLSearchParams): VendorReply {
+    const start = Number(q.get('startHistoryId') ?? NaN);
+    if (!Number.isSafeInteger(start)) return failure(400, 'invalidArgument', 'INVALID_ARGUMENT');
+    if (start < this.#oldestHistoryId) return failure(404, 'notFound', 'NOT_FOUND');
+    const token = q.get('pageToken');
+    if (token !== null && !this.#pageTokensValid) return failure(400, 'invalidArgument', 'INVALID_ARGUMENT');
+    const label = q.get('labelId');
+    const types = q.getAll('historyTypes');
+    const names: Record<Change, string> = { messagesAdded: 'messageAdded', messagesDeleted: 'messageDeleted', labelsAdded: 'labelAdded', labelsRemoved: 'labelRemoved' };
+    const from = token === null ? start : Number(token.replace(/^h/, ''));
+    const found = this.#history.filter((r) => r.id > from && (label === null || r.message.labelIds.includes(label)) && (types.length === 0 || types.includes(names[r.change])));
+    const size = Math.min(Number(q.get('maxResults') ?? 100), 500, this.pageSize.history);
+    const page = found.slice(0, size);
+    const records = this.shapeHistory(page.map((r) => ({
+      id: String(r.id), messages: [{ id: r.message.id, threadId: r.message.threadId }], [r.change]: [{ message: r.message, ...(r.labelIds ? { labelIds: r.labelIds } : {}) }],
+    })));
+    return { json: { ...(records.length > 0 ? { history: records } : {}), ...(found.length > size ? { nextPageToken: `h${page.at(-1)!.id}` } : {}), historyId: String(this.#historyId) } };
+  }
+
+  #get(id: string, q: URLSearchParams): VendorReply {
+    const message = this.messages.get(id);
+    if (!message) return failure(404, 'notFound', 'NOT_FOUND');
+    const format = q.get('format') ?? 'full';
+    const base = { id, threadId: message.threadId, labelIds: [...message.labels] };
+    const rest = { historyId: String(this.#historyId), internalDate: String(message.receivedAt), sizeEstimate: message.raw.length };
+    let answer: Record<string, unknown>;
+    if (format === 'minimal') answer = this.sparseMinimal ? base : { ...base, ...rest };
+    else if (format === 'raw') answer = { ...base, ...rest, raw: message.raw.toString('base64url') };
+    else if (format === 'full') answer = { ...base, ...rest, payload: { mimeType: 'text/plain' } };
+    else return failure(400, 'invalidArgument', 'INVALID_ARGUMENT');
+    const mask = q.get('fields')?.split(',').map((field) => field.trim());
+    return { json: mask ? Object.fromEntries(Object.entries(answer).filter(([name]) => mask.includes(name))) : answer };
+  }
+}
+
+/** An error in the format of Google's APIs. */
+export function failure(status: number, reason: string, state: string, message = 'fixture error'): VendorReply {
+  return { status, json: { error: { code: status, message, status: state, errors: [{ message, domain: 'global', reason }] } } };
+}
+export const gmailRateLimited = (reason: 'rateLimitExceeded' | 'userRateLimitExceeded' = 'userRateLimitExceeded'): VendorReply => failure(403, reason, 'PERMISSION_DENIED');
+export const gmailApiDisabled = (): VendorReply => failure(403, 'accessNotConfigured', 'PERMISSION_DENIED');

@@ -1,7 +1,10 @@
 import type { Secret } from '../domain/secret.ts';
 
-/** Registers live secrets; `redact` removes them and their base64, base64url, hex and URL encodings. */
-export interface Redactor { register(secret: Secret): void; redact(text: string): string }
+/**
+ * Registers live secrets; `redact` removes them and their base64, base64url, hex and URL encodings. A `slot` names a
+ * value that is replaced over time, for example the access token of one account: only its current and previous value are kept.
+ */
+export interface Redactor { register(secret: Secret, slot?: string): void; redact(text: string): string }
 
 const REDACTED = '[REDACTED]';
 const MIN_FRAGMENT = 6;

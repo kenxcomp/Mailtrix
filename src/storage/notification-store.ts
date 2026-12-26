@@ -33,7 +33,7 @@ export function recoverNotifications(db: DatabaseSync, accountId: string | null 
   db.prepare(`UPDATE notifications SET state = 'pending', crash_retried = 1 WHERE ${interrupted}`).run(accountId);
 }
 
-interface Common { id: number; key: string; severity: Severity; accountLabel: string }
+interface Common { id: number; key: string; severity: Severity; accountId: string; accountLabel: string; createdAt: Date }
 export type ClaimedNotification = Common & (
   | { kind: 'message'; subject: string; fromName: string | null; fromAddress: string | null; summary: string; level: SecurityLevel }
   | { kind: 'storm'; suppressed: number }
@@ -60,7 +60,7 @@ export class NotificationStorage {
         WHERE n.account_id = ? AND n.state = 'pending' AND (n.not_before IS NULL OR n.not_before <= ?) ORDER BY n.id LIMIT 1`).get(owner.id, now);
       if (!row) return null;
       const id = Number(row['id']);
-      const common = { id, key: String(row['dedup_key']), severity: row['severity'] as Severity, accountLabel: String(row['label']) };
+      const common = { id, key: String(row['dedup_key']), severity: row['severity'] as Severity, accountId: owner.id, accountLabel: String(row['label']), createdAt: new Date(Number(row['created_at'])) };
       const suppress = (reason: SuppressionReason): ClaimResult => {
         this.#db.prepare("UPDATE notifications SET state = 'suppressed', reason = ? WHERE id = ?").run(reason, id);
         return { kind: 'suppressed' };

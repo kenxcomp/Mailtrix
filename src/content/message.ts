@@ -13,6 +13,6 @@ export function unreadableMessage(): ParsedMail {
   return {
     status: 'failed', messageIdHeader: null, references: [], inReplyTo: null, subject: empty, fromName: null, fromAddress: null,
     replyToAddress: null, to: [], cc: [], sentAt: null, bodyText: empty, bodyMain: empty, hiddenTextRemoved: false, unchecked: 'content',
-    links: [], attachments: [], authenticationResults: [], list: null, isBulk: false,
+    links: [], attachments: [], authenticationResults: [], list: null, isBulk: false, priority: null,
   };
 }

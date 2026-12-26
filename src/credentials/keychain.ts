@@ -3,8 +3,8 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { LIMITS } from '../domain/contracts/limits.ts';
 import { KEYCHAIN_SERVICE } from '../domain/contracts/settings.ts';
-import { MailtrixError } from '../domain/errors.ts';
-import type { CredentialStore } from '../domain/ports.ts';
+import { MailtrixError, notImplemented } from '../domain/errors.ts';
+import type { CredentialStore, KeychainProbe } from '../domain/ports.ts';
 import { Secret } from '../domain/secret.ts';
 
 export interface KeychainOptions {
@@ -12,6 +12,11 @@ export interface KeychainOptions {
   keychainPath?: string;
   /** Defaults to /usr/bin/security. Tests use a recording wrapper. */
   securityPath?: string;
+  /** Defaults to /usr/bin/osascript, which runs the built-in preflight. */
+  osascriptPath?: string;
+  /** Replaces the built-in preflight. */
+  probe?: KeychainProbe;
+  /** For each start of a tool, the preflight included. */
   timeoutMs?: number;
 }
 
@@ -69,6 +74,7 @@ export function createKeychainStore(options: KeychainOptions = {}): CredentialSt
       });
       if (stored !== encoded) throw unavailable('the keychain returned a different value than was stored');
     },
+    async setParts() { notImplemented('credential bundles'); },
     async get(ref) {
       const encoded = await read(ref);
       const value = Buffer.from(encoded, 'base64url').toString('utf8');

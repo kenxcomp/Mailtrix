@@ -45,13 +45,26 @@ export class FakeClock implements Clock {
   }
 }
 
-/** In-memory credential store. Set `unavailable` to simulate a locked keychain. */
+/** In-memory credential store. Set `unavailable` to simulate a locked keychain, `failAfterParts` for a write of a bundle that ends in the middle. */
 export class MemoryCredentialStore implements CredentialStore {
   readonly items = new Map<string, string>();
   unavailable = false;
+  failAfterParts: number | null = null;
+  /** Every reference that was read, in order. */
+  readonly reads: string[] = [];
   #check(): void { if (this.unavailable) throw new MailtrixError('credential_unavailable'); }
   async set(ref: string, secret: Secret): Promise<void> { this.#check(); this.items.set(ref, secret.reveal()); }
+  async setParts(parts: readonly { ref: string; secret: Secret }[]): Promise<void> {
+    this.#check();
+    const failAfter = this.failAfterParts;
+    for (const [index, { ref, secret }] of parts.entries()) {
+      if (index === failAfter) throw new MailtrixError('credential_unavailable');
+      this.items.set(ref, secret.reveal());
+    }
+    if (failAfter !== null && failAfter >= parts.length) throw new MailtrixError('credential_unavailable');
+  }
   async get(ref: string): Promise<Secret> {
+    this.reads.push(ref);
     this.#check();
     const value = this.items.get(ref);
     if (value === undefined) throw new MailtrixError('credential_missing');

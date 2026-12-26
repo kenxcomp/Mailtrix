@@ -1,13 +1,19 @@
 import http from 'node:http';
 import https from 'node:https';
 import { MailtrixError } from '../domain/errors.ts';
+import type { LookupFunction } from 'node:net';
 import type { HttpResponse, HttpTransport } from '../domain/ports.ts';
 
 /**
  * Plain `node:http` instead of `fetch`: it never follows a redirect, and an own agent guarantees that a
  * loopback request ignores proxy settings (`NODE_USE_ENV_PROXY` changes only the global agents).
  */
-export function createHttpTransport(): HttpTransport {
+export interface HttpTransportOptions {
+  /** Name resolution. Defaults to `dns.lookup`. A `guard` checks every address it returns. */
+  lookup?: LookupFunction;
+}
+
+export function createHttpTransport(_options: HttpTransportOptions = {}): HttpTransport {
   return (request, signal) => new Promise<HttpResponse>((resolve, reject) => {
     const url = new URL(request.url);
     const secure = url.protocol === 'https:';

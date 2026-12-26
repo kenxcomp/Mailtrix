@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 
-export type CredentialKind = 'imap' | 'llm';
+export type CredentialKind = 'imap' | 'llm' | 'oauth' | 'channel';
 export type RefState = 'creating' | 'active' | 'deleting';
 
 export function insertRef(db: DatabaseSync, ref: string, kind: CredentialKind, now: number): void {

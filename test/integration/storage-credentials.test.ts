@@ -12,6 +12,7 @@ import { AUDIT_EVENTS } from '../../src/domain/contracts/enums.ts';
 import { Secret } from '../../src/domain/secret.ts';
 import { openDatabase } from '../../src/storage/database.ts';
 import { MIGRATIONS, SCHEMA_VERSION } from '../../src/storage/migrations/index.ts';
+import { lockableKeychain } from '../support/lockable-keychain.ts';
 import { childEnv, cliEnv, NOT_MACOS, recordingWrapper, runCli, tempDir, tempKeychain } from '../support/system.ts';
 import { bounded, cycle, force, login, mockModel, rig } from './harness.ts';
 import { mcp } from './mcp-client.ts';
@@ -251,14 +252,20 @@ for (const action of ['add', 'change', 'remove'] as const) {
   });
 }
 
-test('CRED-04 a locked throwaway Keychain reports credential_unavailable', mac, async (t) => {
-  const { execFileSync } = await import('node:child_process');
-  const path = tempKeychain(t);
-  const store = createKeychainStore({ keychainPath: path, timeoutMs: 3000 });
+test('CRED-04 a locked Keychain fails fast with credential_unavailable and starts no item command', mac, async (t) => {
+  const keychain = lockableKeychain(t);
+  const store = createKeychainStore({ keychainPath: keychain.path, securityPath: keychain.securityPath, timeoutMs: 3000 });
   await store.set('locked-fixture', new Secret('fixture password'));
   assert.equal((await store.get('locked-fixture')).reveal(), 'fixture password');
-  execFileSync('/usr/bin/security', ['lock-keychain', path], { timeout: 3000 });
+  keychain.lock();
+  const before = keychain.itemCommands().length;
   await assert.rejects(store.get('locked-fixture'), { code: 'credential_unavailable' });
+  await assert.rejects(store.set('locked-fixture', new Secret('other')), { code: 'credential_unavailable' });
+  await assert.rejects(store.delete('locked-fixture'), { code: 'credential_unavailable' });
+  // On a locked keychain any item command makes macOS ask for the password, so none may even start.
+  assert.deepEqual(keychain.itemCommands().slice(before), []);
+  keychain.unlock();
+  assert.equal((await store.get('locked-fixture')).reveal(), 'fixture password');
 });
 
 test('CRED-05 a paused password change cannot replace the credential of a re-added account', bounded, async (t) => {

@@ -1,6 +1,7 @@
 import { LIMITS } from '../domain/contracts/limits.ts';
 import { MailtrixError } from '../domain/errors.ts';
 import type { Clock, CredentialStore, HttpTransport, Logger, NotifierChannel } from '../domain/ports.ts';
+import type { Redactor } from '../credentials/redactor.ts';
 import type { AccountCycleReport, EngineTimings } from '../domain/types.ts';
 import { createImapProvider } from '../providers/imap/provider.ts';
 import { createStaticSecurityAnalyzer } from '../security/analyzer.ts';
@@ -20,6 +21,7 @@ import { createHttpTransport } from './http.ts';
 import { silentLogger } from './logger.ts';
 import { prepareHome } from './paths.ts';
 import { startScheduler } from './scheduler.ts';
+import type { TokenCheckpoint } from './token-source.ts';
 import { Vitals } from './vitals.ts';
 
 /** How long a stop waits for work that was cut off. */
@@ -30,23 +32,31 @@ export type EngineCheckpoint =
   | 'sync.before_commit' | 'sync.after_commit' | 'sync.epoch_activated'
   | 'triage.started' | 'triage.before_commit' | 'triage.after_commit'
   | 'llm.before_authorize' | 'llm.after_authorize'
-  | 'notify.claimed' | 'notify.delivered' | 'notify.suppressed';
+  /** The `authorize` pair only for outbound channels, before and after the transaction directly before the request. */
+  | 'notify.claimed' | 'notify.before_authorize' | 'notify.after_authorize' | 'notify.delivered' | 'notify.suppressed'
+  | TokenCheckpoint;
 
 export interface EngineDeps {
   home: string;
   clock: Clock;
   credentials: CredentialStore;
+  /** Shows the notifications of the channel `native`. Outbound channels come from the database. */
   notifier: NotifierChannel;
   http?: HttpTransport;
   logger?: Logger;
+  /** Learns every secret the engine receives or reads. Share it with the logger. */
+  redactor?: Redactor;
+  /** The caller holds the daemon lock of this home, so an upgrade of the database does not take it. */
+  holdsDaemonLock?: boolean;
   timings?: EngineTimings;
   /** Backoff jitter in [0, 1). Defaults to Math.random. */
   random?: () => number;
   /**
+   * For a feed account `sync.before_commit` and `sync.after_commit` enclose every transaction of the change-feed engine.
    * If it throws, the engine is dead: the pending call rejects with that error, no later step runs and
    * nothing more is written, as if the process had been killed. Open a new engine on the same home to recover.
    */
-  checkpoint?: (name: EngineCheckpoint, context: { accountId: string }) => void | Promise<void>;
+  checkpoint?: (name: EngineCheckpoint, context: { accountId: string; channelId?: string }) => void | Promise<void>;
 }
 
 export interface RunReport { accounts: AccountCycleReport[] }

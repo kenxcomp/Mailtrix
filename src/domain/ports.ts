@@ -1,9 +1,13 @@
-import type { LlmProfile, LlmRequest, MailboxSnapshot, MessageMeta, NotificationPayload, ParsedMessage, SecurityContext, SecuritySignals, AccountConfig, CredentialRef } from './types.ts';
+import type {
+  CredentialRef, FeedItem, FeedState, ImapAccountConfig, LlmProfile, LlmRequest, MailboxSnapshot, MessageMeta, NotificationPayload,
+  OAuthAccountConfig, ParsedMessage, SecurityContext, SecuritySignals,
+} from './types.ts';
+import type { OAuthProviderKind } from './contracts/enums.ts';
 import type { Secret } from './secret.ts';
 
 export interface MailProviderAdapter {
   readonly kind: string;
-  connect(account: AccountConfig, credential: Secret, signal: AbortSignal): Promise<MailSession>;
+  connect(account: ImapAccountConfig, credential: Secret, signal: AbortSignal): Promise<MailSession>;
 }
 
 /** Read-only by construction: no mutating method exists here. See the session contract in plan section 4. */
@@ -19,8 +23,44 @@ export interface MailSession {
   destroy(): void;
 }
 
+export interface FeedProviderAdapter {
+  readonly kind: OAuthProviderKind;
+  /** Sends nothing yet. `signal` ends every request of the session. */
+  connect(account: OAuthAccountConfig, tokens: AccessTokens, signal: AbortSignal): FeedSession;
+}
+export interface AccessTokens {
+  /** A token that is valid for at least the refresh margin. */
+  get(signal: AbortSignal): Promise<Secret>;
+  /** After a 401 for exactly this token. Refreshes once, however many callers report it. */
+  replace(rejected: Secret, signal: AbortSignal): Promise<Secret>;
+}
+/** Read-only by construction: no mutating method exists here. See plan 2, sections 4 and 6.4. */
+export interface FeedSession {
+  /** Stable remote id of the label or folder. Throws `mailbox_missing`. */
+  resolveMailbox(path: string): Promise<string>;
+  /** Fixes the point from which changes count, before anything is listed. `serverTime` is the HTTP `Date` header, else the clock. */
+  begin(mailboxId: string, since: Date): Promise<{ cursor: string; serverTime: Date }>;
+  /**
+   * One page of the listing, newest first if the provider orders it, or of the changes. Throws `cursor_expired`.
+   * `done`: the listing is complete, or no newer change is known. The `next` of a listing's last page starts the changes.
+   */
+  page(mailboxId: string, cursor: string): Promise<{ items: FeedItem[]; next: string; done: boolean }>;
+  /** The message as it is now. Null when it no longer exists. */
+  state(id: string): Promise<FeedState | null>;
+  /** Null when the message no longer exists. */
+  source(id: string, sizeHint: number | null, maxBytes: number): Promise<{ bytes: Uint8Array; complete: boolean } | null>;
+}
+
+/**
+ * True only when this keychain file is known to be unlocked. Rejects when the state cannot be read. Must never
+ * open a dialog. Anything but true means that no item command may start.
+ */
+export type KeychainProbe = (keychainPath: string, signal: AbortSignal) => Promise<boolean>;
+
 export interface CredentialStore {
   set(ref: CredentialRef, secret: Secret): Promise<void>;
+  /** Writes the parts of one bundle, in order, as one operation. A failure may leave some of them behind. */
+  setParts(parts: readonly { ref: string; secret: Secret }[]): Promise<void>;
   /** Throws `credential_missing` or `credential_unavailable`. */
   get(ref: CredentialRef): Promise<Secret>;
   /** A missing item is success. */
@@ -45,9 +85,22 @@ export interface HttpRequest {
   maxResponseBytes: number;
   /** Connect directly and ignore proxy settings. Set for every loopback destination. */
   direct: boolean;
+  /** What a longer answer means. The default is `fail`, a `protocol_error`. */
+  onLimit?: 'fail' | 'truncate';
+  /** Refuse every address that is not public, with `channel_rejected`, before a connection is made. Implies `direct`. */
+  guard?: 'public';
 }
-export interface HttpResponse { status: number; headers: Record<string, string>; body: string }
+export interface HttpResponse {
+  status: number;
+  headers: Record<string, string>;
+  body: string;
+  /** The exact bytes of `body`. The built-in transport always sets it. */
+  bytes?: Uint8Array;
+  /** Set when `onLimit: 'truncate'` cut the answer. */
+  truncated?: boolean;
+}
 /** Never follows redirects: a 3xx is returned like any other status. */
+/** Every failure is a `MailtrixError` with `requestSent`. */
 export type HttpTransport = (request: HttpRequest, signal: AbortSignal) => Promise<HttpResponse>;
 
 export interface SecurityAnalyzer { analyze(message: ParsedMessage, context: SecurityContext): SecuritySignals }
@@ -60,7 +113,7 @@ export interface Clock {
 
 /** Allowlisted fields only. Never subjects, addresses, bodies, server text or secrets. */
 export interface LogFields {
-  accountId?: string; mailboxId?: number; messageId?: number; profileId?: string;
+  accountId?: string; mailboxId?: number; messageId?: number; profileId?: string; channelId?: string;
   code?: string; count?: number; durationMs?: number; state?: string;
 }
 export interface Logger { log(level: 'info' | 'warn' | 'error', event: string, fields?: LogFields): void }

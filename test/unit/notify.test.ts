@@ -21,14 +21,14 @@ import { FakeClock, RecordingNotifier } from '../support/fakes.ts';
 import { recordingWrapper, tempDir } from '../support/system.ts';
 
 const MINUTE = 60_000;
-const payload: NotificationPayload = { id: 'x', kind: 'message', severity: 'urgent', title: '"; rm -rf', body: '$(x) `y`', sound: true };
+const payload: NotificationPayload = { id: 'x', kind: 'message', severity: 'urgent', title: '"; rm -rf', body: '$(x) `y`', sound: true, accountId: 'a', accountLabel: 'Work', createdAt: new Date(0) };
 
 async function setup(t: test.TestContext) {
   const db = openDatabase(prepareHome(join(tempDir(t), 'home')), 'readwrite');
   t.after(() => db.close());
   const clock = new FakeClock();
   const owner = { id: 'a', generation: 'g' };
-  db.exec("INSERT INTO credential_refs VALUES ('r', 'imap', 'active', 0)");
+  db.exec("INSERT INTO credential_refs (ref, kind, state, updated_at) VALUES ('r', 'imap', 'active', 0)");
   insertAccount(db, {
     ...owner, credentialRef: 'r', label: 'Work', provider: 'imap', address: 'me@corp.test', host: 'h', port: 1, tlsMode: 'tls', trustedCertPem: null, username: 'u', pollSeconds: 120,
     trustedAuthservIds: [], egressPolicy: 'local_only', llmProfileId: null, enabled: true,
@@ -56,7 +56,7 @@ async function setup(t: test.TestContext) {
 }
 
 test('text: warnings, sound and one bounded line', () => {
-  const base = { id: 1, key: 'k', accountLabel: 'Work', kind: 'message', subject: 'Hi\nthere', fromName: 'Bob\u202e', fromAddress: 'b@x.test', summary: 'x'.repeat(900) } as const;
+  const base = { id: 1, key: 'k', accountId: 'a', accountLabel: 'Work', createdAt: new Date(0), kind: 'message', subject: 'Hi\nthere', fromName: 'Bob\u202e', fromAddress: 'b@x.test', summary: 'x'.repeat(900) } as const;
   const n = formatNotification({ ...base, severity: 'urgent', level: 'high' });
   assert.ok(n.title.startsWith('⛔️ Dangerous: Bob (b@x.test)') && n.sound);
   assert.ok(n.body.startsWith('Hi there — xxx') && n.body.length <= 240);

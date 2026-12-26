@@ -9,7 +9,7 @@ const MAX_SUBJECT_CHARS = 120;
 const WARNINGS: Record<SecurityLevel, string> = { none: '', suspicious: '⚠️ Suspicious: ', high: '⛔️ Dangerous: ' };
 
 /** Structurally what the notification storage returns from a claim. */
-export type ClaimedNotice = { id: number; key: string; severity: Severity; accountLabel: string } & (
+export type ClaimedNotice = { id: number; key: string; severity: Severity; accountId: string; accountLabel: string; createdAt: Date } & (
   | { kind: 'message'; subject: string; fromName: string | null; fromAddress: string | null; summary: string; level: SecurityLevel }
   | { kind: 'storm'; suppressed: number }
   | { kind: 'system'; problem: 'auth_failed' | 'credential_missing' });
@@ -20,6 +20,7 @@ export function formatNotification(notice: ClaimedNotice): NotificationPayload {
   return {
     id: notice.key, kind: notice.kind, severity: notice.severity,
     title: singleLine(title, MAX_TITLE_CHARS), body: singleLine(body, MAX_BODY_CHARS), sound: notice.severity === 'urgent',
+    accountId: notice.accountId, accountLabel: notice.accountLabel, createdAt: notice.createdAt,
   };
 }
 

@@ -129,7 +129,7 @@ async function setup(t: test.TestContext, options: Setup = {}) {
   const db = openDatabase(prepareHome(join(tempDir(t), 'home')), 'readwrite');
   t.after(async () => { db.close(); await mock.stop(); });
   mock.reply = () => ({ body: JSON.stringify(REPLIES['openai-compatible']) });
-  db.exec("INSERT INTO credential_refs VALUES ('r', 'imap', 'active', 0), ('key', 'llm', 'active', 0)");
+  db.exec("INSERT INTO credential_refs (ref, kind, state, updated_at) VALUES ('r', 'imap', 'active', 0), ('key', 'llm', 'active', 0)");
   insertProfile(db, { ...profileFor(options.provider ?? 'openai-compatible', options.baseUrl ?? `${mock.url}/v1`), runsLocally: options.runsLocally ?? true, dailyLimit: options.dailyLimit ?? 500 });
   const owner = { id: 'a', generation: 'g' };
   const clock = new FakeClock();

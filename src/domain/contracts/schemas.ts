@@ -1,8 +1,13 @@
 import { z } from 'zod';
 import {
-  ACCOUNT_STATES, CATEGORIES, SECURITY_LEVELS, SEVERITIES, SIGNAL_CODES, type SignalCode,
+  ACCOUNT_STATES, CATEGORIES, PRIORITIES, SECURITY_LEVELS, SEVERITIES, SIGNAL_CODES, type SignalCode,
 } from './enums.ts';
 import { LIMITS } from './limits.ts';
+
+const signalCode = z.enum(SIGNAL_CODES as [SignalCode, ...SignalCode[]]);
+const ruleText = z.string().min(1).max(LIMITS.ruleTextMaxChars);
+/** `none` is reserved for "no section". */
+export const sectionIdSchema = z.string().regex(/^(?!none$)[a-z0-9-]{1,64}$/);
 
 /* ---------- Rulebook ---------- */
 
@@ -17,6 +22,21 @@ export const ruleMatchSchema = z.strictObject({
   is_bulk: z.boolean().optional(),
   has_attachment: z.boolean().optional(),
   min_security_level: z.enum(SECURITY_LEVELS).optional(),
+  /** Case-insensitive substring of the sender's name. */
+  from_name_contains: ruleText.optional(),
+  /** Any one of them in the subject or the body text, case-insensitive. */
+  keywords_any: z.array(ruleText).min(1).max(LIMITS.ruleKeywordsMax).optional(),
+  /** The effective category. A rule with this condition cannot set `category`. */
+  category: z.enum(CATEGORIES).optional(),
+  security_codes_any: z.array(signalCode).min(1).optional(),
+  /** Exact list id, case-insensitive. */
+  list_key: z.string().min(1).max(1000).optional(),
+  /** An earlier message of the thread was triaged with at least this severity. */
+  min_thread_severity: z.enum(SEVERITIES).optional(),
+  /** A visible message of the thread is flagged by the user. */
+  thread_flagged: z.boolean().optional(),
+  /** The sender's own claim. Mail without a known priority header matches none. */
+  priority: z.enum(PRIORITIES).optional(),
 }).refine((m) => Object.values(m).some((v) => v !== undefined), 'at least one condition is required');
 export type RuleMatch = z.infer<typeof ruleMatchSchema>;
 
@@ -25,6 +45,8 @@ export const ruleActionSchema = z.strictObject({
   severity: z.enum(SEVERITIES).optional(),
   /** Suppresses the notification only. */
   mute: z.literal(true).optional(),
+  /** Digest section of the subscription. The section must exist. */
+  digest_section: sectionIdSchema.optional(),
 }).refine((a) => Object.values(a).some((v) => v !== undefined), 'at least one action is required');
 export type RuleAction = z.infer<typeof ruleActionSchema>;
 
@@ -45,7 +67,6 @@ export const wrappedSchema = z.string().regex(/^<untrusted_email>[^<>]*<\/untrus
 
 const id = z.string().min(1).max(64);
 const epochMs = z.number().int();
-const signalCode = z.enum(SIGNAL_CODES as [SignalCode, ...SignalCode[]]);
 
 export const senderSchema = z.strictObject({ name: wrappedSchema.nullable(), address: wrappedSchema.nullable() });
 export const securitySchema = z.strictObject({ level: z.enum(SECURITY_LEVELS), codes: z.array(signalCode) });
@@ -73,6 +94,11 @@ export const attachmentSchema = z.strictObject({
   name: wrappedSchema.nullable(), type: wrappedSchema.nullable(), size: z.number().int().nullable(),
 });
 
+/** The user's own text, so the title is not wrapped. */
+const section = z.strictObject({ id: sectionIdSchema, title: z.string() }).nullable();
+/** A section id, or `none` for what has no section. An unknown id is `not_found`. */
+const sectionFilter = z.string().min(1).max(64).optional();
+
 export const subscriptionSchema = z.strictObject({
   id, account_id: id,
   list_key: wrappedSchema,
@@ -81,6 +107,7 @@ export const subscriptionSchema = z.strictObject({
   has_unsubscribe: z.boolean(),
   message_count: z.number().int(),
   first_seen_at: epochMs, last_seen_at: epochMs,
+  section,
 });
 
 /** Tool name -> input and result. The result is the JSON in the single text block. */
@@ -144,15 +171,26 @@ export const TOOL_SCHEMAS = {
     }),
   },
   get_digest: {
-    input: z.strictObject({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), account_id: accountId }),
+    input: z.strictObject({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), account_id: accountId, section: sectionFilter }),
     result: z.strictObject({
       date: z.string(),
       subscriptions: z.array(subscriptionSchema.extend({ messages: z.array(messageRowSchema) })),
     }),
   },
   list_subscriptions: {
-    input: z.strictObject({ account_id: accountId, limit, cursor }),
+    input: z.strictObject({ account_id: accountId, section: sectionFilter, limit, cursor }),
     result: z.strictObject({ subscriptions: z.array(subscriptionSchema), next_cursor: nextCursor }),
+  },
+  list_digest_sections: {
+    input: z.strictObject({ account_id: accountId }),
+    /** By position, then id, empty ones included. The counts are those of `list_subscriptions` with the same filter, over all pages. */
+    result: z.strictObject({
+      sections: z.array(z.strictObject({
+        id: sectionIdSchema, title: z.string(), position: z.number().int(),
+        subscription_count: z.number().int(), unread_count: z.number().int(),
+      })),
+      unsorted: z.strictObject({ subscription_count: z.number().int(), unread_count: z.number().int() }),
+    }),
   },
 } as const;
 export type ToolName = keyof typeof TOOL_SCHEMAS;
