@@ -4,14 +4,17 @@ import type { RuleAction, RuleMatch } from '../../src/domain/contracts/schemas.t
 import { LIMITS } from '../../src/domain/contracts/limits.ts';
 import type { WritePolicy } from '../../src/domain/contracts/writes.ts';
 import { formatNotification } from '../../src/notify/format.ts';
+import { failedQuarantines } from '../../src/storage/operations.ts';
 import { matches } from '../../src/triage/rule-engine.ts';
 import type { MailOptions } from '../support/mail.ts';
+import { eventually } from '../support/system.ts';
 import { imapHome } from './support.ts';
 
 const MALWARE = { attachments: [{ name: 'invoice.pdf.exe', content: 'x' }] };
 
-async function setup(t: TestContext, { policy = 'triage_actions', junk = true }: { policy?: WritePolicy; junk?: boolean } = {}) {
-  const f = await imapHome(t, { extensions: ['MOVE', 'UIDPLUS'] });
+async function setup(t: TestContext, { policy = 'triage_actions', junk = true, mailboxes = ['INBOX'] }: { policy?: WritePolicy; junk?: boolean; mailboxes?: string[] } = {}) {
+  const f = await imapHome(t, { extensions: ['MOVE', 'UIDPLUS'] }, mailboxes);
+  for (const name of mailboxes) f.server.mailbox(name);
   f.server.mailbox('Archive').specialUse = '\\Archive';
   if (junk) f.server.mailbox('Junk').specialUse = '\\Junk';
   if (policy !== 'read_only') await f.services.accounts.setWritePolicy('a', policy, { confirm: async () => 'a' });
@@ -174,4 +177,40 @@ test('the daemon syncs at once after a change', async (t) => {
 
 test('a condition that a model could decide never lets a rule act', () => {
   assert.equal(matches({ category: 'work' }, { security: {} } as never, null), false);
+});
+
+test('a sync that was running when a rule changed the mailbox is followed by another one at once', async (t) => {
+  const f = await setup(t, { mailboxes: ['INBOX', 'Work'] });
+  await f.rule('keep', { subject_contains: 'x' }, { archive: true });
+  f.receive({ to: 'me@corp.test', subject: 'x' });
+  f.clock.advance(60 * 60 * 1000);
+  const [passed, gate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  // The first round stores the mail and the second is the last. It has read the inbox when the mail is moved, and waits at the next mailbox.
+  let rounds = 0;
+  f.server.fault = ({ name, args }) => {
+    if (name === 'UID MOVE') return { kind: 'wait', until: passed.promise };
+    if (name !== 'EXAMINE' || !args.includes('Work') || ++rounds < 2) return undefined;
+    passed.resolve();
+    return { kind: 'wait', until: gate.promise };
+  };
+  await f.engine.start();
+  await eventually(() => f.operations()[0] === 'archive done');
+  assert.deepEqual(f.visible(), ['x']);
+  f.server.fault = () => undefined;
+  gate.resolve();
+  await eventually(() => f.visible().length === 0);
+});
+
+test('a request of anybody for the quarantine that failed is the question to the user, also after it was rejected', async (t) => {
+  const f = await setup(t);
+  await f.rule('danger', { min_security_level: 'high' }, { quarantine: true });
+  f.server.fault = ({ name }) => (name === 'UID MOVE' ? { kind: 'reply', tagged: 'NO refused' } : undefined);
+  await f.pass({ subject: 'bad', ...MALWARE });
+  const { approvalId } = f.services.mail.quarantine('1');
+  f.clock.advance(LIMITS.quarantineWaitMs + 1);
+  await f.pass();
+  assert.deepEqual([f.operations(), failedQuarantines(f.db, 'a', 0)], [['quarantine failed:timeout'], []]);
+  f.services.approvals.reject(approvalId);
+  await f.pass();
+  assert.deepEqual(f.requests(), ['quarantine cli 1']);
 });

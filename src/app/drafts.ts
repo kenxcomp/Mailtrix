@@ -74,7 +74,7 @@ export function written(text: string, maxBytes: number, what: string): string {
   if (clean.trim() === '') throw new MailtrixError('invalid_input', `${what} is empty`);
   return clean;
 }
-function notes(intent: string): string {
+export function notes(intent: string): string {
   if (intent.length > LIMITS.draftIntentMaxChars) throw new MailtrixError('invalid_input', `the notes are longer than ${LIMITS.draftIntentMaxChars} characters`);
   return written(intent, LIMITS.draftTextMaxBytes, 'the notes');
 }
@@ -133,7 +133,7 @@ export function queueSave(db: DatabaseSync, actor: 'cli' | 'daemon', draft: Stor
   const account = required(getAccount(db, draft.accountId), 'account');
   const folder = draftsFolder(account, readWriteSettings(db, account.id));
   const key = dedupKey.save(draft.id, draft.revision);
-  if (isTaken(db, account.id, key)) throw new MailtrixError('conflict', 'this revision is saved already, waits for it, or it is not known whether it was');
+  if (isTaken(db, account.id, key, now)) throw new MailtrixError('conflict', 'this revision is saved already, waits for it, or it is not known whether it was');
   const source = draft.messageId === null ? null : required(readSource(db, draft.messageId), 'message');
   const { content, recipients, subject } = outgoingMessage(draft, account, source, { sent_copy: 'provider', sent_folder: null }, { id: randomUUID(), now });
   // What the user saves is not the rule's any more.

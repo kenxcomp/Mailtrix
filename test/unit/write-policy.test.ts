@@ -117,3 +117,41 @@ test('an acting rule needs its name typed, and any other change of the rule ends
   db.exec('UPDATE rules SET enabled = 0; UPDATE rules SET enabled = 1');
   assert.equal(authorization(), '-');
 });
+
+test('a refresh whose answer names no scopes holds those it asked for, so a policy that is raised again needs a login', async (t) => {
+  const refreshed = async (f: Awaited<ReturnType<typeof graphHome>> | Awaited<ReturnType<typeof gmailHome>>, mailbox: string) => {
+    await f.services.accounts.setWritePolicy('a', 'gated_send', { login: browser(f.oauth, mailbox), confirm: yes('a') });
+    await f.services.accounts.setWritePolicy('a', 'read_only');
+    f.oauth.answer = { scope: null };
+    await f.clock.jump(60 * 60_000);
+    await f.services.accounts.test('a');
+    assert.equal(f.oauth.tokenRequests('refresh_token').length, 1);
+    return f.services.accounts.setWritePolicy('a', 'triage_actions', { confirm: yes('a') });
+  };
+  const outlook = await graphHome(t);
+  await assert.rejects(refreshed(outlook, outlook.graph.address), { code: 'invalid_input' });
+  // Google is asked for none, so the token keeps what the login gave.
+  const google = await gmailHome(t);
+  assert.equal((await refreshed(google, google.gmail.address)).to, 'triage_actions');
+});
+
+test('a rule that could never act is refused when it is added, and one that can is stored as it will act', async (t) => {
+  const { services, rows } = await imapHome(t);
+  const add = (action: object, match: object = { subject_contains: 'x' }) => services.rules.addConfirmed({ name: 'r', match, action: action as never }, yes('r'));
+  const forward = (to: string[], intent = 'For you') => ({ draft: { kind: 'forward', intent, to } });
+  for (const bad of [forward(['Ann <ann@shop.test>']), forward(['ann']), forward(['ann@shop.test', 'b@']), forward(['ann@shop.test'], ' \u200b\n'), { draft: { kind: 'reply', intent: '  ' } }, { apply_label: ' \u200b ' }]) {
+    await assert.rejects(add(bad), { code: 'invalid_input' }, JSON.stringify(bad));
+  }
+  await assert.rejects(add({ apply_label: 'two words' }, { account_id: 'a' }), { code: 'invalid_input' });
+  assert.deepEqual(rows('SELECT count(*) FROM rules'), ['0']);
+  await add(forward(['Ann@Shop.TEST', 'ann@shop.test']));
+  await add({ apply_label: ' two words ' });
+  await add({ apply_label: 'two words' }, { account_id: 'later' });
+  await add({ apply_label: 'Bills' }, { account_id: 'a' });
+  services.rules.add({ name: 'plain', match: { account_id: 'a' }, action: { mute: true } });
+  assert.deepEqual(rows('SELECT action_json FROM rules ORDER BY id'), [
+    '{"draft":{"kind":"forward","intent":"For you","to":["Ann@shop.test"]}}', '{"apply_label":"two words"}', '{"apply_label":"two words"}', '{"apply_label":"Bills"}', '{"mute":true}',
+  ]);
+  const gmail = await gmailHome(t);
+  await assert.rejects(gmail.services.rules.addConfirmed({ name: 'r', match: { account_id: 'a' }, action: { apply_label: 'Spam' } }, yes('r')), { code: 'invalid_input' });
+});

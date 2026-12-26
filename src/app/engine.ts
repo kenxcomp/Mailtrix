@@ -8,13 +8,14 @@ import { createImapProvider } from '../providers/imap/provider.ts';
 import { createStaticSecurityAnalyzer } from '../security/analyzer.ts';
 import { listAccounts } from '../storage/accounts.ts';
 import { sweepBackup } from '../storage/backup.ts';
+import { watchChanges } from '../storage/change-watch.ts';
 import { openDatabase } from '../storage/database.ts';
 import { deleteOldDrafts, recoverDrafts } from '../storage/drafts.ts';
 import { EgressStorage } from '../storage/egress.ts';
 import { MailStore } from '../storage/mail-store.ts';
 import { NotificationStorage } from '../storage/notification-claim.ts';
 import { recoverNotifications } from '../storage/notification-store.ts';
-import { immediate, immediateWithRetry } from '../storage/transaction.ts';
+import { immediateWithRetry } from '../storage/transaction.ts';
 import { recoverJobs, TriageStorage } from '../storage/triage-store.ts';
 import { Writer } from '../storage/writer.ts';
 import { createLlmClient } from '../triage/llm/clients.ts';
@@ -209,7 +210,11 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
       started = true;
       startScheduler({
         clock, logger, vitals, reloadMs: timings.accountReloadMs, reload, track: (task) => { void track(task); },
-        channels, daily: () => { sweepBackup(db, home, now()); immediate(db, () => deleteOldDrafts(db, now().getTime())); },
+        channels, changed: watchChanges(db),
+        daily: async () => {
+          sweepBackup(db, home, now());
+          await immediateWithRetry(db, () => { vitals.assertAlive(); deleteOldDrafts(db, now().getTime()); });
+        },
       });
     },
     stop() {

@@ -3,7 +3,7 @@ import type {
   OAuthAccountConfig, ParsedMessage, SecurityContext, SecuritySignals, WriteSettings,
 } from './types.ts';
 import type { OAuthProviderKind } from './contracts/enums.ts';
-import type { RemoteTarget } from './contracts/write-schemas.ts';
+import type { MessageContent, RemoteTarget } from './contracts/write-schemas.ts';
 import type { Secret } from './secret.ts';
 
 export interface MailProviderAdapter {
@@ -67,6 +67,8 @@ export interface OutgoingMessage {
   thread: string | null;
   /** IMAP only: the Drafts folder, or the Sent folder if Mailtrix stores the copy. */
   folder: string | null;
+  /** Who stores the copy in Sent, as approved. The setting of the account may have changed since. */
+  sentCopy: MessageContent['sent_copy'];
 }
 export interface SendResult {
   refusedRecipients: string[];

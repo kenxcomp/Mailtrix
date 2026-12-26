@@ -119,7 +119,7 @@ function change(writer: MailWriter, work: Extract<Work, { target: unknown }>, di
 
 async function deliver(writer: MailWriter, { content, recipients, subject, folder }: MessageWork, kind: 'send' | 'forward' | 'save_draft', account: AccountConfig, dispatchWith: (detail: AuditDetail) => Dispatch): Promise<End> {
   const mime = await buildMime(content, subject, recipients);
-  const message = { mime, from: content.from, recipients: recipients.map(({ address }) => address), thread: account.provider === 'gmail' ? content.thread : null, folder };
+  const message = { mime, from: content.from, recipients: recipients.map(({ address }) => address), thread: account.provider === 'gmail' ? content.thread : null, folder, sentCopy: content.sent_copy };
   const dispatch = dispatchWith({ mime_sha256: createHash('sha256').update(mime).digest('hex'), recipients: recipients.length });
   if (kind === 'save_draft') { await writer.saveDraft(message, dispatch); return { outcome: 'done', detail: {} }; }
   const sent = await writer.send(message, dispatch);

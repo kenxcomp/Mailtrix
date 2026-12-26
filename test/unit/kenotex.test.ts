@@ -9,6 +9,7 @@ import type { KenotexContent } from '../../src/domain/contracts/write-schemas.ts
 import { KENOTEX_FILES } from '../../src/domain/contracts/settings.ts';
 import { LIMITS } from '../../src/domain/contracts/limits.ts';
 import { createRedactor } from '../../src/credentials/redactor.ts';
+import { actOnMail } from '../../src/app/rule-actions.ts';
 import { createServices } from '../../src/app/services.ts';
 import type { MailtrixError } from '../../src/domain/errors.ts';
 import { createKenotexItems, readCategories } from '../../src/kenotex/client.ts';
@@ -16,6 +17,8 @@ import { givenItem, problemOf, type Item } from '../../src/kenotex/item.ts';
 import { withoutLinks } from '../../src/kenotex/proposal.ts';
 import { FakeKenotex, KenotexProcess, kenotexFailure, writeKenotexFiles } from '../support/fake-kenotex.ts';
 import { MockHttpServer } from '../support/fakes.ts';
+import { loadRulebook } from '../../src/storage/rulebook.ts';
+import { immediate } from '../../src/storage/transaction.ts';
 import type { MailOptions } from '../support/mail.ts';
 import { tempDir } from '../support/system.ts';
 import { imapHome } from './support.ts';
@@ -247,4 +250,45 @@ test('while Kenotex is not there an item of a rule waits with its content, and n
   f.clock.advance(60 * 60_000);
   await f.pass();
   assert.deepEqual([f.operations().at(-1), f.kenotex.items.length], ['kenotex_todo failed:write_not_allowed', 0]);
+});
+
+test('an approved item whose process died before it was sent does not wait for the daemon, one that may exist still blocks', async (t) => {
+  const f = await setup(t);
+  await f.pass({ subject: 'Bill' }, { subject: 'Other' });
+  await f.enable();
+  const dieAt = async (at: string, id: string) => {
+    const dying = createServices({ home: f.home, clock: f.clock, credentials: f.credentials, http: f.net.transport, kenotexDir: f.dir, checkpoint: (name) => { if (name === at) throw new Error('killed'); } });
+    t.after(() => dying.close());
+    await assert.rejects(dying.approvals.approve(id, async ({ payloadSha256 }) => payloadSha256.slice(0, LIMITS.approvalCodeChars)), /killed/);
+  };
+  const propose = async (message = '1', title = 'Pay') => (await f.services.kenotex.propose(message, { title })).approvalId;
+  await dieAt('operation.before_dispatch', await propose());
+  await assert.rejects(propose(), { code: 'conflict' }, 'its claim still runs');
+  await f.clock.jump(LIMITS.operationClaimMs);
+  // Work of a rule in the same position is not over: it is tried again.
+  f.db.exec(`INSERT INTO rules (position, name, match_json, action_json) VALUES (9, 'r', '{}', '{}');
+    INSERT INTO operations (account_id, kind, rule_id, rule_authorization, message_id, params_json, state, attempts, claim, claimed_until, created_at) VALUES ('a', 'archive', 1, 'x', 1, '{}', 'running', 1, 'c', 1, 1)`);
+  const again = await propose();
+  assert.equal((await f.approve(again)).outcome, 'done');
+  assert.deepEqual([f.operations(), f.kenotex.items.length], [['kenotex_todo failed:timeout', 'archive pending', 'kenotex_todo done'], 1]);
+  await assert.rejects(propose(), { code: 'conflict' });
+
+  await dieAt('operation.dispatched', await propose('2'));
+  await f.clock.jump(LIMITS.operationClaimMs);
+  await assert.rejects(propose('2'), { code: 'conflict' });
+  assert.equal(f.services.audit.verify().ok, true);
+});
+
+test('a rule may create an item whose approved operation died, although nobody has ended that yet', async (t) => {
+  const f = await setup(t);
+  await f.pass({ subject: 'todo' });
+  await f.enable();
+  await f.rule('todo');
+  const { approvalId } = await f.services.kenotex.propose('1', { title: 'Pay' });
+  const dying = createServices({ home: f.home, clock: f.clock, credentials: f.credentials, http: f.net.transport, kenotexDir: f.dir, checkpoint: (name) => { if (name === 'operation.before_dispatch') throw new Error('killed'); } });
+  t.after(() => dying.close());
+  await assert.rejects(dying.approvals.approve(approvalId, async ({ payloadSha256 }) => payloadSha256.slice(0, LIMITS.approvalCodeChars)), /killed/);
+  await f.clock.jump(LIMITS.operationClaimMs);
+  immediate(f.db, () => actOnMail(f.db, 1, loadRulebook(f.db).rules, f.clock.now().getTime()));
+  assert.deepEqual(f.operations(), ['kenotex_todo failed:timeout', 'kenotex_todo pending']);
 });

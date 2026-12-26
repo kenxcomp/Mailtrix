@@ -32,9 +32,14 @@ export function getOperation(db: DatabaseSync, id: number): Operation | null {
   return row ? toOperation(row) : null;
 }
 
-/** True while an operation with this key exists that has not failed: the same thing must not be done again. */
-export function isTaken(db: DatabaseSync, accountId: string, dedupKey: string): boolean {
-  return db.prepare("SELECT 1 FROM operations WHERE account_id = ? AND dedup_key = ? AND state <> 'failed'").get(accountId, dedupKey) !== undefined;
+/**
+ * True while an operation with this key exists that has not failed: the same thing must not be done again. An approved one
+ * whose claim ran out before it was dispatched has failed, although no daemon may have said so yet. Whoever then inserts
+ * an operation with the key calls `endExpiredClaims` first, because the schema looks at the stored state.
+ */
+export function isTaken(db: DatabaseSync, accountId: string, dedupKey: string, now: number): boolean {
+  return db.prepare(`SELECT 1 FROM operations WHERE account_id = ? AND dedup_key = ? AND state <> 'failed'
+    AND NOT (approval_id IS NOT NULL AND state = 'running' AND dispatched_at IS NULL AND claimed_until <= ?)`).get(accountId, dedupKey, now) !== undefined;
 }
 
 export interface NewOperation {
@@ -152,11 +157,11 @@ export function claimOperation(db: DatabaseSync, op: Operation, claim: string, c
   return { ...getOperation(db, op.id)!, claim };
 }
 
-/** Messages with level `high` whose quarantine by rule failed since `since`, and for which the daemon has asked nobody yet. */
+/** Messages with level `high` whose quarantine by rule failed since `since`, and for which nobody has asked the user yet. */
 export function failedQuarantines(db: DatabaseSync, accountId: string, since: number): number[] {
   return db.prepare(`SELECT o.message_id FROM operations o JOIN messages m ON m.id = o.message_id
     WHERE o.account_id = ? AND o.kind = 'quarantine' AND o.state = 'failed' AND o.rule_id IS NOT NULL AND o.finished_at > ? AND json_extract(m.security_json, '$.level') = 'high'
-      AND NOT EXISTS (SELECT 1 FROM approval_requests q WHERE q.account_id = o.account_id AND q.target_message_id = o.message_id AND q.action = 'quarantine' AND q.actor = 'daemon')
+      AND NOT EXISTS (SELECT 1 FROM approval_requests q WHERE q.account_id = o.account_id AND q.target_message_id = o.message_id AND q.action = 'quarantine')
       AND NOT EXISTS (SELECT 1 FROM audit_log l WHERE l.event = 'request.refused' AND l.message_id = o.message_id AND l.actor = 'daemon')
     ORDER BY o.id`).all(accountId, since).map((row) => Number(row['message_id']));
 }

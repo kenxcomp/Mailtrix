@@ -6,7 +6,7 @@ import type { ActionResult, Dispatch, MailWriter, OutgoingMessage } from '../../
 import { createApiClient, type ApiDeps } from '../api-client.ts';
 import { createWriteClient, isRefused } from '../write-client.ts';
 import { GMAIL } from './errors.ts';
-import { labelList, message } from './schema.ts';
+import { labelList, mailboxesOf, message } from './schema.ts';
 
 const API = `${GMAIL_API}/gmail/v1/users/me`;
 /** Quota units (plan 3, section 3). */
@@ -18,13 +18,14 @@ export function createGmailWriter(deps: ApiDeps, policy: WritePolicy): MailWrite
   const post = (path: string, body: object, cost: number, dispatch: Dispatch) =>
     write({ method: 'POST', url: `${API}/${path}`, body: JSON.stringify(body), contentType: 'application/json', cost }, dispatch);
 
-  /** Reads the message first: one that is gone or is as wanted needs no change. */
+  /** Reads the message first: one that is as wanted needs no change, and one that was moved since the decision gets none. */
   const change = async (target: RemoteTarget, isDone: (labels: ReadonlySet<string>) => boolean, act: (path: string) => Promise<void>): Promise<ActionResult> => {
     if (target.provider !== 'gmail') throw new MailtrixError('invalid_input', 'the message belongs to another provider');
     const path = `messages/${encodeURIComponent(target.id)}`;
     try {
       const { data } = await read.json(`${API}/${path}?format=minimal`, message, { cost: COST.get });
       if (isDone(new Set(data.labelIds))) return 'already_done';
+      if (!mailboxesOf(data.labelIds).some((label) => target.places.includes(label))) return 'gone';
       await act(path);
       return 'done';
     } catch (error) {

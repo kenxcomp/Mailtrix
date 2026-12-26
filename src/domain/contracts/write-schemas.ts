@@ -18,6 +18,8 @@ export type Warning = z.infer<typeof warningSchema>;
 export const recipientSchema = z.strictObject({ address: z.string().min(3).max(254), field: z.enum(['to', 'cc']), origin: z.enum(RECIPIENT_ORIGINS) });
 export type Recipient = z.infer<typeof recipientSchema>;
 
+/** The ids of the tracked labels or folders in which the message was when the user or a rule decided. In none of them, it was moved. */
+const places = z.array(z.string().min(1));
 export const remoteTargetSchema = z.discriminatedUnion('provider', [
   z.strictObject({
     provider: z.literal('imap'),
@@ -26,8 +28,8 @@ export const remoteTargetSchema = z.discriminatedUnion('provider', [
     /** The stored folder; null for a label and for erasing. */
     destination: z.string().nullable(),
   }),
-  z.strictObject({ provider: z.literal('gmail'), id: z.string() }),
-  z.strictObject({ provider: z.literal('outlook'), id: z.string() }),
+  z.strictObject({ provider: z.literal('gmail'), id: z.string(), places }),
+  z.strictObject({ provider: z.literal('outlook'), id: z.string(), places }),
 ]);
 export type RemoteTarget = z.infer<typeof remoteTargetSchema>;
 

@@ -5,11 +5,12 @@ import { MailtrixError } from '../domain/errors.ts';
 import { getAccount } from '../storage/accounts.ts';
 import { writeAudit } from '../storage/audit.ts';
 import { kenotexCovers, readKenotexSettings } from '../storage/kenotex-settings.ts';
-import { isTaken, queueOperation, type RuleRef } from '../storage/operations.ts';
+import { endExpiredClaims, isTaken, queueOperation, type RuleRef } from '../storage/operations.ts';
 import type { StoredRule } from '../storage/rulebook.ts';
 import { readSource } from '../storage/source-messages.ts';
 import { loadSubject } from '../storage/subjects.ts';
 import { readWriteSettings } from '../storage/write-settings.ts';
+import { backoffDelay } from '../sync/backoff.ts';
 import { actingRules } from '../triage/rule-engine.ts';
 import { insertRuleDraft } from './drafts.ts';
 import { assertPolicy, requestAction, targetOf, validLabel } from './requests.ts';
@@ -60,8 +61,11 @@ export const isThreat = ({ security }: Pick<SourceMessage, 'security'>): boolean
 
 /** False if the operation cannot be made. The refusal is in the log. */
 function queue(db: DatabaseSync, source: SourceMessage, kind: Queued, rule: StoredRule, now: number, prepare: () => object | null): boolean {
-  const key = kind === 'kenotex_todo' || kind === 'kenotex_event' ? dedupKey.kenotex(kind, source.contentKey) : dedupKey.rule(kind, source.id);
-  if (isTaken(db, source.accountId, key)) return true;
+  const isItem = kind === 'kenotex_todo' || kind === 'kenotex_event';
+  const key = isItem ? dedupKey.kenotex(kind, source.contentKey) : dedupKey.rule(kind, source.id);
+  // An approved item of a dead process may still hold the key.
+  if (isItem) endExpiredClaims(db, 'daemon', source.accountId, now, (op) => now + backoffDelay(op.attempts, Math.random()));
+  if (isTaken(db, source.accountId, key, now)) return true;
   try {
     queueOperation(db, 'daemon', { accountId: source.accountId, kind, params: prepare(), rule: refOf(rule), messageId: source.id, dedupKey: key }, now);
     return true;

@@ -10,9 +10,10 @@ import { getAccount } from '../storage/accounts.ts';
 import { approveRequest, getRequest, type RequestWithStatus, type StoredRequest } from '../storage/approvals.ts';
 import { writeAudit } from '../storage/audit.ts';
 import { kenotexCovers, readKenotexSettings } from '../storage/kenotex-settings.ts';
-import { isTaken, startApproved, type Operation } from '../storage/operations.ts';
+import { endExpiredClaims, isTaken, startApproved, type Operation } from '../storage/operations.ts';
 import { immediateWithRetry } from '../storage/transaction.ts';
 import { readWriteSettings } from '../storage/write-settings.ts';
+import { backoffDelay } from '../sync/backoff.ts';
 import { createExecutorPorts } from './action-ports.ts';
 import { toPreview } from './approval-view.ts';
 import { required, type ServiceContext } from './service-context.ts';
@@ -62,7 +63,9 @@ function decide(context: ServiceContext, seen: StoredRequest, content: RequestCo
   if (typeof intact === 'string') return { refused: intact, request: seen };
   if (current.request.payload_sha256 !== seen.payload_sha256) return { refused: 'altered', request: seen };
   const key = (seen.action === 'kenotex_todo' || seen.action === 'kenotex_event') && seen.target_key !== null ? dedupKey.kenotex(seen.action, seen.target_key) : null;
-  if (key !== null && isTaken(db, seen.account_id, key)) throw new MailtrixError('conflict', 'this item was created already, or it is not known whether it was');
+  // What a dead process has left must not wait for the daemon: it would still hold the key. Work of a rule is only tried again.
+  endExpiredClaims(db, 'cli', seen.account_id, at, (op) => at + backoffDelay(op.attempts, Math.random()));
+  if (key !== null && isTaken(db, seen.account_id, key, at)) throw new MailtrixError('conflict', 'this item was created already, or it is not known whether it was');
   const claim = randomUUID();
   approveRequest(db, seen, at);
   const op = startApproved(db, {

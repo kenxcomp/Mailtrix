@@ -33,7 +33,7 @@ export function createImapMailWriter({ account, smtp, password, signal, timings 
       } catch (error) { connection.destroy(); throw error; }
       connection.quit();
       // The mail is out. Whatever happens to the copy, it belongs to the same dispatch and is tried once.
-      if (message.folder === null) return { refusedRecipients, sentCopy: smtp.sentCopy === 'server' ? 'provider' : 'failed' };
+      if (message.sentCopy !== 'append') return { refusedRecipients, sentCopy: 'provider' };
       const stored = await imap.append(message.folder, message.mime, '\\Seen', async () => {}).then(() => true, () => false);
       return { refusedRecipients, sentCopy: stored ? 'stored' : 'failed' };
     },

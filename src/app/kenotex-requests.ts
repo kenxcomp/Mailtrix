@@ -11,13 +11,13 @@ import { required } from './service-context.ts';
 
 /** Asks for one todo or event (plan 3, section 6.9). The MCP process uses this module: it knows no file, token or connection of Kenotex. */
 export function requestItem(requester: Requester, source: SourceMessage, item: Item): Filed {
-  const { db } = requester;
+  const { db, now } = requester;
   const action = `kenotex_${item.kind}` as const;
   return fileRequest(requester, { accountId: source.accountId, action, messageId: source.id }, () => {
     const account = required(getAccount(db, source.accountId), 'account');
     const settings = readKenotexSettings(db);
     if (!kenotexCovers(settings, account.id)) throw new Refusal('write_not_allowed', 'this account is not enabled for Kenotex; the user can do that with "mailtrix kenotex enable"');
-    if (isTaken(db, account.id, dedupKey.kenotex(action, source.contentKey))) throw new Refusal('conflict', `there is a Kenotex ${item.kind} for this message already, or it is not known whether there is`);
+    if (isTaken(db, account.id, dedupKey.kenotex(action, source.contentKey), now)) throw new Refusal('conflict', `there is a Kenotex ${item.kind} for this message already, or it is not known whether there is`);
     return {
       account, action, source, recipients: [], subject: null, sameAs: ['title', 'deadline', 'start', 'end', 'revision'],
       content: { ...itemContent(item, source, settings), warnings: actionWarnings(action, source) },

@@ -59,6 +59,8 @@ export class AccountWorker {
   #cycle = new AbortController();
   #running: Promise<AccountCycleReport> | null = null;
   #nextPollAt = 0;
+  /** A sync was asked for since the last one began. One that was running already may have missed the reason, so another follows it. */
+  #syncAgain = false;
   #takenOver: Promise<void> | null = null;
   readonly #drafts: DraftWorker;
   readonly #actions: ActionWorker;
@@ -114,11 +116,13 @@ export class AccountWorker {
   /** Carries out the operations that wait. What they changed is seen by the next sync, which is due at once. */
   async act(): Promise<void> {
     if (await this.#actions.run(this.#signal, this.stopping)) {
-      this.#nextPollAt = 0;
+      this.#askForSync();
       this.onFollowup('sync');
     }
     this.onFollowup('search');
   }
+
+  #askForSync(): void { this.#nextPollAt = 0; this.#syncAgain = true; }
 
   nextOperationAt(): number | null { return this.#actions.nextDue(); }
 
@@ -142,7 +146,7 @@ export class AccountWorker {
   /** After a wake from sleep: open connections are dead. */
   async wake(): Promise<void> {
     const { db, writer, clock } = this.#context;
-    this.#nextPollAt = 0;
+    this.#askForSync();
     this.#cycle.abort();
     await writer.run(this.owner, () => setStatus(db, this.owner.id, statusAfterWake(getStatus(db, this.owner.id), clock.now().getTime())));
   }
@@ -181,6 +185,7 @@ export class AccountWorker {
     const { state } = getStatus(db, accountId);
     if (needsUser(state)) return report(state as ErrorCode);
 
+    this.#syncAgain = false;
     const started = clock.now().getTime();
     const measured = performance.now();
     this.#cycle = new AbortController();
@@ -197,7 +202,7 @@ export class AccountWorker {
         more = result.more;
         if (!more) await this.#succeeded();
       }
-      this.#nextPollAt = started + this.#account.pollSeconds * 1000;
+      this.#nextPollAt = this.#syncAgain ? 0 : started + this.#account.pollSeconds * 1000;
       if (progress.stored > 0) logger.log('info', 'sync.stored', { accountId, count: progress.stored, durationMs: Math.round(performance.now() - measured) });
       return report(null);
     } catch (error) {

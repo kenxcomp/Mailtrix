@@ -29,13 +29,13 @@ export class SmtpConnection {
     this.#attach();
   }
 
+  /** Connected. The greeting of the server is still to be read. */
   static async open({ host, port, tlsMode, trustedCertPem }: SmtpConfig, timings: EngineTimings, signal: AbortSignal): Promise<SmtpConnection> {
     if (signal.aborted) throw stopped();
     const socket = tlsMode === 'tls' ? tls.connect({ ...secureOptions({ host, trustedCertPem }), host, port }) : net.connect({ host, port });
     const connection = new SmtpConnection(socket, signal, timings.socketIdleTimeoutMs ?? LIMITS.socketIdleTimeoutMs);
     try {
       await connection.#ready(tlsMode === 'tls' ? 'secureConnect' : 'connect', timings.connectTimeoutMs ?? LIMITS.connectTimeoutMs);
-      await connection.read(timings.greetingTimeoutMs ?? LIMITS.greetingTimeoutMs);
       return connection;
     } catch (error) { connection.destroy(); throw error; }
   }

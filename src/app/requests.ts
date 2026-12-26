@@ -103,11 +103,15 @@ export function targetOf(db: DatabaseSync, account: Pick<AccountConfig, 'provide
   const places = messagePlaces(db, source.id);
   const mailboxes = [...new Set(places.map(({ mailbox }) => mailbox))];
   // The content key of a provider with a feed is its name and the id of the message.
-  if (account.provider !== 'imap') return { target: { provider: account.provider, id: source.contentKey.slice(source.contentKey.indexOf(':') + 1) }, mailboxes };
+  if (account.provider !== 'imap') {
+    const id = source.contentKey.slice(source.contentKey.indexOf(':') + 1);
+    return { target: { provider: account.provider, id, places: places.flatMap(({ remoteId }) => remoteId ?? []) }, mailboxes };
+  }
   const folder = move.action === 'label' || (move.action === 'delete' && move.permanent) ? null : DESTINATIONS[move.action];
   const destination = folder === null ? null : folders[folder]?.path;
   if (destination === undefined) throw new Refusal('mailbox_missing', `no ${folder} folder is known; set it with "mailtrix account set-folder"`);
-  const locations = places.filter(({ mailbox }) => mailbox !== destination && (move.action !== 'archive' || mailbox === 'INBOX'));
+  const locations = places.filter(({ mailbox }) => mailbox !== destination && (move.action !== 'archive' || mailbox === 'INBOX'))
+    .map(({ mailbox, uidValidity, uid }) => ({ mailbox, uidValidity, uid }));
   return { target: { provider: 'imap', locations, destination }, mailboxes };
 }
 

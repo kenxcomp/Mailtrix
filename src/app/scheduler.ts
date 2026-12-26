@@ -6,14 +6,18 @@ import type { ChannelDelivery } from './channel-worker.ts';
 import type { Vitals } from './vitals.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** How long work that only the time makes due may go unnoticed: a claim that ran out, the end of a pause between notices or of a hold. */
+const LOOK_ANYWAY_MS = 60 * 1000;
 
 export interface SchedulerDeps {
   clock: Clock; logger: Logger; vitals: Vitals; reloadMs: number;
   /** Brings the workers in line with the stored accounts. Synchronous, so that a tick takes no time. */
   reload: () => AccountWorker[];
   channels: ChannelDelivery;
+  /** Whether anything was stored since the last call, by this process or another. */
+  changed: () => boolean;
   /** Housekeeping. The start of the engine already did it once. */
-  daily: () => void;
+  daily: () => Promise<void>;
   /** Keeps a background task, so that stopping can wait for it. */
   track: (task: Promise<void>) => void;
 }
@@ -48,8 +52,8 @@ interface Loops {
 
 /**
  * Loops per account: one each for sync, triage, drafts, operations and the search for notices, and one for each channel.
- * A slow model, change or webhook therefore delays neither the mailbox nor another account. One supervisor watches for changed accounts and channels and for a
- * wake from sleep.
+ * A slow model, change or webhook therefore delays neither the mailbox nor another account. One supervisor has the only fixed timer. It watches for changed
+ * accounts and channels, for work that another process has stored, and for a wake from sleep.
  */
 export function startScheduler(deps: SchedulerDeps): void {
   const running = new WeakMap<AccountWorker, Loops>();
@@ -74,14 +78,14 @@ export function startScheduler(deps: SchedulerDeps): void {
     });
     // As the loops of the channels, it starts with work that an earlier process left behind.
     loop('triage', async () => { await worker.triage(); await bells.triage.wait(deps.clock, null, worker.stopping); });
-    // Commands and the MCP server leave work in the database without a word, so these look again now and then.
-    loop('drafts', async () => { await worker.write(); await bells.write.wait(deps.clock, deps.reloadMs, worker.stopping); });
+    // The next three have no timer of their own. Commands and the MCP server leave work in the database without a word, and the supervisor rings when it has changed.
+    loop('drafts', async () => { await worker.write(); await bells.write.wait(deps.clock, null, worker.stopping); });
     loop('actions', async () => {
       await worker.act();
       const due = worker.nextOperationAt();
-      await bells.act.wait(deps.clock, Math.min(deps.reloadMs, due === null ? Infinity : due - now()), worker.stopping);
+      await bells.act.wait(deps.clock, due === null ? null : due - now(), worker.stopping);
     });
-    loop('notices', async () => { await worker.searchNotices(); await bells.search.wait(deps.clock, deps.reloadMs, worker.stopping); });
+    loop('notices', async () => { await worker.searchNotices(); await bells.search.wait(deps.clock, null, worker.stopping); });
   };
 
   /** Brings the loops of one worker in line with the enabled channels. */
@@ -120,6 +124,9 @@ export function startScheduler(deps: SchedulerDeps): void {
 
   const supervise = async () => {
     let expected = Infinity;
+    /** Kept until every worker was told, so that a tick that fails loses nothing. */
+    let news = false;
+    let toldAt = now();
     let daily = deps.clock.now().getTime() + DAY_MS;
     while (!deps.vitals.stop.aborted) {
       const woke = deps.clock.now().getTime() - expected > LIMITS.wakeGapMs;
@@ -127,13 +134,22 @@ export function startScheduler(deps: SchedulerDeps): void {
       try {
         const workers = deps.reload();
         const enabled = deps.channels.enabled();
+        // Either way, because the clock may have been set back.
+        if (deps.changed() || Math.abs(now() - toldAt) >= LOOK_ANYWAY_MS) news = true;
         for (const worker of workers) {
+          // A new one looks by itself when it starts.
           if (!running.has(worker)) begin(worker);
-          else if (woke) deps.track(wake(worker));
-          else unpark(worker);
+          else {
+            if (woke) deps.track(wake(worker)); else unpark(worker);
+            if (news) for (const work of ['write', 'act', 'search'] as const) running.get(worker)!.bells[work].ring();
+          }
           attach(worker, enabled);
         }
-        if (deps.clock.now().getTime() >= daily) { daily = deps.clock.now().getTime() + DAY_MS; deps.daily(); }
+        if (news) { news = false; toldAt = now(); }
+        if (now() >= daily) {
+          daily = now() + DAY_MS;
+          deps.track(deps.daily().catch((error: unknown) => { if (!deps.vitals.stop.aborted) logFailure(deps.logger, 'daily', error); }));
+        }
       } catch (error) {
         logFailure(deps.logger, 'supervisor', error);
       }

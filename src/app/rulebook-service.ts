@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { quotedLine } from '../approval/preview.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
 import { MailtrixError } from '../domain/errors.ts';
+import { getAccount } from '../storage/accounts.ts';
 import { writeAudit } from '../storage/audit.ts';
 import { endWorkOfWithdrawnRules } from '../storage/operations.ts';
 import { authorizeRule, bumpRulebook, insertRule, loadRulebook, type StoredRule } from '../storage/rulebook.ts';
@@ -26,6 +27,7 @@ export function rulebookService({ db, now }: ServiceContext): Pick<Services, 'ru
   const rule = (id: number): StoredRule => required(loadRulebook(db).rules.find((r) => r.id === id) ?? null, 'rule');
   const enable = (id: number, enabled: boolean) => mustChange(db, 'UPDATE rules SET enabled = ? WHERE id = ?', [enabled ? 1 : 0, id], 'rule', id);
 
+  const checked = (input: ValidRule): ValidRule => validRule(input, (id) => getAccount(db, id)?.provider ?? null);
   const insert = (valid: ValidRule, authorization: string | null) => change('rule.add', () => {
     const section = valid.action.digest_section;
     if (section !== undefined && !listSections(db).some(({ id }) => id === section)) throw new MailtrixError('invalid_input', 'the rule names a digest section that does not exist');
@@ -37,12 +39,12 @@ export function rulebookService({ db, now }: ServiceContext): Pick<Services, 'ru
   return {
     rules: {
       add(input) {
-        const valid = validRule(input);
+        const valid = checked(input);
         if (isActing(valid.action)) throw needsTerminal();
         return insert(valid, null);
       },
       async addConfirmed(input, confirm) {
-        const valid = validRule(input);
+        const valid = checked(input);
         if (!isActing(valid.action)) return insert(valid, null);
         await confirmed(confirm, valid.name, question(valid));
         return insert(valid, randomUUID());

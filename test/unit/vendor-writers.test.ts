@@ -34,8 +34,8 @@ async function vendor(t: TestContext, provider: 'gmail' | 'outlook', answers: An
   };
   return { host, log, run, answers, net };
 }
-const target = (provider: 'gmail' | 'outlook') => ({ provider, id: 'm1' }) as const;
-const outgoing = { mime: Buffer.from('Subject: x\r\n\r\nhi\r\n'), from: 'a@x.test', recipients: ['b@x.test'], thread: 't1', folder: null };
+const target = (provider: 'gmail' | 'outlook') => ({ provider, id: 'm1', places: [provider === 'gmail' ? 'INBOX' : 'in'] });
+const outgoing = { mime: Buffer.from('Subject: x\r\n\r\nhi\r\n'), from: 'a@x.test', recipients: ['b@x.test'], thread: 't1', folder: null, sentCopy: 'provider' as const };
 
 test('Gmail: one exact request for each action, none for what is as wanted already', async (t) => {
   let labels = ['INBOX'];
@@ -56,7 +56,7 @@ test('Gmail: one exact request for each action, none for what is as wanted alrea
   for (const [use, request] of cases) { await f.run(use); assert.deepEqual(f.log, ['!', request]); }
   assert.deepEqual([await f.run((w, d) => w.applyLabel(mail, 'INBOX', d)), await f.run((w, d) => w.applyLabel(mail, 'later', d)), await f.run((w, d) => w.erase(mail, d)), f.log], ['invalid_input', 'not_found', 'unsupported', []]);
   labels = ['SPAM'];
-  assert.deepEqual([await f.run((w, d) => w.archive(mail, d)), await f.run((w, d) => w.quarantine(mail, d)), await f.run((w, d) => w.archive({ provider: 'gmail', id: 'm2' }, d)), f.log], ['already_done', 'already_done', 'gone', []]);
+  assert.deepEqual([await f.run((w, d) => w.archive(mail, d)), await f.run((w, d) => w.quarantine(mail, d)), await f.run((w, d) => w.archive({ ...mail, id: 'm2' }, d)), f.log], ['already_done', 'already_done', 'gone', []]);
 });
 
 test('only a complete answer on the list, or a request that never left, is certain', async (t) => {
@@ -101,6 +101,40 @@ test('Graph: categories are kept, a concurrent change is read once more, and a f
   assert.deepEqual([await f.run((w, d) => w.applyLabel(mail, 'Later', d)), f.log.length, await f.run((w, d) => w.applyLabel(mail, 'C7', d))], ['conflict', 4, 'already_done']);
   assert.deepEqual([await f.run((w, d) => w.quarantine(mail, d)), f.log], ['done', ['!', 'POST messages/m1/move 1 {"destinationId":"junkemail"}']]);
   assert.deepEqual([await f.run((w, d) => w.erase(mail, d)), f.log], ['done', ['!', 'POST messages/m1/permanentDelete 1 ']]);
-  assert.deepEqual([await f.run((w, d) => w.trash(mail, d)), await f.run((w, d) => w.archive(mail, d)), await f.run((w, d) => w.archive({ provider: 'outlook', id: 'm2' }, d)), f.log], ['already_done', 'mailbox_missing', 'gone', []]);
+  assert.deepEqual([await f.run((w, d) => w.trash(mail, d)), await f.run((w, d) => w.archive(mail, d)), await f.run((w, d) => w.archive({ ...mail, id: 'm2' }, d)), f.log], ['already_done', 'mailbox_missing', 'gone', []]);
   assert.ok(f.host.requests.every(({ headers }) => String(headers.prefer).includes('ImmutableId')));
+});
+
+test('mail that has left every place of the decision is gone for each action, unless it is as wanted already', async (t) => {
+  let labels: string[] = [];
+  const gmail = await vendor(t, 'gmail', { 'GET messages/m1': () => ({ json: { id: 'm1', labelIds: labels } }), 'GET labels': { json: { labels: [{ id: 'L1', name: 'Later', type: 'user' }] } } });
+  const mail = { provider: 'gmail' as const, id: 'm1', places: ['INBOX', 'Work'] };
+  const all = async () => [await gmail.run((w, d) => w.applyLabel(mail, 'Later', d)), await gmail.run((w, d) => w.archive(mail, d)), await gmail.run((w, d) => w.quarantine(mail, d)), await gmail.run((w, d) => w.trash(mail, d)), gmail.log.length];
+  labels = ['Other'];
+  assert.deepEqual(await all(), ['gone', 'already_done', 'gone', 'gone', 0]);
+  // Trash and spam keep the user's labels, but the message is in no mailbox any more.
+  labels = ['Work', 'TRASH'];
+  assert.deepEqual(await all(), ['gone', 'already_done', 'gone', 'already_done', 0]);
+  labels = ['INBOX', 'SPAM'];
+  assert.equal(await gmail.run((w, d) => w.archive(mail, d)), 'gone');
+  labels = ['L1'];
+  assert.equal(await gmail.run((w, d) => w.applyLabel(mail, 'Later', d)), 'already_done');
+
+  let folder = 'elsewhere';
+  const graph = await vendor(t, 'outlook', {
+    'GET messages/m1': () => ({ json: { id: 'm1', parentFolderId: folder, categories: ['Old'], '@odata.etag': 'W/"1"' } }), 'PATCH messages/m1': () => { folder = 'elsewhere'; return { status: 412 }; },
+    'GET mailFolders/archive': { json: { id: 'arch' } }, 'GET mailFolders/junkemail': { json: { id: 'junk' } }, 'GET mailFolders/deleteditems': { json: { id: 'bin' } },
+  });
+  const item = target('outlook');
+  const uses: ((w: MailWriter, d: () => Promise<void>) => Promise<unknown>)[] = [
+    (w, d) => w.applyLabel(item, 'Later', d), (w, d) => w.archive(item, d), (w, d) => w.quarantine(item, d), (w, d) => w.trash(item, d), (w, d) => w.erase(item, d),
+  ];
+  for (const use of uses) {
+    graph.host.requests.length = 0;
+    assert.deepEqual([await graph.run(use), graph.log], ['gone', []]);
+    assert.equal(graph.host.requests.filter(({ url }) => url.pathname.endsWith('/messages/m1')).length, 1, 'one read');
+  }
+  assert.equal(await graph.run((w, d) => w.applyLabel(item, 'old', d)), 'already_done');
+  folder = 'in';
+  assert.deepEqual([await graph.run(uses[0]!), graph.log.length], ['gone', 2], 'moved between the two reads');
 });

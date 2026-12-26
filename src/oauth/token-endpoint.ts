@@ -46,9 +46,14 @@ export function requestTokens(deps: OAuthDeps, client: OAuthClient, grant: Recor
   }, signal);
 }
 
-export const refreshGrant = (client: OAuthClient, refreshToken: Secret): Record<string, string> => ({
-  grant_type: 'refresh_token', refresh_token: refreshToken.reveal(), ...(client.provider === 'outlook' ? { scope: requestedScopes('outlook', client.policy) } : {}),
-});
+/** What a refresh asks for. Null for Google, where it keeps the scopes of the login. */
+const refreshScope = ({ provider, policy }: OAuthClient): string | null => (provider === 'outlook' ? requestedScopes(provider, policy) : null);
+export function refreshGrant(client: OAuthClient, refreshToken: Secret): Record<string, string> {
+  const scope = refreshScope(client);
+  return { grant_type: 'refresh_token', refresh_token: refreshToken.reveal(), ...(scope === null ? {} : { scope }) };
+}
+/** The scopes of a refreshed token. An answer that does not name them means those that were asked for (RFC 6749, 5.1), else the `stored` ones. */
+export const refreshedScopes = (client: OAuthClient, { scopes }: TokenAnswer, stored: string[]): string[] => scopes ?? refreshScope(client)?.split(' ') ?? stored;
 
 /** Throws `OAuthRefusal` for a definite refusal and a retryable error otherwise. */
 export function readTokens({ clock, redactor }: OAuthDeps, client: OAuthClient, response: HttpResponse): TokenAnswer {

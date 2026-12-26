@@ -19,13 +19,13 @@ export function readSource(db: DatabaseSync, id: number): SourceMessage | null {
   };
 }
 
-/** Where the message is now, the inbox first. `uidValidity` and `uid` mean something to the server only for IMAP. */
-export interface MessagePlace { mailbox: string; uidValidity: string; uid: number }
+/** Where the message is now, the inbox first. `uidValidity` and `uid` mean something to the server only for IMAP, `remoteId` only elsewhere. */
+export interface MessagePlace { mailbox: string; uidValidity: string; uid: number; /** Of the label or folder. */ remoteId: string | null }
 
 /** By the rule for visible mail: of several epochs of one mailbox only the newest counts. */
 export function messagePlaces(db: DatabaseSync, id: number): MessagePlace[] {
-  return db.prepare(`SELECT b.path, e.uid_validity, l.uid FROM message_locations l JOIN mailbox_epochs e ON e.id = l.epoch_id JOIN mailboxes b ON b.id = e.mailbox_id
+  return db.prepare(`SELECT b.path, e.uid_validity, e.remote_mailbox_id, l.uid FROM message_locations l JOIN mailbox_epochs e ON e.id = l.epoch_id JOIN mailboxes b ON b.id = e.mailbox_id
     WHERE l.message_id = ?1 AND l.removed_at IS NULL AND NOT EXISTS (SELECT 1 FROM message_locations l2 JOIN mailbox_epochs e2 ON e2.id = l2.epoch_id
       WHERE l2.message_id = ?1 AND e2.mailbox_id = e.mailbox_id AND e2.id > e.id)
-    ORDER BY b.path <> 'INBOX', b.path, l.uid`).all(id).map((r) => ({ mailbox: String(r['path']), uidValidity: String(r['uid_validity']), uid: Number(r['uid']) }));
+    ORDER BY b.path <> 'INBOX', b.path, l.uid`).all(id).map((r) => ({ mailbox: String(r['path']), uidValidity: String(r['uid_validity']), uid: Number(r['uid']), remoteId: r['remote_mailbox_id'] as string | null }));
 }

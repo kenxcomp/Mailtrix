@@ -1,3 +1,4 @@
+import { LIMITS } from '../../domain/contracts/limits.ts';
 import { MailtrixError } from '../../domain/errors.ts';
 import type { Dispatch, OutgoingMessage } from '../../domain/ports.ts';
 import type { Secret } from '../../domain/secret.ts';
@@ -23,6 +24,8 @@ const assertGood = (reply: Reply, what: string): void => { if (!isGood(reply)) t
 export async function openSmtp(smtp: SmtpConfig, password: Secret, signal: AbortSignal, timings: EngineTimings): Promise<SmtpConnection> {
   const connection = await SmtpConnection.open(smtp, timings, signal);
   try {
+    // A server that is busy or serves nobody says so here (RFC 5321, 3.1).
+    assertGood(await connection.read(timings.greetingTimeoutMs ?? LIMITS.greetingTimeoutMs), 'the connection');
     let offers = await greet(connection);
     if (smtp.tlsMode === 'starttls') {
       if (!offers.has('STARTTLS') || !isGood(await connection.command('STARTTLS'))) throw new MailtrixError('starttls_unavailable', 'the mail server does not offer STARTTLS');

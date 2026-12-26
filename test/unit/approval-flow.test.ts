@@ -106,3 +106,25 @@ test('removing an account ends in the log what a dead process has left', async (
   assert.deepEqual(f.rows("SELECT account_id, message_id, approval_id, outcome FROM audit_log WHERE event = 'operation.finished' ORDER BY id"), [`a 1 ${ids[0]} failed:timeout`, `a 1 ${ids[1]} unknown`]);
   assert.equal(f.services.audit.verify().ok, true);
 });
+
+test('mail that is moved after the request is left alone, and mail of a tracked label or folder is found there', async (t) => {
+  const g = await gmailHome(t);
+  const message = g.gmail.deliver(offer());
+  const gmail = await ready(t, g, g.oauth, g.gmail.address);
+  const deletion = gmail.tools.delete_email({ message_id: '1' }).approval_id;
+  g.gmail.removeLabels(message.id, 'INBOX');
+  assert.equal((await g.services.approvals.approve(deletion, code)).outcome, 'gone');
+  assert.ok(!g.gmail.messages.get(message.id)!.labels.has('TRASH'));
+
+  const f = await graphHome(t);
+  const original = f.graph.deliver(offer());
+  const graph = await ready(t, f, f.oauth, f.graph.address);
+  const erasing = graph.tools.delete_email({ message_id: '1', permanent: true }).approval_id;
+  const labelling = graph.tools.apply_label({ message_id: '1', label: 'Later' }).approval_id;
+  const { folderId } = original;
+  f.graph.move(original.id, f.graph.createFolder('Kept').id);
+  assert.equal((await f.services.approvals.approve(erasing, code)).outcome, 'gone');
+  assert.ok(f.graph.messages.has(original.id));
+  f.graph.move(original.id, folderId);
+  assert.equal((await f.services.approvals.approve(labelling, code)).outcome, 'done');
+});

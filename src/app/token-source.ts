@@ -8,7 +8,7 @@ import { Secret } from '../domain/secret.ts';
 import type { OAuthAccountConfig } from '../domain/types.ts';
 import { OAuthRefusal } from '../oauth/errors.ts';
 import { checkScopes } from '../oauth/scopes.ts';
-import { readTokens, refreshGrant, requestTokens, type OAuthClient } from '../oauth/token-endpoint.ts';
+import { readTokens, refreshedScopes, refreshGrant, requestTokens, type OAuthClient } from '../oauth/token-endpoint.ts';
 import { clearFailure, getStatus, setStatus } from '../storage/accounts.ts';
 import { writeAudit } from '../storage/audit.ts';
 import { setRefState } from '../storage/credential-refs.ts';
@@ -114,7 +114,7 @@ async function refreshOnce(deps: TokenSourceDeps, owner: Owner, { account, bundl
     if (answer.scopes) checkScopes(account.provider, answer.scopes, { needed: policy, agreed: grantedPolicy }, deps.redactor);
     next = {
       access_token: answer.accessToken.reveal(), refresh_token: answer.refreshToken?.reveal() ?? bundle.refresh_token, expires_at: answer.expiresAt,
-      scopes: answer.scopes ?? bundle.scopes, client_secret: bundle.client_secret,
+      scopes: refreshedScopes(client, answer, bundle.scopes), client_secret: bundle.client_secret,
     };
   } catch (error) {
     await deps.checkpoint?.('oauth.refresh_answered', owner.id);

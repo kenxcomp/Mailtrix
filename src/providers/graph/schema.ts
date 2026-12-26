@@ -15,6 +15,6 @@ export type GraphMessage = z.infer<typeof message>;
 export const MESSAGE_FIELDS = 'id,conversationId,receivedDateTime,isRead,isDraft,parentFolderId,flag';
 
 export const deltaPage = z.object({ value: z.array(message), '@odata.nextLink': id.optional(), '@odata.deltaLink': id.optional() });
-/** What a change of the categories has to know. */
-export const categorized = z.object({ categories: z.array(z.string()).default([]), '@odata.etag': id });
 export const placed = z.object({ parentFolderId: id });
+/** What a change of the categories has to know. */
+export const categorized = placed.extend({ categories: z.array(z.string()).default([]), '@odata.etag': id });

@@ -1,4 +1,6 @@
 import { X509Certificate } from 'node:crypto';
+import { namedRecipients } from '../compose/recipients.ts';
+import { cleanLine } from '../compose/text.ts';
 import { CHANNEL_CONTENTS, CHANNEL_SEVERITIES, EGRESS_POLICIES, LLM_PROVIDERS, TLS_MODES, type OutboundChannelKind } from '../domain/contracts/enums.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
 import { MODEL_DEPENDENT_CONDITIONS, ruleActionSchema, ruleMatchSchema, sectionIdSchema, type RuleAction, type RuleMatch } from '../domain/contracts/schemas.ts';
@@ -9,6 +11,8 @@ import type { AccountConfig, ChannelConfig, SmtpConfig } from '../domain/types.t
 import { validTenant } from '../oauth/tenant.ts';
 import { isActing } from '../triage/rule-engine.ts';
 import { parseEndpoint } from '../triage/llm/endpoint.ts';
+import { notes } from './drafts.ts';
+import { validLabel } from './requests.ts';
 import type { ChannelChange, NewAccount, NewChannel, NewLlmProfile, NewOAuthAccount } from './services.ts';
 import type { SmtpSettings } from './write-services.ts';
 
@@ -120,7 +124,8 @@ export function validProfile(input: NewLlmProfile): Required<NewLlmProfile> {
 
 export interface ValidRule { name: string; match: RuleMatch; action: RuleAction; position?: number }
 
-export function validRule(input: ValidRule): ValidRule {
+/** `providerOf` knows the accounts: null for an id that does not exist (yet). */
+export function validRule(input: ValidRule, providerOf: (accountId: string) => AccountConfig['provider'] | null): ValidRule {
   const match = ruleMatchSchema.safeParse(input.match);
   if (!match.success) throw invalid('the rule match', match.error.issues);
   const action = ruleActionSchema.safeParse(input.action);
@@ -130,9 +135,25 @@ export function validRule(input: ValidRule): ValidRule {
   check(!isActing(action.data) || MODEL_DEPENDENT_CONDITIONS.every((name) => match.data[name] === undefined),
     `a rule that acts on mail cannot use the conditions ${MODEL_DEPENDENT_CONDITIONS.join(' and ')}, because the answer of a model can decide them`);
   return {
-    name: text(input.name, 'the rule name', 100), match: match.data, action: action.data,
+    name: text(input.name, 'the rule name', 100), match: match.data, action: validActing(action.data, match.data.account_id === undefined ? null : providerOf(match.data.account_id)),
     ...(input.position === undefined ? {} : { position: wholeNumber(input.position, 1, 1_000_000, 'the position') }),
   };
+}
+
+/** Nobody is there to correct a text when the rule acts, so it is checked here as for a request, and stored as it will be used. */
+function validActing(action: RuleAction, provider: AccountConfig['provider'] | null): RuleAction {
+  const { apply_label: label, draft } = action;
+  check(label === undefined || cleanLine(label) !== '', 'the label is empty');
+  return {
+    ...action,
+    ...(label === undefined ? {} : { apply_label: provider === null ? cleanLine(label) : validLabel(label, provider) }),
+    ...(draft === undefined ? {} : { draft: validDraft(draft) }),
+  };
+}
+
+function validDraft(draft: NonNullable<RuleAction['draft']>): NonNullable<RuleAction['draft']> {
+  const intent = notes(draft.intent);
+  return draft.kind === 'forward' ? { ...draft, intent, to: namedRecipients(draft.to, []).to } : { ...draft, intent };
 }
 
 function invalid(what: string, issues: readonly { path: PropertyKey[]; code?: string | undefined }[]): MailtrixError {

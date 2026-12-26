@@ -18,4 +18,8 @@ export const historyList = z.object({
 export const message = z.object({
   threadId: id.optional(), labelIds: z.array(z.string()).default([]), internalDate: z.string().regex(/^\d{1,15}$/).optional(), sizeEstimate: z.number().int().nonnegative().optional(),
 });
+/** Mail with one of these is in no mailbox, and none of them can be tracked. */
+export const EXCLUDED = new Set(['TRASH', 'SPAM', 'DRAFT']);
+/** The labels under which the message counts as being in a mailbox. */
+export const mailboxesOf = (labelIds: string[]): string[] => (labelIds.some((label) => EXCLUDED.has(label)) ? [] : labelIds);
 export const MESSAGE_FIELDS = 'id,threadId,labelIds,internalDate,sizeEstimate';

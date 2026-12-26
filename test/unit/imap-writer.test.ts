@@ -114,7 +114,7 @@ test('a label is a keyword that the mailbox permits', async (t) => {
 test('a draft is appended once with its flag, and the name of a folder may need encoding', async (t) => {
   const f = await mailbox(t);
   const bytes = Buffer.from(mail({ subject: 'draft' }));
-  const save = (folder: string | null) => f.run((w, d) => w.saveDraft({ mime: bytes, from: 'a@b.test', recipients: [], thread: null, folder }, d));
+  const save = (folder: string | null) => f.run((w, d) => w.saveDraft({ mime: bytes, from: 'a@b.test', recipients: [], thread: null, folder, sentCopy: 'provider' }, d));
   f.server.mailbox('Entw&APw-rfe');
   assert.equal(await save('Entwürfe'), undefined);
   const [stored] = f.server.mailbox('Entw&APw-rfe').messages;

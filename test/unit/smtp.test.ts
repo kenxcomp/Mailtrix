@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import type { AddressInfo } from 'node:net';
 import { hostname } from 'node:os';
 import test, { type TestContext } from 'node:test';
+import tls from 'node:tls';
 import { requestSending } from '../../src/app/requests.ts';
 import type { SmtpSettings } from '../../src/app/write-services.ts';
 import type { MailtrixError } from '../../src/domain/errors.ts';
@@ -120,4 +122,44 @@ test('set-smtp logs in before it stores, sends nothing, and an approved mail the
   f.server.fault = ({ name }) => (name === 'APPEND' ? { kind: 'reply', tagged: 'NO full' } : undefined);
   assert.deepEqual(await send(), { state: 'done', outcome: 'done', refusedRecipients: [], sentCopy: 'failed' });
   assert.equal(smtp.deliveries.length, 2);
+});
+
+test('the copy in Sent is what the approved request says, whatever the setting is by then', async (t) => {
+  const { smtp } = await server(t);
+  const f = await imapHome(t);
+  Object.assign(smtp, { user: f.server.user, password: f.server.password });
+  f.server.mailbox('Sent');
+  f.receive({ subject: 'Hi', from: 'Ann <ann@shop.test>' });
+  await (await f.engine()).runOnce();
+  const set = (sentCopy: 'append' | 'server') => f.services.accounts.setSmtp('a', { host: smtp.host, port: smtp.port, trustedCertPem: cert.cert, sentCopy });
+  const known = (folders: string) => { f.db.prepare("UPDATE accounts SET write_policy = 'gated_send', folders_json = ?").run(folders); };
+  const cases = [
+    ['append', '{"sent":{"path":"Sent","origin":"user"}}', /goes to the folder/, 'stored', 1],
+    ['append', '{}', /none, because no Sent folder/, 'failed', 0],
+    ['server', '{"sent":{"path":"Sent","origin":"user"}}', /left to the mail server/, 'provider', 0],
+  ] as const;
+  for (const [mode, folders, promised, sentCopy, copies] of cases) {
+    await set(mode);
+    known(folders);
+    f.server.mailbox('Sent').messages.length = 0;
+    const draft = await f.services.drafts.create({ accountId: 'a', kind: 'reply', messageId: '1', body: 'Hello' });
+    const { approvalId } = f.services.drafts.send(draft.id);
+    await set(mode === 'append' ? 'server' : 'append');
+    const result = await f.services.approvals.approve(approvalId, async ({ text, payloadSha256 }) => { assert.match(text, promised); return payloadSha256.slice(0, 6); });
+    assert.deepEqual([result.outcome, result.sentCopy, f.server.mailbox('Sent').messages.length], ['done', sentCopy, copies]);
+  }
+});
+
+test('a server that refuses in its greeting is believed before anything is sent to it', async (t) => {
+  for (const [greeting, expected] of [['421 busy\r\n', 'rate_limited'], ['554-no\r\n554 service\r\n', 'send_rejected'], ['354 what\r\n', 'protocol_error']] as const) {
+    let received = '';
+    const closed = Promise.withResolvers<void>();
+    const refusing = tls.createServer(cert, (socket) => { socket.on('data', (chunk) => { received += chunk.toString(); }); socket.on('error', () => {}); socket.on('close', () => closed.resolve()); socket.write(greeting); });
+    await new Promise<void>((resolve) => { refusing.listen(0, '127.0.0.1', resolve); });
+    t.after(() => refusing.close());
+    const config: SmtpConfig = { host: '127.0.0.1', port: (refusing.address() as AddressInfo).port, tlsMode: 'tls', username: 'u', trustedCertPem: cert.cert, sentCopy: 'append' };
+    await assert.rejects(openSmtp(config, new Secret('p'), new AbortController().signal, { socketIdleTimeoutMs: 300 }), { code: expected });
+    await closed.promise;
+    assert.equal(received, '', greeting);
+  }
 });

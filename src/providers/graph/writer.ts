@@ -7,39 +7,42 @@ import { createWriteClient, isRefused } from '../write-client.ts';
 import { GRAPH } from './errors.ts';
 import { readId } from './folders.ts';
 import { API } from './links.ts';
-import { categorized, folder, placed } from './schema.ts';
+import { categorized, placed } from './schema.ts';
 
 export function createGraphWriter(deps: ApiDeps, policy: WritePolicy): MailWriter {
   const read = createApiClient(GRAPH, deps);
   const write = createWriteClient(GRAPH, policy, deps);
   const post = (url: string, body: string, contentType: 'application/json' | 'text/plain', dispatch: Dispatch) => write({ method: 'POST', url, body, contentType }, dispatch);
 
-  const change = async (target: RemoteTarget, act: (url: string) => Promise<ActionResult>): Promise<ActionResult> => {
+  /** `isMoved` tells whether the message has left every folder in which it was at the decision. Then nothing may be changed. */
+  const change = async (target: RemoteTarget, act: (url: string, isMoved: (folderId: string) => boolean) => Promise<ActionResult>): Promise<ActionResult> => {
     if (target.provider !== 'outlook') throw new MailtrixError('invalid_input', 'the message belongs to another provider');
     try {
-      return await act(`${API}/messages/${encodeURIComponent(target.id)}`);
+      return await act(`${API}/messages/${encodeURIComponent(target.id)}`, (folderId) => !target.places.includes(folderId));
     } catch (error) {
       if (isRefused(error, 404)) return 'gone';
       throw error;
     }
   };
   /** The name of the folder is one that Microsoft defines. Whether the mailbox has it is known before anything is moved. */
-  const move = (name: 'archive' | 'junkemail' | 'deleteditems') => (target: RemoteTarget, dispatch: Dispatch) => change(target, async (url) => {
+  const move = (name: 'archive' | 'junkemail' | 'deleteditems') => (target: RemoteTarget, dispatch: Dispatch) => change(target, async (url, isMoved) => {
     const { parentFolderId } = (await read.json(`${url}?$select=parentFolderId`, placed)).data;
     const destination = await readId(read, name).catch((error: unknown) => {
       throw isRefused(error, 404) ? new MailtrixError('mailbox_missing', 'the mailbox has no folder for this action') : error;
     });
     if (parentFolderId === destination) return 'already_done';
+    if (isMoved(parentFolderId)) return 'gone';
     await post(`${url}/move`, JSON.stringify({ destinationId: name }), 'application/json', dispatch);
     return 'done';
   });
 
   return {
     /** The list of categories is written as a whole, so it must be the one that was read. */
-    applyLabel: (target, label, dispatch) => change(target, async (url) => {
+    applyLabel: (target, label, dispatch) => change(target, async (url, isMoved) => {
       for (let attempt = 1; ; attempt += 1) {
-        const { categories, '@odata.etag': etag } = (await read.json(`${url}?$select=categories`, categorized)).data;
+        const { categories, parentFolderId, '@odata.etag': etag } = (await read.json(`${url}?$select=categories,parentFolderId`, categorized)).data;
         if (categories.some((category) => category.toLowerCase() === label.toLowerCase())) return 'already_done';
+        if (isMoved(parentFolderId)) return 'gone';
         try {
           await write({ method: 'PATCH', url, body: JSON.stringify({ categories: [...categories, label] }), contentType: 'application/json', headers: { 'if-match': etag } }, dispatch);
           return 'done';
@@ -50,8 +53,8 @@ export function createGraphWriter(deps: ApiDeps, policy: WritePolicy): MailWrite
       }
     }),
     archive: move('archive'), quarantine: move('junkemail'), trash: move('deleteditems'),
-    erase: (target, dispatch) => change(target, async (url) => {
-      await read.json(`${url}?$select=id`, folder);
+    erase: (target, dispatch) => change(target, async (url, isMoved) => {
+      if (isMoved((await read.json(`${url}?$select=parentFolderId`, placed)).data.parentFolderId)) return 'gone';
       await post(`${url}/permanentDelete`, '', 'application/json', dispatch);
       return 'done';
     }),
