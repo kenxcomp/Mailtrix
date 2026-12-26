@@ -59,14 +59,17 @@ export function dropAccountFromChannels(db: DatabaseSync, accountId: string): vo
     WHERE EXISTS (SELECT 1 FROM json_each(account_ids) WHERE value = :id)`).run({ id: accountId });
 }
 
-/**
- * How the latest finished delivery of the channel ended, or null when there was none. Older rows than the channel belong
- * to a removed one with the same id. A failed row does not name its end, but its last attempt was due at `not_before`.
- */
-export function lastResult(db: DatabaseSync, id: string): { state: 'sent' | 'failed'; reason: string | null } | null {
-  const row = db.prepare(`SELECT n.state, n.reason FROM notifications n JOIN notifier_channels c ON c.id = n.channel
-    WHERE c.id = ? AND n.state IN ('sent', 'failed') AND n.created_at >= c.created_at ORDER BY coalesce(n.sent_at, n.not_before, n.created_at) DESC, n.id DESC LIMIT 1`).get(id);
-  return row ? { state: row['state'] as 'sent' | 'failed', reason: row['reason'] as string | null } : null;
+export interface DeliveryResult { state: 'sent' | 'failed'; reason: string | null }
+
+/** Call in the transaction that ends a delivery. Kept with the channel, so a later one with the same id starts without it. */
+export function recordResult(db: DatabaseSync, id: string, { state, reason }: DeliveryResult): void {
+  db.prepare('UPDATE notifier_channels SET last_result = ?, last_reason = ? WHERE id = ?').run(state, reason, id);
+}
+
+/** How the delivery of the channel that finished last ended, or null when there was none. */
+export function lastResult(db: DatabaseSync, id: string): DeliveryResult | null {
+  const row = db.prepare('SELECT last_result, last_reason FROM notifier_channels WHERE id = ? AND last_result IS NOT NULL').get(id);
+  return row ? { state: row['last_result'] as DeliveryResult['state'], reason: row['last_reason'] as string | null } : null;
 }
 
 const accountsJson = ({ accountIds }: ChannelConfig) => (accountIds === null ? null : JSON.stringify(accountIds));

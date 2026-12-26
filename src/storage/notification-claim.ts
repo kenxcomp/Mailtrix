@@ -5,7 +5,7 @@ import {
 import { LIMITS } from '../domain/contracts/limits.ts';
 import type { ChannelConfig } from '../domain/types.ts';
 import { writeAudit } from './audit.ts';
-import { getChannel, isRouted } from './channel-store.ts';
+import { getChannel, isRouted, recordResult } from './channel-store.ts';
 import { authKey } from './notification-store.ts';
 import { loadRulebook, type StoredRule } from './rulebook.ts';
 import { loadSubject, type StoredSubject } from './subjects.ts';
@@ -96,7 +96,10 @@ export class NotificationStorage {
 
   markSent(owner: Owner, id: number): Promise<void> {
     return this.#writer.run(owner, () => {
-      this.#db.prepare("UPDATE notifications SET state = 'sent', reason = NULL, sent_at = ? WHERE id = ? AND state = 'sending'").run(this.#now().getTime(), id);
+      const channel = this.#sending(id)?.['channel'];
+      if (channel === undefined) return;
+      this.#db.prepare("UPDATE notifications SET state = 'sent', reason = NULL, sent_at = ? WHERE id = ?").run(this.#now().getTime(), id);
+      recordResult(this.#db, String(channel), { state: 'sent', reason: null });
     });
   }
 
@@ -145,7 +148,10 @@ export class NotificationStorage {
   /** The row, unless a command withdrew it meanwhile. What ends later must not change it any more. */
   #sending(id: number): Record<string, SQLOutputValue> | undefined { return this.#db.prepare("SELECT * FROM notifications WHERE id = ? AND state = 'sending'").get(id); }
   #fail(id: number, reason: NotificationFailureReason): void {
-    this.#db.prepare("UPDATE notifications SET state = 'failed', reason = ? WHERE id = ? AND state = 'sending'").run(reason, id);
+    const channel = this.#sending(id)?.['channel'];
+    if (channel === undefined) return;
+    this.#db.prepare("UPDATE notifications SET state = 'failed', reason = ? WHERE id = ?").run(reason, id);
+    recordResult(this.#db, String(channel), { state: 'failed', reason });
   }
   #wait(id: number, until: number | null): void {
     this.#db.prepare("UPDATE notifications SET state = 'pending', attempts = max(0, attempts - 1), not_before = ? WHERE id = ? AND state = 'sending'").run(until, id);

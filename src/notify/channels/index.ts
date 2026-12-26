@@ -24,7 +24,7 @@ export async function sendOutbound(
     return outcomeOf(await ask(deps, request, signal, (answered) => { head = answered; }), adapter, deps.clock.now());
   } catch (error) {
     if (signal.aborted) throw error instanceof MailtrixError ? error : new MailtrixError('timeout', 'the request was stopped');
-    return outcomeOfError(error, head, deps.clock.now());
+    return outcomeOfError(error, head, adapter, deps.clock.now());
   }
 }
 

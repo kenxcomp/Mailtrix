@@ -14,6 +14,7 @@ import { insertAccount, setStatus } from '../../src/storage/accounts.ts';
 import { openDatabase } from '../../src/storage/database.ts';
 import { MailStore } from '../../src/storage/mail-store.ts';
 import { NotificationStorage } from '../../src/storage/notification-claim.ts';
+import { lastResult } from '../../src/storage/channel-store.ts';
 import { insertAccountNotices, insertMessageNotifications, recoverNotifications } from '../../src/storage/notification-store.ts';
 import { insertRule } from '../../src/storage/rulebook.ts';
 import { Writer } from '../../src/storage/writer.ts';
@@ -142,6 +143,7 @@ test('interrupted deliveries of one account can be recovered alone', async (t) =
   assert.deepEqual(rows(), ['sending:null']);
   recoverNotifications(db, 'a');
   assert.deepEqual(rows(), ['failed:crash_exhausted']);
+  assert.deepEqual({ ...lastResult(db, 'native') }, { state: 'failed', reason: 'crash_exhausted' });
 });
 
 test('a stop leaves the row for the next start', async (t) => {

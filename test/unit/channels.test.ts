@@ -52,11 +52,15 @@ test('the outcome of a request', () => {
   assert.equal(kind(answer(429, { ok: false, parameters: { retry_after: 200 } }, { 'retry-after': '90' }), telegram), 'retry 200000');
   assert.deepEqual([{ ok: true }, { ok: false }, 'x', '[]', 'null'].map((body) => kind(answer(200, body), telegram)), ['sent', 'rejected', 'rejected', 'rejected', 'rejected']);
   assert.deepEqual([{ code: 0 }, { code: 9499 }, {}].map((body) => kind(answer(200, body), feishu)), ['sent', 'rejected', 'rejected']);
-  const failed = (code: ErrorCode, requestSent: boolean) => outcomeOfError(new MailtrixError(code, code, { requestSent }), null, at).kind;
+  const failed = (code: ErrorCode, requestSent: boolean) => outcomeOfError(new MailtrixError(code, code, { requestSent }), null, webhook, at).kind;
   assert.deepEqual([failed('timeout', true), failed('timeout', false), failed('network_error', true), failed('channel_rejected', false)], ['unknown', 'retry', 'retry', 'rejected']);
-  const stalled = (status: number) => outcomeOfError(new MailtrixError('timeout', 'late', { requestSent: true }), { status, headers: { 'retry-after': '90' } }, at);
-  assert.deepEqual(stalled(429), { kind: 'retry', code: 'rate_limited', retryAfterMs: 90_000 });
-  assert.deepEqual([200, 410, 503].map((status) => stalled(status).kind), ['unknown', 'rejected', 'retry']);
+  const begun = (status: number, adapter: Parameters<typeof outcomeOf>[1] = webhook, code: ErrorCode = 'timeout') =>
+    outcomeOfError(new MailtrixError(code, code, { requestSent: true }), { status, headers: { 'retry-after': '90' } }, adapter, at);
+  assert.deepEqual(begun(429), { kind: 'retry', code: 'rate_limited', retryAfterMs: 90_000 });
+  assert.deepEqual([410, 503].map((status) => begun(status).kind), ['rejected', 'retry']);
+  // Any 2xx is success for a webhook. The others name the result in the body, so without one there was no answer.
+  assert.deepEqual([begun(200).kind, begun(200, webhook, 'network_error').kind], ['sent', 'sent']);
+  for (const adapter of [telegram, feishu]) assert.deepEqual([begun(200, adapter).kind, begun(200, adapter, 'network_error').kind], ['unknown', 'retry']);
 });
 
 test('the time to answer starts when the request is written, and a status counts without its body', async () => {
@@ -75,24 +79,25 @@ test('the time to answer starts when the request is written, and a status counts
   assert.equal((await send(({ progress }, signal) => { progress!.written(); progress!.answered({ status: 503, headers: {} }); return late(signal, true); })).kind, 'retry');
 });
 
-test('the last result is that of the latest attempt and never of a removed channel', async (t) => {
+test('the last result is that of the delivery that ended last and never of a removed channel', async (t) => {
   const f = await setup(t);
   await f.hook();
   f.vendors.webhook.intercept = () => ({ status: 503 });
   f.send('one');
   await f.pass();
-  await f.clock.advance(1_000);
+  // The retry of the first is due before the second arrives, but it runs after it.
+  f.db.exec("UPDATE notifications SET not_before = not_before + 60000 WHERE channel = 'hook'");
+  await f.clock.advance(60_000);
   f.vendors.webhook.intercept = () => undefined;
   f.send('two');
   await f.pass();
   assert.equal(lastResult(f.db, 'hook')?.state, 'sent');
+  f.db.exec("UPDATE notifications SET not_before = 1 WHERE channel = 'hook' AND state = 'pending'");
   f.vendors.webhook.intercept = () => ({ status: 410 });
-  await f.clock.advance(30_000);
   await f.pass();
   assert.deepEqual(f.sent().filter((row) => row.startsWith('hook')), ['hook failed channel_rejected 2', 'hook sent - 1']);
   assert.deepEqual({ ...lastResult(f.db, 'hook') }, { state: 'failed', reason: 'channel_rejected' });
   await f.services.channels.remove('hook');
-  await f.clock.advance(1_000);
   await f.hook();
   assert.equal(lastResult(f.db, 'hook'), null);
 });
@@ -101,6 +106,8 @@ test('the token of a Feishu address is known on its own', () => {
   const redactor = createRedactor();
   registerChannelSecret(redactor, 'bot', { url: FEISHU_URL });
   assert.equal(redactor.redact(`hook ${FEISHU_URL.split('/').at(-1)} is unknown`), 'hook [REDACTED] is unknown');
+  registerChannelSecret(redactor, 'bot', { url: parseFeishuUrl('https://open.feishu.cn/open-apis/bot/v2/hook/q7Z').href });
+  assert.equal(redactor.redact('hook q7Z is unknown'), 'hook [REDACTED] is unknown');
 });
 
 test('channel addresses', () => {

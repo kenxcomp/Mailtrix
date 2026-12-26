@@ -147,8 +147,8 @@ export class FeedStorage {
       for (const epoch of epochs) {
         const row = rows.get(epoch.id);
         if (!state || !names(epoch)) {
-          // A skipped one is not loaded either when it comes back.
-          if (row && row['state'] !== 'skipped') this.#sql("UPDATE remote_items SET state = 'absent' WHERE epoch_id = ? AND remote_id = ?").run(epoch.id, remoteId);
+          // A skipped one is not loaded either when it comes back, and any other is then judged anew by the window.
+          if (row && row['state'] !== 'skipped') this.#sql("UPDATE remote_items SET state = 'absent', received_at = NULL WHERE epoch_id = ? AND remote_id = ?").run(epoch.id, remoteId);
         } else if (located(epoch)) {
           this.#writeState(epoch.id, remoteId, 'stored', state);
           this.#writeFlags(epoch.id, Number(row!['uid']), state);

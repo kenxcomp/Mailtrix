@@ -118,6 +118,20 @@ test('mail that was accepted is loaded although the window has moved on', async 
   assert.deepEqual(await f.finishCycle(), ['wanted']);
 });
 
+test('mail that left before it was loaded is judged by the window of the day it returns', async (t) => {
+  const f = await setup(t, ['A']);
+  const epoch = f.epochs[0]!;
+  await f.page(epoch, [{ id: 'old', state: state(13 * DAY, 'A') }]);
+  await f.store.finishByTime(f.account, epoch, 500);
+  await f.store.settle(f.account, 'old', state(13 * DAY, 'elsewhere'));
+  await f.store.relist(f.account, epoch, { cursor: 'c', since: NOW - 10 * DAY, liveAfter: NOW });
+  await f.page(epoch, []);
+  await f.page(epoch, [{ id: 'old', state: null }]);
+  await f.store.settle(f.account, 'old', state(13 * DAY, 'A'));
+  assert.deepEqual(await f.finishCycle(), []);
+  assert.equal(f.store.row(epoch, 'old')?.state, 'skipped');
+});
+
 test('a listing applies the window to an unknown message although its row exists', async (t) => {
   const f = await setup(t, ['A']);
   const epoch = f.epochs[0]!;

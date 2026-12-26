@@ -78,6 +78,7 @@ CREATE TABLE notifier_channels (
   content TEXT NOT NULL DEFAULT 'minimal' CHECK (content IN ('minimal','metadata','full')),
   account_ids TEXT CHECK (account_ids IS NULL OR json_type(account_ids) = 'array'),
   config_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(config_json)), created_at INTEGER NOT NULL,
+  last_result TEXT CHECK (last_result IN ('sent','failed')), last_reason TEXT,
   CHECK ((kind = 'native') = (id = 'native')), CHECK ((kind = 'native') = (credential_ref IS NULL))
 ) STRICT;
 INSERT INTO notifier_channels (id, kind, content, created_at) VALUES ('native', 'native', 'full', unixepoch() * 1000);

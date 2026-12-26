@@ -92,8 +92,7 @@ test('channels and sections from the command line', { skip: NOT_MACOS }, async (
   assert.match((await cli(['doctor'])).stdout, /ok +keychain: unlocked; 2 items readable/);
 
   const db = openDatabase(env.MAILTRIX_HOME, 'readwrite');
-  // Only the row matters here, not the account that it belongs to.
-  db.exec("PRAGMA foreign_keys=OFF; INSERT INTO notifications (dedup_key, kind, severity, account_id, channel, state, reason, created_at) VALUES ('x', 'system', 'important', 'a', 'hook', 'failed', 'channel_rejected', 9e12)");
+  db.exec("UPDATE notifier_channels SET last_result = 'failed', last_reason = 'channel_rejected' WHERE id = 'hook'");
   db.close();
   const doctor = await cli(['doctor', '--json']);
   assert.deepEqual([doctor.code, JSON.parse(doctor.stdout).checks.find((c: { name: string }) => c.name === 'channel hook').ok], [1, false]);

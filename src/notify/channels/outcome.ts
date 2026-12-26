@@ -35,10 +35,16 @@ export function outcomeOf(response: HttpResponse, adapter: Pick<ChannelAdapter<n
   return { kind: 'rejected' };
 }
 
-/** The request got no complete answer. A status that arrived and is no success still tells how it ended. */
-export function outcomeOfError(error: unknown, head: Head | null, now: Date): Outcome {
+/**
+ * The request got no complete answer. A status that arrived still tells how it ended, except for a 2xx of a service that
+ * names its result in the body: without that it counts as no answer.
+ */
+export function outcomeOfError(error: unknown, head: Head | null, adapter: Pick<ChannelAdapter<never>, 'accepted'>, now: Date): Outcome {
   if (!(error instanceof MailtrixError)) throw error;
-  if (head && (head.status < 200 || head.status >= 300)) return outcomeOf({ ...head, body: '' }, { accepted: () => false }, now);
+  if (head) {
+    const outcome = outcomeOf({ ...head, body: '' }, adapter, now);
+    if (outcome.kind === 'sent' || head.status < 200 || head.status >= 300) return outcome;
+  }
   if (error.code === 'channel_rejected' || error.code === 'invalid_input') return { kind: 'rejected' };
   if (error.code === 'timeout' && error.requestSent) return { kind: 'unknown' };
   return { kind: 'retry', code: error.code, retryAfterMs: null };

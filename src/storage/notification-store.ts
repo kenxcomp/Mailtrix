@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Severity } from '../domain/contracts/enums.ts';
-import { acceptsSeverity, coversAccount } from './channel-store.ts';
+import { acceptsSeverity, coversAccount, recordResult } from './channel-store.ts';
 import type { Owner } from './writer.ts';
 
 /** One row per channel that is enabled, covers the account and wants the severity. Call in the transaction that stores the triage result, so neither exists without the other. */
@@ -37,6 +37,7 @@ export const authKey = (owner: Owner) => `auth:${owner.id}:${owner.generation}:`
  */
 export function recoverNotifications(db: DatabaseSync, accountId: string | null = null): void {
   const interrupted = "state = 'sending' AND (?1 IS NULL OR account_id = ?1)";
-  db.prepare(`UPDATE notifications SET state = 'failed', reason = 'crash_exhausted' WHERE ${interrupted} AND crash_retried = 1`).run(accountId);
+  const ended = db.prepare(`UPDATE notifications SET state = 'failed', reason = 'crash_exhausted' WHERE ${interrupted} AND crash_retried = 1 RETURNING channel`).all(accountId);
+  for (const { channel } of ended) recordResult(db, String(channel), { state: 'failed', reason: 'crash_exhausted' });
   db.prepare(`UPDATE notifications SET state = 'pending', crash_retried = 1 WHERE ${interrupted}`).run(accountId);
 }
