@@ -11,7 +11,7 @@ import { migrate, refuseNewer, schemaVersion, type OpenOptions } from './upgrade
 
 export type { OpenOptions, UpgradeCheckpoint } from './upgrade.ts';
 
-const BUSY_TIMEOUT_MS = 2000;
+export const BUSY_TIMEOUT_MS = 2000;
 const WAL_ATTEMPTS = 40;
 const WAL_WAIT_MS = 50;
 

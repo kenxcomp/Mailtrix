@@ -1,7 +1,7 @@
 import type { Clock, Logger } from '../domain/ports.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
 import { MailtrixError } from '../domain/errors.ts';
-import type { AccountWorker } from './account-worker.ts';
+import type { AccountWorker, Followup } from './account-worker.ts';
 import type { ChannelDelivery } from './channel-worker.ts';
 import type { Vitals } from './vitals.ts';
 
@@ -12,8 +12,10 @@ export interface SchedulerDeps {
   /** Brings the workers in line with the stored accounts. Synchronous, so that a tick takes no time. */
   reload: () => AccountWorker[];
   channels: ChannelDelivery;
+  /** Whether anything was stored since the last call, by this process or another. */
+  changed: () => boolean;
   /** Housekeeping. The start of the engine already did it once. */
-  daily: () => void;
+  daily: () => Promise<void>;
   /** Keeps a background task, so that stopping can wait for it. */
   track: (task: Promise<void>) => void;
 }
@@ -40,27 +42,27 @@ class Bell {
 
 /** What runs for one worker. A channel stays listed until its loop has ended, so it never has two. */
 interface Loops {
-  sync: Bell;
+  bells: Record<Exclude<Followup, 'notify'>, Bell>;
   /** The sync loop waits without a limit, because only the user could make the account work again. */
   parked: boolean;
-  triage: Bell;
   channels: Map<string, { bell: Bell; gone: AbortController }>;
 }
 
 /**
- * Loops per account: one for sync, one for triage and one for each channel. A slow model or a hanging webhook therefore
- * delays neither the mailbox nor another account. One supervisor watches for changed accounts and channels and for a
- * wake from sleep.
+ * Loops per account: one each for sync, triage, drafts, operations and the search for notices, and one for each channel.
+ * A slow model, change or webhook therefore delays neither the mailbox nor another account. One supervisor has the only fixed timer. It watches for changed
+ * accounts and channels, for work that another process has stored, and for a wake from sleep.
  */
 export function startScheduler(deps: SchedulerDeps): void {
   const running = new WeakMap<AccountWorker, Loops>();
   const now = () => deps.clock.now().getTime();
 
   const begin = (worker: AccountWorker) => {
-    const loops: Loops = { sync: new Bell(), parked: false, triage: new Bell(), channels: new Map() };
+    const bells = { sync: new Bell(), triage: new Bell(), write: new Bell(), act: new Bell(), search: new Bell() };
+    const loops: Loops = { bells, parked: false, channels: new Map() };
     running.set(worker, loops);
     worker.onFollowup = (work) => {
-      if (work === 'triage') loops.triage.ring();
+      if (work !== 'notify') bells[work].ring();
       else for (const { bell } of loops.channels.values()) bell.ring();
     };
     const loop = (name: string, body: () => Promise<void>) => deps.track(runLoop(deps, worker, name, worker.stopping, body));
@@ -69,11 +71,20 @@ export function startScheduler(deps: SchedulerDeps): void {
       const due = worker.dueAt();
       if (due !== null && due <= now()) { await worker.sync(); return; }
       loops.parked = due === null;
-      await loops.sync.wait(deps.clock, due === null ? null : due - now(), worker.stopping);
+      await bells.sync.wait(deps.clock, due === null ? null : due - now(), worker.stopping);
       loops.parked = false;
     });
     // As the loops of the channels, it starts with work that an earlier process left behind.
-    loop('triage', async () => { await worker.triage(); await loops.triage.wait(deps.clock, null, worker.stopping); });
+    loop('triage', async () => { await worker.triage(); await bells.triage.wait(deps.clock, null, worker.stopping); });
+    // The next three sleep until something is due. Commands and the MCP server leave work in the database without a word, and the supervisor rings when it has changed.
+    const loopWhenDue = (name: string, work: 'write' | 'act' | 'search', run: () => Promise<void>) => loop(name, async () => {
+      await run();
+      const due = worker.nextDue(work);
+      await bells[work].wait(deps.clock, due === null ? null : due - now(), worker.stopping);
+    });
+    loopWhenDue('drafts', 'write', () => worker.write());
+    loopWhenDue('actions', 'act', () => worker.act());
+    loopWhenDue('notices', 'search', () => worker.searchNotices());
   };
 
   /** Brings the loops of one worker in line with the enabled channels. */
@@ -96,8 +107,8 @@ export function startScheduler(deps: SchedulerDeps): void {
 
   /** Another process may have repaired the login. That keeps the generation, so no new worker starts. */
   const unpark = (worker: AccountWorker) => {
-    const { parked, sync } = running.get(worker)!;
-    if (parked && worker.dueAt() !== null) sync.ring();
+    const { parked, bells } = running.get(worker)!;
+    if (parked && worker.dueAt() !== null) bells.sync.ring();
   };
 
   const wake = async (worker: AccountWorker) => {
@@ -107,29 +118,42 @@ export function startScheduler(deps: SchedulerDeps): void {
       // The account keeps its backoff, which ends by itself.
       if (!worker.stopping.aborted) logFailure(deps.logger, 'wake', error, worker.owner.id);
     }
-    running.get(worker)?.sync.ring();
+    running.get(worker)?.bells.sync.ring();
   };
 
   const supervise = async () => {
-    let expected = Infinity;
-    let daily = deps.clock.now().getTime() + DAY_MS;
+    let expected = now();
+    /** Kept until every worker was told, so that a tick that fails loses nothing. */
+    let news = false;
+    let daily = now() + DAY_MS;
     while (!deps.vitals.stop.aborted) {
-      const woke = deps.clock.now().getTime() - expected > LIMITS.wakeGapMs;
+      const gap = now() - expected;
+      const woke = gap > LIMITS.wakeGapMs;
       if (woke) deps.logger.log('info', 'daemon.woke');
+      // The timers of the loops stood still while the computer slept, and do not notice when the clock is set.
+      if (Math.abs(gap) > deps.reloadMs) news = true;
       try {
         const workers = deps.reload();
         const enabled = deps.channels.enabled();
+        if (deps.changed()) news = true;
         for (const worker of workers) {
+          // A new one looks by itself when it starts.
           if (!running.has(worker)) begin(worker);
-          else if (woke) deps.track(wake(worker));
-          else unpark(worker);
+          else {
+            if (woke) deps.track(wake(worker)); else unpark(worker);
+            if (news) for (const work of ['write', 'act', 'search'] as const) running.get(worker)!.bells[work].ring();
+          }
           attach(worker, enabled);
         }
-        if (deps.clock.now().getTime() >= daily) { daily = deps.clock.now().getTime() + DAY_MS; deps.daily(); }
+        news = false;
+        if (now() >= daily) {
+          daily = now() + DAY_MS;
+          deps.track(deps.daily().catch((error: unknown) => { if (!deps.vitals.stop.aborted) logFailure(deps.logger, 'daily', error); }));
+        }
       } catch (error) {
         logFailure(deps.logger, 'supervisor', error);
       }
-      expected = deps.clock.now().getTime() + deps.reloadMs;
+      expected = now() + deps.reloadMs;
       await deps.clock.sleep(deps.reloadMs, deps.vitals.stop).catch(() => {});
     }
   };

@@ -1,5 +1,6 @@
 import { up as init } from './0001_init.ts';
 import { up as oauthChannelsDigest } from './0002_oauth_channels_digest.ts';
+import { up as writesApprovalsKenotex } from './0003_writes_approvals_kenotex.ts';
 
 export interface Migration {
   version: number;
@@ -11,5 +12,6 @@ export interface Migration {
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, sql: init },
   { version: 2, sql: oauthChannelsDigest, rebuildsTables: true },
+  { version: 3, sql: writesApprovalsKenotex, rebuildsTables: true },
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;

@@ -43,7 +43,7 @@ async function setup(t: test.TestContext, provider: 'gmail' | 'outlook') {
 
 test('scopes are compared without regard to spelling, and nothing extra passes', () => {
   const redactor = createRedactor();
-  const check = (provider: 'gmail' | 'outlook', granted: string[]) => checkScopes(provider, granted, redactor);
+  const check = (provider: 'gmail' | 'outlook', granted: string[]) => checkScopes(provider, granted, { needed: 'read_only', agreed: 'read_only' }, redactor);
   check('outlook', ['mail.read', 'HTTPS://graph.microsoft.com/user.read', 'offline_access']);
   check('gmail', ['https://www.googleapis.com/auth/gmail.readonly', 'openid']);
   for (const extra of ['Mail.ReadWrite', 'https://graph.microsoft.com/MAIL.SEND', 'Mail.Read.Shared', 'Files.Read']) {

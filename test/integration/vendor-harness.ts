@@ -8,7 +8,8 @@ import { createEngine, type EngineDeps } from '../../src/app/engine.ts';
 import type { OAuthLogin } from '../../src/app/login.ts';
 import { createServices, type NewOAuthAccount, type ServiceDeps } from '../../src/app/services.ts';
 import { GMAIL_API, GRAPH_API } from '../../src/domain/contracts/oauth.ts';
-import { matchVendorRequest } from '../../src/domain/contracts/vendor-requests.ts';
+import { matchVendorRequest, matchVendorWrite } from '../../src/domain/contracts/vendor-requests.ts';
+import { type WritePolicy } from '../../src/domain/contracts/writes.ts';
 import { Secret } from '../../src/domain/secret.ts';
 import { openDatabase } from '../../src/storage/database.ts';
 import { FakeGmail } from '../support/fake-gmail.ts';
@@ -17,8 +18,15 @@ import { FakeOAuth, type BrowserChoice } from '../support/fake-oauth.ts';
 import { FakeClock, MemoryCredentialStore, RecordingNotifier } from '../support/fakes.ts';
 import { VendorNet } from '../support/vendor-net.ts';
 
-export function vendorRig(t: TestContext, overrides: Partial<ServiceDeps> = {}) {
-  const clock = new FakeClock();
+/** Someone puts the message back. A request names the place where the message was, so a chain of approvals needs this between its steps. */
+export function backToInbox(api: FakeGmail | FakeGraph, id: string): void {
+  if (api instanceof FakeGraph) return void api.move(id, api.inbox.id);
+  api.removeLabels(id, 'SPAM', 'TRASH');
+  api.addLabels(id, 'INBOX');
+}
+
+export function vendorRig(t: TestContext, overrides: Partial<Omit<ServiceDeps, 'clock'>> & { clock?: FakeClock } = {}) {
+  const clock = overrides.clock ?? new FakeClock();
   const credentials = new MemoryCredentialStore();
   const notifier = new RecordingNotifier();
   const home = mkdtempSync(join(tmpdir(), 'mailtrix-vendors-'));
@@ -33,7 +41,9 @@ export function vendorRig(t: TestContext, overrides: Partial<ServiceDeps> = {}) 
       for (const request of net.sent) {
         const origin = new URL(request.url).origin;
         const provider = origin === GMAIL_API ? 'gmail' : origin === GRAPH_API ? 'outlook' : null;
-        if (provider) assert.ok(matchVendorRequest(provider, request.method, request.url));
+        if (provider) assert.ok(matchVendorRequest(provider, request.method, request.url)
+          || matchVendorWrite(provider, request.method, request.url, policies.get(request) ?? 'read_only'),
+        `disallowed vendor request: ${request.method} ${new URL(request.url).pathname}`);
         const authorization = Object.entries(request.headers).find(([name]) => name.toLowerCase() === 'authorization')?.[1];
         const token = /^Bearer (.+)$/i.exec(authorization ?? '')?.[1];
         if (!token) continue;
@@ -48,7 +58,21 @@ export function vendorRig(t: TestContext, overrides: Partial<ServiceDeps> = {}) 
   });
 
   const net = new VendorNet(t, clock);
-  const deps = { home, clock, credentials, http: net.transport, ...shared };
+  const policies = new Map<object, WritePolicy>();
+  const http: ServiceDeps['http'] = (request, signal) => {
+    const origin = new URL(request.url).origin;
+    const provider = origin === GMAIL_API ? 'gmail' : origin === GRAPH_API ? 'outlook' : null;
+    if (provider && !matchVendorRequest(provider, request.method, request.url)) {
+      const authorization = Object.entries(request.headers)
+        .find(([name]) => name.toLowerCase() === 'authorization')?.[1];
+      const address = issued.get(provider)?.mailboxOf(authorization);
+      const accounts = rows('SELECT write_policy FROM accounts WHERE provider = ? AND lower(address) = lower(?)',
+        provider, address ?? '');
+      if (accounts.length === 1) policies.set(request, accounts[0]!.write_policy as WritePolicy);
+    }
+    return net.transport(request, signal);
+  };
+  const deps = { home, clock, credentials, http, ...shared };
   const services = createServices({ ...deps, ...(checkpoint ? { checkpoint } : {}) });
   closeServices = () => services.close();
 
@@ -80,7 +104,7 @@ export function vendorRig(t: TestContext, overrides: Partial<ServiceDeps> = {}) 
     return { id: oauth.provider, provider: oauth.provider, address, clientId: 'client-fixture', ...options };
   }
 
-  async function login(oauth: FakeOAuth, action: (login: OAuthLogin) => Promise<void>, choice?: BrowserChoice) {
+  async function login(oauth: FakeOAuth, action: (login: OAuthLogin) => Promise<unknown>, choice?: BrowserChoice) {
     const browser: Array<ReturnType<FakeOAuth['browse']>> = [];
     const abort = new AbortController();
     let authorize: URL | undefined;

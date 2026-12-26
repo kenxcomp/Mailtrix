@@ -2,14 +2,12 @@ import type { DatabaseSync } from 'node:sqlite';
 import { LIMITS } from '../domain/contracts/limits.ts';
 import { HOME_FILES } from '../domain/contracts/settings.ts';
 import { MailtrixError } from '../domain/errors.ts';
-import { writeBackup } from './backup.ts';
+import { hasBackup, writeBackup } from './backup.ts';
 import { tryLock, type ProcessLock } from './lock.ts';
 import type { Migration } from './migrations/index.ts';
 import { immediateBlocking } from './transaction.ts';
 
 const POLL_MS = 50;
-/** The version that `HOME_FILES.upgradeBackup` is named after. */
-const BACKUP_VERSION = 1;
 
 /**
  * Points of an upgrade where a test may simulate a crash or let another process act, in this order. The callback runs
@@ -74,8 +72,8 @@ function apply(db: DatabaseSync, migrations: readonly Migration[], supported: nu
       const pending = migrations.filter((migration) => migration.version > version);
       if (pending.length === 0) return false;
       upgrade?.reach('upgrade.locked');
-      if (upgrade && version === BACKUP_VERSION) {
-        attempt(() => writeBackup(upgrade.home), 'the backup before the database upgrade failed; nothing was changed');
+      if (upgrade && hasBackup(version)) {
+        attempt(() => writeBackup(upgrade.home, version), 'the backup before the database upgrade failed; nothing was changed');
         upgrade.reach('upgrade.backup_written');
       }
       for (const migration of pending) attempt(() => run(db, migration), `database migration ${migration.version} failed and was rolled back`);

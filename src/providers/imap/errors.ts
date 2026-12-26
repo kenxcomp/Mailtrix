@@ -1,5 +1,5 @@
 import { MailtrixError } from '../../domain/errors.ts';
-import type { ImapFlowError } from './provider.ts';
+import type { ImapFlowError } from './client.ts';
 
 /** The server refused the login without saying why. One is retried, several in a row count as a wrong password. */
 export class UncodedLoginRefusal extends MailtrixError {

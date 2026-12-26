@@ -1,3 +1,4 @@
+import { LIMITS } from '../../domain/contracts/limits.ts';
 import type { Clock } from '../../domain/ports.ts';
 
 const MINUTE_MS = 60_000;
@@ -20,5 +21,19 @@ export class Pacer {
       const free = this.#recent.find((entry) => (over -= entry.cost) <= 0) ?? this.#recent.at(-1)!;
       await this.#clock.sleep(free.at + MINUTE_MS - now, signal);
     }
+  }
+}
+
+/** Keep one for the life of the process: it counts what each account has used of Gmail's quota, for reading and writing. */
+export class GmailPacers {
+  readonly #clock: Clock;
+  readonly #pacers = new Map<string, Pacer>();
+  constructor(clock: Clock) { this.#clock = clock; }
+
+  /** Waits until the cost fits. */
+  forAccount(accountId: string, signal: AbortSignal): (cost: number) => Promise<void> {
+    let pacer = this.#pacers.get(accountId);
+    if (!pacer) this.#pacers.set(accountId, pacer = new Pacer(this.#clock, LIMITS.gmailUnitsPerMinute));
+    return (cost) => pacer.spend(cost, signal);
   }
 }

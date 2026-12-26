@@ -8,12 +8,13 @@ import { Secret } from '../domain/secret.ts';
 import type { OAuthAccountConfig } from '../domain/types.ts';
 import { OAuthRefusal } from '../oauth/errors.ts';
 import { checkScopes } from '../oauth/scopes.ts';
-import { readTokens, refreshGrant, requestTokens, type OAuthClient } from '../oauth/token-endpoint.ts';
+import { readTokens, refreshedScopes, refreshGrant, requestTokens, type OAuthClient } from '../oauth/token-endpoint.ts';
 import { clearFailure, getStatus, setStatus } from '../storage/accounts.ts';
 import { writeAudit } from '../storage/audit.ts';
 import { setRefState } from '../storage/credential-refs.ts';
 import { insertAccountNotices, withdrawAccountNotices } from '../storage/notification-store.ts';
 import { immediateWithRetry } from '../storage/transaction.ts';
+import { readWriteSettings } from '../storage/write-settings.ts';
 import { StaleAccountError, type Owner } from '../storage/writer.ts';
 import { statusAfterFailure } from '../sync/backoff.ts';
 import { CredentialLifecycle } from './credential-lifecycle.ts';
@@ -100,18 +101,20 @@ const stopped = () => new MailtrixError('timeout', 'the request was stopped');
 
 /** Null when another process replaced the login meanwhile, so the current one has to be looked at again. */
 async function refreshOnce(deps: TokenSourceDeps, owner: Owner, { account, bundle }: LoadedBundle, signal: AbortSignal): Promise<LoadedBundle | null> {
+  // A change of the policy gives the account a new generation, so what is read here holds until the result is stored.
+  const { policy, grantedPolicy } = readWriteSettings(deps.db, owner.id);
   const client: OAuthClient = {
-    provider: account.provider, tenant: account.tenant, clientId: account.clientId, slot: account.id,
+    provider: account.provider, tenant: account.tenant, clientId: account.clientId, slot: account.id, policy,
     clientSecret: bundle.client_secret === null ? null : new Secret(bundle.client_secret),
   };
   const response = await requestTokens(deps, client, refreshGrant(client, new Secret(bundle.refresh_token)), signal);
   let next: TokenBundle;
   try {
     const answer = readTokens(deps, client, response);
-    if (answer.scopes) checkScopes(account.provider, answer.scopes, deps.redactor);
+    if (answer.scopes) checkScopes(account.provider, answer.scopes, { needed: policy, agreed: grantedPolicy }, deps.redactor);
     next = {
       access_token: answer.accessToken.reveal(), refresh_token: answer.refreshToken?.reveal() ?? bundle.refresh_token, expires_at: answer.expiresAt,
-      scopes: answer.scopes ?? bundle.scopes, client_secret: bundle.client_secret,
+      scopes: refreshedScopes(client, answer, bundle.scopes), client_secret: bundle.client_secret,
     };
   } catch (error) {
     await deps.checkpoint?.('oauth.refresh_answered', owner.id);

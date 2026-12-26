@@ -2,6 +2,7 @@ import type { RuleAction, RuleMatch } from '../../domain/contracts/schemas.ts';
 import { given, usage } from '../args.ts';
 import type { Command } from '../context.ts';
 import { table } from '../format.ts';
+import { askAtTerminal } from '../secret-input.ts';
 import { change } from './account.ts';
 
 const text = { type: 'string' } as const;
@@ -14,7 +15,7 @@ export const rulebookCommands: Record<string, Command> = {
         name: args.required('name'), match: json(args.required('match'), '--match') as RuleMatch, action: json(args.required('action'), '--action') as RuleAction,
         ...given<{ position?: number }>({ position: args.number('position') }),
       };
-      const id = await context.withServices((services) => services.rules.add(rule));
+      const id = await context.withServices((services) => services.rules.addConfirmed(rule, ({ text }) => askAtTerminal(text)));
       context.done(`Added rule ${id}.`, id);
     },
   },
@@ -27,7 +28,7 @@ export const rulebookCommands: Record<string, Command> = {
       ]));
     },
   },
-  'rule enable': change((services, args) => services.rules.setEnabled(args.positional(0), true), ['<id>'], 'Rule enabled.'),
+  'rule enable': change((services, args) => services.rules.enableConfirmed(args.positional(0), ({ text }) => askAtTerminal(text)), ['<id>'], 'Rule enabled.'),
   'rule disable': change((services, args) => services.rules.setEnabled(args.positional(0), false), ['<id>'], 'Rule disabled.'),
   'rule remove': change((services, args) => services.rules.remove(args.positional(0)), ['<id>'], 'Rule removed.'),
   'pref add': {

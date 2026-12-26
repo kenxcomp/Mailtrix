@@ -1,28 +1,27 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { EgressPolicy, FallbackReason } from '../domain/contracts/enums.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
-import type { ModelAnswer } from '../domain/contracts/schemas.ts';
 import { MailtrixError } from '../domain/errors.ts';
-import type { Clock, CredentialStore, HttpTransport, LlmClientFactory } from '../domain/ports.ts';
+import type { Clock, CredentialStore, HttpTransport } from '../domain/ports.ts';
 import type { Secret } from '../domain/secret.ts';
 import type { LlmProfile, LlmRequest } from '../domain/types.ts';
-import { parseAnswer, withoutKey } from './llm/answer.ts';
+import { withoutKey } from './llm/answer.ts';
+import type { ModelClientFactory } from './llm/clients.ts';
 import { mayRunHere, runsOnThisMachine } from './llm/locality.ts';
-import type { EgressState, Owner, TriageCheckpoint, TriageJob, TriageStore } from './ports.ts';
-import { buildPrompt } from './prompt.ts';
+import type { EgressAuthorizer, EgressPlan, EgressState, Owner, Question, RunnerCheckpoint } from './ports.ts';
 
 const RETRY_DELAYS_MS = [250, 500];
 /** Bound on starting over because the profile was changed during an attempt. */
 const MAX_CHANGES = 3;
 
 export interface RunnerDeps {
-  store: TriageStore; credentials: CredentialStore; createClient: LlmClientFactory; http: HttpTransport; clock: Clock;
+  egress: EgressAuthorizer; credentials: CredentialStore; createClient: ModelClientFactory; http: HttpTransport; clock: Clock;
   timings: { attemptMs: number; totalMs: number };
-  checkpoint: (name: TriageCheckpoint) => Promise<void>;
+  checkpoint: (name: RunnerCheckpoint) => Promise<void>;
 }
 
 /** Why no answer exists. `reason` is null when no model is assigned. */
-export type RunResult = { answer: ModelAnswer; profileId: string } | { answer: null; reason: FallbackReason | null };
+export type RunResult<T> = { answer: T; profileId: string } | { answer: null; reason: FallbackReason | null };
 
 /** How much of a mail may go to a destination (plan section 6.7), or null when nothing may. */
 export function allowedContent(policy: EgressPolicy, local: boolean): 'full' | 'metadata' | null {
@@ -35,33 +34,33 @@ class Fallback extends Error {
   constructor(reason: FallbackReason | null) { super('fallback'); this.reason = reason; }
 }
 
-/** Asks the assigned model about one message. Every attempt is authorized on its own, right before it is sent. */
+/** Asks the assigned model one question. Every attempt is authorized on its own, right before it is sent. */
 export class LlmRunner {
   readonly #deps: RunnerDeps;
   readonly #pausedUntil = new Map<string, number>();
   constructor(deps: RunnerDeps) { this.#deps = deps; }
 
+  hasModel(owner: Owner): boolean { return this.#deps.egress.egressState(owner.id).profile !== null; }
+
   /** Rejects only when `signal` aborts, the account changed or storage fails. */
-  async ask(owner: Owner, job: TriageJob, signal: AbortSignal): Promise<RunResult> {
+  async ask<T>(owner: Owner, question: Question<T>, signal: AbortSignal): Promise<RunResult<T>> {
     try {
-      const { profile } = this.#deps.store.egressState(owner.id);
+      const { profile } = this.#deps.egress.egressState(owner.id);
       if (!profile) return { answer: null, reason: null };
-      if (job.origin === 'backfill') return { answer: null, reason: 'backfill' };
-      if (job.unfinishedStarts >= LIMITS.triageMaxStarts) return { answer: null, reason: 'repeated_crash' };
       const pauseKey = `${owner.id}\n${profile.id}`;
       if ((this.#pausedUntil.get(pauseKey) ?? 0) > this.#deps.clock.now().getTime()) return { answer: null, reason: 'llm_paused' };
-      return await this.#withRetries(owner, job, pauseKey, signal);
+      return await this.#withRetries(owner, question, pauseKey, signal);
     } catch (error) {
       if (error instanceof Fallback) return { answer: null, reason: error.reason };
       throw error;
     }
   }
 
-  async #withRetries(owner: Owner, job: TriageJob, pauseKey: string, signal: AbortSignal): Promise<RunResult> {
+  async #withRetries<T>(owner: Owner, question: Question<T>, pauseKey: string, signal: AbortSignal): Promise<RunResult<T>> {
     const deadline = performance.now() + this.#deps.timings.totalMs;
     for (let attempt = 0; ; attempt += 1) {
       try {
-        return await this.#attempt(owner, job, signal, deadline);
+        return await this.#attempt(owner, question, signal, deadline);
       } catch (error) {
         signal.throwIfAborted();
         const code = error instanceof MailtrixError ? error.code : null;
@@ -77,11 +76,11 @@ export class LlmRunner {
     }
   }
 
-  async #attempt(owner: Owner, job: TriageJob, signal: AbortSignal, deadline: number): Promise<RunResult> {
-    const { store, http, createClient, timings, checkpoint } = this.#deps;
+  async #attempt<T>(owner: Owner, question: Question<T>, signal: AbortSignal, deadline: number): Promise<RunResult<T>> {
+    const { egress, http, createClient, timings, checkpoint } = this.#deps;
     for (let changes = 0; changes <= MAX_CHANGES; changes += 1) {
       await checkpoint('llm.before_authorize');
-      const before = store.egressState(owner.id);
+      const before = egress.egressState(owner.id);
       const profile = before.profile;
       if (!profile) throw new Fallback(null);
       // Spares the Keychain and the model service when the answer cannot change.
@@ -92,14 +91,14 @@ export class LlmRunner {
       const key = await this.#key(profile);
       const local = await runsOnThisMachine(profile, key, http, limit);
       signal.throwIfAborted();
-      const result = await store.authorize(owner, (state) => plan(state, profile, local, job));
+      const result = await egress.authorize(owner, (state) => plan(state, profile, local, question));
       if (result.kind === 'refuse') {
         if (result.why === 'changed') continue;
         throw new Fallback(result.why === 'limit' ? 'llm_daily_limit' : 'egress_denied');
       }
       await checkpoint('llm.after_authorize');
-      const text = await createClient(profile, key, http).complete(result.request, limit);
-      return { answer: withoutKey(parseAnswer(text), key), profileId: profile.id };
+      const text = await createClient(profile, key, http, question.schema).complete(result.request, limit);
+      return { answer: question.parse(text, withoutKey(key)), profileId: profile.id };
     }
     throw new MailtrixError('llm_unavailable', 'the model profile keeps changing');
   }
@@ -119,12 +118,12 @@ export class LlmRunner {
 }
 
 /** Decides on the state inside the authorizing transaction, not on what was read before it. */
-function plan(state: EgressState, checked: LlmProfile, local: boolean, job: TriageJob): ReturnType<Parameters<TriageStore['authorize']>[1]> {
+function plan(state: EgressState, checked: LlmProfile, local: boolean, question: Question<unknown>): EgressPlan {
   if (state.profile?.id !== checked.id || state.profile.generation !== checked.generation) return { kind: 'refuse', why: 'changed' };
   const content = allowedContent(state.policy, local);
-  if (content === null) return { kind: 'refuse', why: 'denied' };
-  const request = buildPrompt(job.mail, state.preferences, content === 'full');
-  return { kind: 'send', request, audit: { message_id: job.messageId, ...auditDetail(checked, state.policy, local, request) } };
+  const request = content === null ? null : question.prompt(content, state);
+  if (request === null) return { kind: 'refuse', why: 'denied' };
+  return { kind: 'send', request, audit: { message_id: question.messageId, purpose: question.purpose, ...auditDetail(checked, state.policy, local, request) } };
 }
 
 export function auditDetail(profile: LlmProfile, policy: string, local: boolean, request: LlmRequest): Record<string, string | number> {

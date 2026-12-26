@@ -1,11 +1,10 @@
 import { MailtrixError } from '../../domain/errors.ts';
 import type { MailSession } from '../../domain/ports.ts';
 import type { MailboxSnapshot, MessageMeta } from '../../domain/types.ts';
+import { closeConnection, type FetchMessageObject, type ImapFlow } from './client.ts';
 import { toSafeError } from './errors.ts';
-import type { FetchMessageObject, ImapFlow } from './provider.ts';
 import { compressUids } from './uid-set.ts';
 
-const LOGOUT_TIMEOUT_MS = 5_000;
 const METADATA_CHUNK = 500;
 /** Bound on the searches one limited range may be split into. */
 const MAX_SPLIT_SEARCHES = 500;
@@ -83,17 +82,7 @@ export class ImapSession implements MailSession {
     return row.source;
   }
 
-  async close(): Promise<void> {
-    let timer: NodeJS.Timeout | undefined;
-    const expired = new Promise<void>((resolve) => { timer = setTimeout(resolve, LOGOUT_TIMEOUT_MS); });
-    try {
-      // The outcome does not matter: the socket is dropped either way.
-      await Promise.race([this.#client.logout().catch(() => {}), expired]);
-    } finally {
-      clearTimeout(timer);
-      this.destroy();
-    }
-  }
+  close(): Promise<void> { return closeConnection(this.#client); }
 
   destroy(): void { this.#client.close(); }
 

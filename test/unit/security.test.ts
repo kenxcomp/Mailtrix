@@ -46,7 +46,7 @@ test('attachments', () => {
 test('authentication: failures count from anywhere, passes only from a trusted id and only for display', () => {
   const pass = { authservId: 'mx.corp.test', results: [{ method: 'spf', result: 'pass' }, { method: 'dkim', result: 'pass' }] };
   const fail = { authservId: 'x', results: [{ method: 'dkim', result: 'fail' }] };
-  assert.deepEqual(analyze({ authenticationResults: [pass] }), { level: 'none', codes: ['auth_unverified'], verifiedAuthentication: [] });
+  assert.deepEqual(analyze({ authenticationResults: [pass] }), { level: 'none', codes: ['auth_unverified'], verifiedAuthentication: [], threat: null });
   assert.deepEqual(analyze({ authenticationResults: [pass] }, ['MX.corp.test']).codes, []);
   const both = analyze({ authenticationResults: [pass, fail] }, ['mx.corp.test']);
   assert.deepEqual([both.level, both.codes, both.verifiedAuthentication.length], ['suspicious', ['auth_fail'], 2]);
@@ -57,7 +57,7 @@ test('authentication: failures count from anywhere, passes only from a trusted i
 
 test('sender signals and the combined level', () => {
   const spoof = { fromName: u('ceo@corp.test'), fromAddress: u('x@evil.test') };
-  assert.deepEqual(analyze(spoof), { level: 'suspicious', codes: ['auth_unverified', 'display_name_spoof'], verifiedAuthentication: [] });
+  assert.deepEqual(analyze(spoof), { level: 'suspicious', codes: ['auth_unverified', 'display_name_spoof'], verifiedAuthentication: [], threat: null });
   assert.deepEqual(analyze({ fromName: u('X@evil.test'), fromAddress: u('x@evil.test') }).codes, ['auth_unverified']);
   assert.equal(analyze({ ...spoof, authenticationResults: [{ authservId: '', results: [{ method: 'spf', result: 'fail' }] }] }).level, 'high');
   assert.deepEqual(analyze({ fromAddress: u('a@mail.corp.com'), replyToAddress: u('a@corp.com') }).codes, ['auth_unverified']);

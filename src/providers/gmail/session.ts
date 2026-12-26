@@ -5,15 +5,13 @@ import type { FeedItem, FeedState } from '../../domain/types.ts';
 import { ApiRefusal, createApiClient, serverTime, type ApiDeps } from '../api-client.ts';
 import { decodeCursor, encodeCursor, type GmailCursor } from './cursor.ts';
 import { GMAIL } from './errors.ts';
-import { historyList, labelList, message, MESSAGE_FIELDS, messageList, profile } from './schema.ts';
+import { EXCLUDED, historyList, labelList, mailboxesOf, message, MESSAGE_FIELDS, messageList, profile } from './schema.ts';
 
 const API = `${GMAIL_API}/gmail/v1/users/me`;
 const LIST_PAGE = 500;
 const HISTORY_PAGE = 100;
 /** Quota units of one request (plan 2, section 3). Everything else costs 1. */
 const COST = { history: 2, list: 5, get: 20, content: 60 };
-/** Mail with one of these is in no mailbox, and none of them can be tracked. */
-const EXCLUDED = new Set(['TRASH', 'SPAM', 'DRAFT']);
 
 export function createGmailSession(deps: ApiDeps): FeedSession {
   const client = createApiClient(GMAIL, deps);
@@ -86,9 +84,10 @@ export function createGmailSession(deps: ApiDeps): FeedSession {
 
 function toState({ threadId, internalDate, sizeEstimate, labelIds }: ReturnType<typeof message.parse>): FeedState {
   if (internalDate === undefined) throw new MailtrixError('protocol_error', 'Gmail left out when a message was received');
+  const mailboxIds = mailboxesOf(labelIds);
   return {
     threadId: threadId ?? null, receivedAt: new Date(Number(internalDate)), size: sizeEstimate ?? null, seen: !labelIds.includes('UNREAD'), flagged: labelIds.includes('STARRED'),
-    mailboxIds: labelIds.some((label) => EXCLUDED.has(label)) ? [] : labelIds,
+    mailboxIds, inInbox: mailboxIds.includes('INBOX'),
   };
 }
 

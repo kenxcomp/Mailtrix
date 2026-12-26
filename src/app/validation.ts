@@ -1,13 +1,20 @@
 import { X509Certificate } from 'node:crypto';
+import { namedRecipients } from '../compose/recipients.ts';
+import { cleanLine } from '../compose/text.ts';
 import { CHANNEL_CONTENTS, CHANNEL_SEVERITIES, EGRESS_POLICIES, LLM_PROVIDERS, TLS_MODES, type OutboundChannelKind } from '../domain/contracts/enums.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
-import { ruleActionSchema, ruleMatchSchema, sectionIdSchema, type RuleAction, type RuleMatch } from '../domain/contracts/schemas.ts';
+import { MODEL_DEPENDENT_CONDITIONS, ruleActionSchema, ruleMatchSchema, sectionIdSchema, type RuleAction, type RuleMatch } from '../domain/contracts/schemas.ts';
 import { NATIVE_CHANNEL_ID } from '../domain/contracts/settings.ts';
+import { DEFAULT_SMTP_PORTS, SENT_COPY_MODES, SPECIAL_FOLDERS, WRITE_POLICIES, type SpecialFolder, type WritePolicy } from '../domain/contracts/writes.ts';
 import { MailtrixError } from '../domain/errors.ts';
-import type { AccountConfig, ChannelConfig } from '../domain/types.ts';
+import type { AccountConfig, ChannelConfig, SmtpConfig } from '../domain/types.ts';
 import { validTenant } from '../oauth/tenant.ts';
+import { isActing } from '../triage/rule-engine.ts';
 import { parseEndpoint } from '../triage/llm/endpoint.ts';
+import { notes } from './drafts.ts';
+import { validLabel } from './requests.ts';
 import type { ChannelChange, NewAccount, NewChannel, NewLlmProfile, NewOAuthAccount } from './services.ts';
+import type { SmtpSettings } from './write-services.ts';
 
 const ID = /^[a-z0-9-]{1,64}$/;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
@@ -34,6 +41,9 @@ function oneOf<T extends string>(values: readonly T[], value: T, what: string): 
 }
 
 export const validPolicy = (value: NewAccount['egressPolicy'] & string) => oneOf(EGRESS_POLICIES, value, 'the egress policy');
+
+export const validWritePolicy = (value: WritePolicy) => oneOf(WRITE_POLICIES, value, 'the write policy');
+export const validSpecialFolder = (value: SpecialFolder) => oneOf(SPECIAL_FOLDERS, value, 'the folder');
 
 /** Gmail leaves them out of every listing, so they could only look empty. */
 const NOT_A_GMAIL_MAILBOX = new Set(['TRASH', 'SPAM', 'DRAFT']);
@@ -62,13 +72,24 @@ function validCommon(input: NewAccount | NewOAuthAccount, provider: AccountConfi
 export interface ValidAccount extends Omit<Required<NewAccount>, 'trustedCertPem' | 'llmProfileId'> { trustedCertPem: string | null; llmProfileId: string | null }
 
 export function validAccount(input: NewAccount): ValidAccount {
-  const common = validCommon(input, 'imap');
+  return { ...validCommon(input, 'imap'), ...validServer(input) };
+}
+
+/** Where and how an account logs in, for IMAP and SMTP alike. */
+function validServer(input: Pick<NewAccount, 'host' | 'port' | 'tlsMode' | 'username' | 'trustedCertPem'>) {
   const host = text(input.host, 'the host', 255);
   check(/^[A-Za-z0-9._:-]+$/.test(host), 'the host must be a host name or an IP address');
   return {
-    ...common, host, port: wholeNumber(input.port, 1, 65535, 'the port'), tlsMode: oneOf(TLS_MODES, input.tlsMode, 'the TLS mode'),
+    host, port: wholeNumber(input.port, 1, 65535, 'the port'), tlsMode: oneOf(TLS_MODES, input.tlsMode, 'the TLS mode'),
     username: text(input.username, 'the user name', 320), trustedCertPem: input.trustedCertPem === undefined ? null : validCertificates(input.trustedCertPem),
   };
+}
+
+/** The defaults are those of `SmtpSettings`; the user name was filled in before. */
+export function validSmtp({ host, username, tlsMode = 'tls', port = DEFAULT_SMTP_PORTS[tlsMode], trustedCertPem, sentCopy = 'append' }: SmtpSettings & { username: string }): SmtpConfig {
+  check(host !== undefined, 'the host of the mail server is missing');
+  oneOf(TLS_MODES, tlsMode, 'the TLS mode');
+  return { ...validServer({ host, port, tlsMode, username, ...(trustedCertPem === undefined ? {} : { trustedCertPem }) }), sentCopy: oneOf(SENT_COPY_MODES, sentCopy, 'the copy in Sent') };
 }
 
 export function validOAuthAccount(input: NewOAuthAccount) {
@@ -103,17 +124,36 @@ export function validProfile(input: NewLlmProfile): Required<NewLlmProfile> {
 
 export interface ValidRule { name: string; match: RuleMatch; action: RuleAction; position?: number }
 
-export function validRule(input: ValidRule): ValidRule {
+/** `providerOf` knows the accounts: null for an id that does not exist (yet). */
+export function validRule(input: ValidRule, providerOf: (accountId: string) => AccountConfig['provider'] | null): ValidRule {
   const match = ruleMatchSchema.safeParse(input.match);
   if (!match.success) throw invalid('the rule match', match.error.issues);
   const action = ruleActionSchema.safeParse(input.action);
   if (!action.success) throw invalid('the rule action', action.error.issues);
   // Its own result would decide whether it matches.
   check(match.data.category === undefined || action.data.category === undefined, 'a rule with a category condition cannot set the category');
+  check(!isActing(action.data) || MODEL_DEPENDENT_CONDITIONS.every((name) => match.data[name] === undefined),
+    `a rule that acts on mail cannot use the conditions ${MODEL_DEPENDENT_CONDITIONS.join(' and ')}, because the answer of a model can decide them`);
   return {
-    name: text(input.name, 'the rule name', 100), match: match.data, action: action.data,
+    name: text(input.name, 'the rule name', 100), match: match.data, action: validActing(action.data, match.data.account_id === undefined ? null : providerOf(match.data.account_id)),
     ...(input.position === undefined ? {} : { position: wholeNumber(input.position, 1, 1_000_000, 'the position') }),
   };
+}
+
+/** Nobody is there to correct a text when the rule acts, so it is checked here as for a request, and stored as it will be used. */
+function validActing(action: RuleAction, provider: AccountConfig['provider'] | null): RuleAction {
+  const { apply_label: label, draft } = action;
+  check(label === undefined || cleanLine(label) !== '', 'the label is empty');
+  return {
+    ...action,
+    ...(label === undefined ? {} : { apply_label: provider === null ? cleanLine(label) : validLabel(label, provider) }),
+    ...(draft === undefined ? {} : { draft: validDraft(draft) }),
+  };
+}
+
+function validDraft(draft: NonNullable<RuleAction['draft']>): NonNullable<RuleAction['draft']> {
+  const intent = notes(draft.intent);
+  return draft.kind === 'forward' ? { ...draft, intent, to: namedRecipients(draft.to, []).to } : { ...draft, intent };
 }
 
 function invalid(what: string, issues: readonly { path: PropertyKey[]; code?: string | undefined }[]): MailtrixError {

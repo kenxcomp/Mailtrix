@@ -26,8 +26,11 @@ export function sanitize(text: string): UntrustedText {
 
 /** Sanitizes, escapes and wraps. The only producer of WrappedText. */
 export function wrapUntrusted(text: string): WrappedText {
-  return enclose(sanitize(text).replace(ESCAPED, (c) => ENTITIES[c]!));
+  return enclose(escapeMarkup(text));
 }
+
+/** Sanitized, and without a character that could open or close a block of a prompt. */
+export function escapeMarkup(text: string): string { return sanitize(text).replace(ESCAPED, (c) => ENTITIES[c]!); }
 
 /**
  * Like `wrapUntrusted`, but the escaped content has at most `maxChars` characters (UTF-16 units).

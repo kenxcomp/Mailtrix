@@ -6,11 +6,12 @@ import { MailtrixError } from '../domain/errors.ts';
 import { Secret } from '../domain/secret.ts';
 import type { OAuthAccountConfig } from '../domain/types.ts';
 import { runLogin } from '../oauth/login.ts';
-import { checkScopes } from '../oauth/scopes.ts';
+import { beyondPolicy, checkScopes, type ScopeBounds } from '../oauth/scopes.ts';
 import type { OAuthClient } from '../oauth/token-endpoint.ts';
 import { clearFailure, getAccount, getProfile, insertAccount } from '../storage/accounts.ts';
 import { writeAudit } from '../storage/audit.ts';
 import { setRefState } from '../storage/credential-refs.ts';
+import { readWriteSettings } from '../storage/write-settings.ts';
 import { readIdentity } from './feed-sessions.ts';
 import type { OAuthLogin } from './login.ts';
 import { required, type ServiceContext } from './service-context.ts';
@@ -31,7 +32,7 @@ export async function addOAuthAccount(context: ServiceContext, input: NewOAuthAc
   // Also before the login, so that nobody logs in for nothing.
   refuse();
   const secret = config.provider === 'gmail' ? await askSecret(context, config.id, login) : null;
-  const { bundle, identity } = await logIn(context, { ...config, remoteIdentity: null }, secret, login);
+  const { bundle, identity } = await logIn(context, { ...config, remoteIdentity: null }, { needed: 'read_only', agreed: 'read_only' }, secret, login);
   await lifecycle.exclusive((steps) => steps.storeBundle('oauth', bundle, (ref) => {
     refuse();
     insertAccount(db, { ...config, generation: randomUUID(), credentialRef: ref, remoteIdentity: identity, enabled: true }, mailboxes, now());
@@ -42,14 +43,28 @@ export async function addOAuthAccount(context: ServiceContext, input: NewOAuthAc
   }));
 }
 
-/** Keeps mail and cursors. The new generation ends running work and lets a failed account start again. */
+/** Repeats the login with the scopes of the current policy. An answer without more than these also forgets an earlier, wider consent. */
 export async function reauthorizeAccount(context: ServiceContext, id: string, login: OAuthLogin): Promise<void> {
-  const { db, now, lifecycle } = context;
+  const { db, now } = context;
   const seen = required(getAccount(db, id), 'account');
   if (seen.provider === 'imap') throw new MailtrixError('invalid_input', 'this account uses a password; run "mailtrix account set-password"');
+  const { policy, grantedPolicy } = readWriteSettings(db, id);
+  await renewLogin(context, seen, { needed: policy, agreed: grantedPolicy }, login, (scopes) => {
+    if (beyondPolicy(seen.provider, scopes, policy).length === 0) db.prepare('UPDATE accounts SET granted_policy = ? WHERE id = ?').run(policy, id);
+    writeAudit(db, { at: now(), actor: 'cli', event: 'account.reauthorized', accountId: id, detail: {} });
+  });
+}
+
+/**
+ * A new login for the account as the caller has `seen` it. Keeps mail and cursors. The new generation ends running work
+ * and lets a failed account start again. `also` runs in the transaction that stores the login.
+ */
+export async function renewLogin(context: ServiceContext, seen: OAuthAccountConfig, bounds: ScopeBounds, login: OAuthLogin, also: (scopes: string[]) => void): Promise<void> {
+  const { db, now, lifecycle } = context;
+  const { id } = seen;
   assertMethod(seen, login);
   const secret = seen.provider === 'gmail' ? await storedSecret(context, seen, login) : null;
-  const { bundle, identity } = await logIn(context, seen, secret, login);
+  const { bundle, identity } = await logIn(context, seen, bounds, secret, login);
   await lifecycle.exclusive((steps) => steps.storeBundle('oauth', bundle, (ref) => {
     const current = getAccount(db, id);
     // Not the ref: a refresh may have changed it during the login.
@@ -57,7 +72,7 @@ export async function reauthorizeAccount(context: ServiceContext, id: string, lo
     db.prepare('UPDATE accounts SET credential_ref = ?, generation = ?, remote_identity = ? WHERE id = ?').run(ref, randomUUID(), identity, id);
     setRefState(db, current.credentialRef, 'deleting', now());
     clearFailure(db, id);
-    writeAudit(db, { at: now(), actor: 'cli', event: 'account.reauthorized', accountId: id, detail: {} });
+    also(bundle.scopes);
     writeAudit(db, { at: now(), actor: 'cli', event: 'credential.stored', accountId: id, detail: { ref, kind: 'oauth' } });
   }));
 }
@@ -67,11 +82,11 @@ function assertMethod(account: Pick<Target, 'provider'>, login: OAuthLogin): voi
 }
 
 /** Logs in and checks everything of plan 2, section 6.3 before the caller stores the result. */
-async function logIn({ http, clock, redactor }: ServiceContext, account: Target, clientSecret: Secret | null, login: OAuthLogin): Promise<{ bundle: TokenBundle; identity: string }> {
-  const client: OAuthClient = { provider: account.provider, tenant: account.tenant, clientId: account.clientId, clientSecret, slot: account.id };
+async function logIn({ http, clock, redactor }: ServiceContext, account: Target, bounds: ScopeBounds, clientSecret: Secret | null, login: OAuthLogin): Promise<{ bundle: TokenBundle; identity: string }> {
+  const client: OAuthClient = { provider: account.provider, tenant: account.tenant, clientId: account.clientId, clientSecret, slot: account.id, policy: bounds.needed };
   const answer = await runLogin({ http, clock, redactor }, client, account.address, login);
   if (answer.scopes === null) throw new MailtrixError('oauth_scope_missing', 'the login service did not name the granted permissions');
-  checkScopes(account.provider, answer.scopes, redactor);
+  checkScopes(account.provider, answer.scopes, bounds, redactor);
   if (answer.refreshToken === null) throw new MailtrixError('oauth_failed', 'the login service gave no permission for longer use (no refresh token)');
   const identity = await readIdentity(account.provider, { http, clock }, answer.accessToken, login.signal).catch((error: unknown) => {
     throw login.signal?.aborted ? new MailtrixError('oauth_failed', 'the login was stopped') : error;

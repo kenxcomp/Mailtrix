@@ -44,8 +44,9 @@ export function buildPrompt(mail: PromptMail, preferences: readonly string[], wi
   return { system, user, maxOutputTokens: MAX_OUTPUT_TOKENS };
 }
 
-const line = (label: string, text: WrappedText): string => `${label}: ${text}`;
-const promptText = (lines: string[]): PromptText => lines.join('\n') as PromptText;
+export const line = (label: string, text: WrappedText): string => `${label}: ${text}`;
+/** For prompts of other purposes too. Mail content enters as WrappedText only. */
+export const promptText = (lines: readonly string[]): PromptText => lines.join('\n') as PromptText;
 
 /** Fixed text for `llm test`. Contains nothing from the user's mail. */
 export function syntheticPrompt(): LlmRequest {

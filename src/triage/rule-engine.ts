@@ -1,6 +1,6 @@
 import { SECURITY_LEVELS, SEVERITIES, type Category, type FallbackReason, type Priority, type Severity } from '../domain/contracts/enums.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
-import type { ModelAnswer, RuleAction, RuleMatch } from '../domain/contracts/schemas.ts';
+import { ACTING_RULE_ACTIONS, MODEL_DEPENDENT_CONDITIONS, type ModelAnswer, type RuleAction, type RuleMatch } from '../domain/contracts/schemas.ts';
 import { untrustedText } from '../domain/text.ts';
 import type { SecuritySignals, TriageDecision } from '../domain/types.ts';
 
@@ -28,6 +28,9 @@ export interface RuleOutcome {
 
 const SUMMARY_CHARS = 200;
 
+/** A standing permission: it changes something outside of Mailtrix or writes a draft (plan 3, section 6.7). */
+export const isActing = (action: RuleAction): boolean => ACTING_RULE_ACTIONS.some((name) => action[name] !== undefined);
+
 /**
  * `rules` in position order. The first match that sets a field wins. `category` is what the model said, or what is
  * stored since. Rules without a category condition come first and may replace it, and all rules then see the result.
@@ -43,6 +46,19 @@ export function applyRules(rules: readonly Rule[], subject: TriageSubject, categ
     digestSection: matching.find(({ action }) => action.digest_section !== undefined)?.action.digest_section ?? null,
     ruleName: (severityRule ?? categoryRule)?.name ?? null,
   };
+}
+
+/**
+ * Which rule decides about each acting action: the first one that matches, is enabled and has the user's confirmation. A
+ * condition that a model can decide is refused when a rule is added; a rule that has one all the same does not act.
+ */
+export function actingRules<T extends Rule & { authorization: string | null }>(rules: readonly T[], subject: TriageSubject): Partial<Record<(typeof ACTING_RULE_ACTIONS)[number], T>> {
+  const acting = rules.filter(({ enabled, authorization, match, action }) => enabled && authorization !== null && isActing(action)
+    && MODEL_DEPENDENT_CONDITIONS.every((name) => match[name] === undefined) && matches(match, subject, null));
+  return Object.fromEntries(ACTING_RULE_ACTIONS.flatMap((name) => {
+    const rule = acting.find(({ action }) => action[name] !== undefined);
+    return rule ? [[name, rule]] : [];
+  }));
 }
 
 /** `category` is the effective one. */

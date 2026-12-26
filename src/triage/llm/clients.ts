@@ -1,6 +1,6 @@
 import { LIMITS } from '../../domain/contracts/limits.ts';
 import { MailtrixError } from '../../domain/errors.ts';
-import type { HttpResponse, HttpTransport, LlmClientFactory } from '../../domain/ports.ts';
+import type { HttpResponse, HttpTransport, LlmClient, LlmClientFactory } from '../../domain/ports.ts';
 import type { LlmProfile, LlmRequest } from '../../domain/types.ts';
 import { ANSWER_JSON_SCHEMA, invalidOutput } from './answer.ts';
 import { parseEndpoint } from './endpoint.ts';
@@ -11,7 +11,7 @@ const ANTHROPIC_VERSION = '2026-10-21';
 interface Dialect {
   url(base: string, model: string): string;
   headers(key: string): Record<string, string>;
-  body(model: string, request: LlmRequest): unknown;
+  body(model: string, request: LlmRequest, schema: object): unknown;
   /** The complete text of the answer, or null when it was cut, refused or has another shape. */
   text(answer: Json): string | null;
 }
@@ -49,9 +49,9 @@ const DIALECTS: Record<LlmProfile['provider'], Dialect> = {
   anthropic: {
     url: (base) => versioned(base, 'v1', '/messages'),
     headers: (key) => ({ ...bearer(key), 'anthropic-version': ANTHROPIC_VERSION }),
-    body: (model, r) => ({
+    body: (model, r, schema) => ({
       model, max_tokens: r.maxOutputTokens, system: r.system, messages: [{ role: 'user', content: r.user }],
-      output_config: { format: { type: 'json_schema', schema: ANSWER_JSON_SCHEMA } },
+      output_config: { format: { type: 'json_schema', schema } },
     }),
     text(answer) {
       if (!['end_turn', 'stop_sequence'].includes(answer.get('stop_reason').string ?? '')) return null;
@@ -76,9 +76,9 @@ const DIALECTS: Record<LlmProfile['provider'], Dialect> = {
   ollama: {
     url: (base) => `${ollamaBase(base)}/api/chat`,
     headers: bearer,
-    body: (model, r) => ({
+    body: (model, r, schema) => ({
       model, messages: [{ role: 'system', content: r.system }, { role: 'user', content: r.user }],
-      stream: false, format: ANSWER_JSON_SCHEMA, options: { num_predict: r.maxOutputTokens },
+      stream: false, format: schema, options: { num_predict: r.maxOutputTokens },
     }),
     text: (answer) => (answer.get('done_reason').value === 'length' || answer.get('done').value === false ? null : answer.get('message').get('content').string),
   },
@@ -91,14 +91,16 @@ function joined(parts: Json[]): string | null {
 
 export function ollamaBase(base: string): string { return base.replace(/\/api$/, ''); }
 
+/** `schema`: the form of the answer, that of triage if missing. */
+export type ModelClientFactory = (...args: [...Parameters<LlmClientFactory>, schema?: object]) => LlmClient;
 /** Clients for all four providers. Throws `llm_unavailable` (network, 429, 5xx) or `llm_invalid_output` (anything else). */
-export const createLlmClient: LlmClientFactory = (profile, apiKey, http) => {
+export const createLlmClient: ModelClientFactory = (profile, apiKey, http, schema = ANSWER_JSON_SCHEMA) => {
   const dialect = DIALECTS[profile.provider];
   const base = profile.baseUrl.replace(/\/+$/, '');
   return {
     async complete(request, signal) {
       const response = await postJson(http, {
-        url: dialect.url(base, profile.model), headers: apiKey ? dialect.headers(apiKey.reveal()) : {}, body: dialect.body(profile.model, request),
+        url: dialect.url(base, profile.model), headers: apiKey ? dialect.headers(apiKey.reveal()) : {}, body: dialect.body(profile.model, request, schema),
       }, signal);
       if (response.status === 429 || response.status >= 500) throw new MailtrixError('llm_unavailable', `the model service answered with status ${response.status}`);
       // Redirects are not followed, so neither the key nor mail reaches another host.

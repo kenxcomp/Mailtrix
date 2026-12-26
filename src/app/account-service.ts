@@ -9,12 +9,16 @@ import {
 import { writeAudit } from '../storage/audit.ts';
 import { setRefState } from '../storage/credential-refs.ts';
 import { immediateBlocking } from '../storage/transaction.ts';
+import { readWriteSettings } from '../storage/write-settings.ts';
 import { removeAccount } from './account-removal.ts';
 import { createFeedProviders, REQUEST_TIMEOUT_MS } from './feed-sessions.ts';
 import { addOAuthAccount, reauthorizeAccount } from './oauth-account.ts';
 import { required, type ServiceContext } from './service-context.ts';
 import type { Services } from './services.ts';
+import { setSmtp } from './smtp-settings.ts';
+import { setSpecialFolder } from './special-folders.ts';
 import { validAccount, validMailbox, validPolicy } from './validation.ts';
+import { setWritePolicy } from './write-policy.ts';
 
 const TEST_TIMEOUT_MS = 90_000;
 
@@ -66,6 +70,10 @@ export function accountService(context: ServiceContext): Services['accounts'] {
         audit('account.egress_changed', id, { from: previous, to: valid });
       });
     },
+    writeSettings: (id) => readWriteSettings(db, account(id).id),
+    setWritePolicy: (id, policy, options) => setWritePolicy(context, id, policy, options),
+    setSmtp: (id, settings) => setSmtp(context, id, settings),
+    setFolder: (id, folder, path) => setSpecialFolder(context, id, folder, path),
     resume(id) {
       immediateBlocking(db, () => {
         account(id);
@@ -94,7 +102,7 @@ export function accountService(context: ServiceContext): Services['accounts'] {
       const config = account(id);
       const paths = listMailboxPaths(db, id);
       if (config.provider !== 'imap') {
-        const { adapter } = createFeedProviders({ http: context.http, clock: context.clock, timeoutMs: REQUEST_TIMEOUT_MS })[config.provider];
+        const { adapter } = createFeedProviders({ http: context.http, clock: context.clock, timeoutMs: REQUEST_TIMEOUT_MS, pacers: context.pacers })[config.provider];
         const session = adapter.connect(config, context.tokens.forAccount(config), AbortSignal.timeout(TEST_TIMEOUT_MS));
         // Without a mailbox there would be no request, and a lost login would look fine. Every account has an inbox.
         for (const path of paths.length > 0 ? paths : ['INBOX']) await session.resolveMailbox(path);

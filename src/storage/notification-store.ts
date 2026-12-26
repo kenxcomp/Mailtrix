@@ -20,11 +20,11 @@ export function insertAccountNotices(db: DatabaseSync, owner: Owner, now: number
     .run({ key: authKey(owner), account: owner.id, now });
 }
 /**
- * The account works again, so what has not been sent yet would be wrong. The notices of this generation also give up
+ * The account works again, so what has not been sent yet about its login would be wrong. The notices of this generation also give up
  * their key: the next failure is a new one. A row that is still `sending` is therefore obsolete if it has to be claimed again.
  */
 export function withdrawAccountNotices(db: DatabaseSync, owner: Owner): void {
-  db.prepare("UPDATE notifications SET state = 'suppressed', reason = 'obsolete' WHERE account_id = ? AND kind = 'system' AND state = 'pending'").run(owner.id);
+  db.prepare("UPDATE notifications SET state = 'suppressed', reason = 'obsolete' WHERE account_id = ? AND kind = 'system' AND topic IS NULL AND state = 'pending'").run(owner.id);
   db.prepare("UPDATE notifications SET dedup_key = dedup_key || ':' || id WHERE account_id = :account AND kind = 'system' AND dedup_key = :key || channel")
     .run({ account: owner.id, key: authKey(owner) });
 }

@@ -1,0 +1,144 @@
+import type { CliResultOf, Recipient, Warning } from '../domain/contracts/write-schemas.ts';
+import type { TlsMode } from '../domain/contracts/enums.ts';
+import type {
+  ApprovalAction, ApprovalState, DraftEngine, DraftFallbackReason, DraftKind, DraftOrigin, DraftState, DraftTarget, OperationOutcome, OperationState,
+  RequestActor, SentCopyMode, SpecialFolder, WritePolicy,
+} from '../domain/contracts/writes.ts';
+import type { SendResult } from '../domain/ports.ts';
+import type { SpecialFolders } from '../domain/types.ts';
+import type { OAuthLogin } from './login.ts';
+
+/**
+ * Asks the person at the terminal: shows `text` and resolves to what was typed, without its line end. The service
+ * compares the answer. The CLI passes a function that fails with `invalid_input` unless standard input and standard error
+ * are a terminal. There is no default: without it, an action that needs a confirmation is `invalid_input`.
+ */
+export type Confirm = (question: { text: string }) => Promise<string>;
+
+export interface WritePolicyOptions {
+  /** For raising. The answer is the account id. */
+  confirm?: Confirm;
+  /** For an OAuth account whose stored login does not hold the scopes. Not used otherwise. */
+  login?: OAuthLogin;
+}
+export interface WritePolicyChange {
+  from: WritePolicy; to: WritePolicy;
+  /** For IMAP after raising, else empty. */
+  folders: SpecialFolders; missingFolders: SpecialFolder[];
+  /** The stored token can still do more than the new policy allows, until `account reauth`. */
+  tokenIsWider: boolean;
+}
+export interface SmtpSettings {
+  preset?: 'icloud'; host?: string;
+  /** `tls` if missing. */
+  tlsMode?: TlsMode;
+  /** The default port of the TLS mode if missing. */
+  port?: number;
+  /** The user name of the account if missing. */
+  username?: string;
+  trustedCertPem?: string;
+  /** `append` if missing. */
+  sentCopy?: SentCopyMode;
+}
+
+export interface NewDraft {
+  accountId: string; kind: DraftKind;
+  /** Required, except for `new`. */
+  messageId?: string;
+  to?: string[]; cc?: string[]; subject?: string;
+  /** Exactly one of both; a forward may have neither. */
+  body?: string; intent?: string;
+  /** True if missing. */
+  includeQuote?: boolean;
+  /** `local` if missing. */
+  saveTo?: DraftTarget;
+}
+export interface Draft {
+  id: string; accountId: string; kind: DraftKind; messageId: string | null; state: DraftState; revision: number;
+  to: string[]; cc: string[]; subject: string;
+  /** Complete, as it would be sent. Null while `generating`. */
+  body: string | null;
+  engine: DraftEngine | null; fallbackReason: DraftFallbackReason | null; createdBy: DraftOrigin;
+  saveTo: DraftTarget; saveState: OperationState | null; warnings: Warning[]; createdAt: Date; updatedAt: Date;
+}
+
+/** What `list_approvals` shows, without its wrapping. */
+export interface Approval {
+  id: string; accountId: string; action: ApprovalAction; actor: RequestActor; state: ApprovalState; outcome: OperationOutcome | null;
+  messageId: string | null; draftId: string | null; subject: string | null; recipients: Recipient[]; warnings: Warning[];
+  createdAt: Date; expiresAt: Date; decidedAt: Date | null;
+}
+/** An existing open request for the same thing is returned instead of a second one. */
+export interface RequestReceipt { approvalId: string; expiresAt: Date; warnings: Warning[] }
+export interface ApprovalPreview extends Approval {
+  /** Everything that `approval show` prints. */
+  text: string;
+  /** Its first `LIMITS.approvalCodeChars` characters are the code. */
+  payloadSha256: string;
+}
+export interface OperationResult {
+  state: 'done' | 'failed' | 'unknown'; outcome: OperationOutcome;
+  /** Addresses that the SMTP server did not accept. */
+  refusedRecipients: string[];
+  /** Only for a message that was sent. */
+  sentCopy: SendResult['sentCopy'] | null;
+}
+
+export interface KenotexItemInput {
+  /** `todo` if missing and no model says otherwise. */
+  kind?: 'todo' | 'event';
+  /** If given, no model is asked. */
+  title?: string; deadline?: string; start?: string; end?: string;
+}
+
+/** The write side of `Services`. Every method acts as `cli`. */
+export interface WriteServices {
+  drafts: {
+    /** Writes the notes out before it resolves. */
+    create(input: NewDraft): Promise<Draft>;
+    /** Newest first, without discarded ones. */
+    list(accountId?: string): Draft[];
+    get(id: string): Draft;
+    /** Replaces the user's text. A quote or forwarded original stays below it. */
+    update(id: string, body: string): Draft;
+    /** Queues the current revision for the daemon or the next `sync --once`. */
+    save(id: string): void;
+    discard(id: string): void;
+    /** A request to send, or to forward for a forward draft. */
+    send(id: string): RequestReceipt;
+  };
+  /** Each makes a request and changes nothing at the provider. */
+  mail: {
+    label(messageId: string, label: string): RequestReceipt;
+    archive(messageId: string): RequestReceipt;
+    quarantine(messageId: string): RequestReceipt;
+    delete(messageId: string, options?: { permanent?: boolean }): RequestReceipt;
+  };
+  approvals: {
+    /** Newest first. Only `pending` and `running` ones unless `all` is set. */
+    list(options?: { all?: boolean }): Approval[];
+    show(id: string): ApprovalPreview;
+    /**
+     * Shows the preview, asks for the code, stores the decision and runs the operation in this process. Fails with
+     * `approval_invalid` and its `refusal` if a check fails before the operation exists. Otherwise it resolves,
+     * whatever the operation's end is.
+     */
+    approve(id: string, confirm: (preview: ApprovalPreview) => Promise<string>): Promise<OperationResult>;
+    /** `approval_invalid` with `not_pending` or `expired` if there is nothing to reject. */
+    reject(id: string): void;
+  };
+  audit: {
+    list(options?: { accountId?: string; limit?: number; cursor?: string }): CliResultOf<'audit list'>;
+    verify(): CliResultOf<'audit verify'>;
+  };
+  kenotex: {
+    /** Checks the running Kenotex and stores its identity. `invalid_input` for an unknown category or no account. */
+    enable(input: { categoryId: string; accountIds: string[] }): Promise<{ identity: string; category: { id: string; name: string } }>;
+    disable(): void;
+    /** Reads the database only. */
+    status(): CliResultOf<'kenotex status'>;
+    /** Works before `enable` too, and then checks against the instance file alone. */
+    categories(): Promise<{ id: string; name: string }[]>;
+    propose(messageId: string, input?: KenotexItemInput): Promise<RequestReceipt>;
+  };
+}

@@ -59,7 +59,7 @@ class Service {
     };
     const state = (id: string) => {
       const stored = this.mails.get(id);
-      return stored ? { threadId: stored.thread, receivedAt: new Date(stored.at), size: null, seen: stored.seen, flagged: false, mailboxIds: stored.boxes } : null;
+      return stored ? { threadId: stored.thread, receivedAt: new Date(stored.at), size: null, seen: stored.seen, flagged: false, mailboxIds: stored.boxes, inInbox: stored.boxes.includes('INBOX') } : null;
     };
     return {
       resolveMailbox: async (path) => { reach(`resolve ${path}`); return path; },

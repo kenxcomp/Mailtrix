@@ -4,7 +4,9 @@ import type { VendorHost, VendorNet, VendorReply, VendorRequest } from './vendor
 
 export interface GraphFolder { id: string; name: string; parentId: string | null; wellKnown: string | null }
 export interface GraphMessage {
-  id: string; conversationId: string; folderId: string; receivedAt: number; isRead: boolean; flagged: boolean; isDraft: boolean; raw: Buffer;
+  id: string; conversationId: string; folderId: string; receivedAt: number; isRead: boolean; flagged: boolean; isDraft: boolean; raw: Buffer; categories: string[];
+  /** Grows with every change and is part of the ETag. */
+  version: number;
 }
 type DeltaItem = Record<string, unknown> & { id: string };
 interface DeltaEvent { sequence: number; folderId: string; item: DeltaItem }
@@ -13,7 +15,7 @@ type DeltaToken = { folderId: string; select: string[] | null } & ({ kind: 'list
 const ORIGIN = 'https://graph.microsoft.com';
 const DEFAULT_PAGE = 10;
 
-/** One Outlook mailbox behind Microsoft Graph. Changes are made with the methods: the API has no write route. */
+/** One Outlook mailbox behind Microsoft Graph. The write routes check the scopes of the token. */
 export class FakeGraph {
   readonly host: VendorHost;
   readonly address: string;
@@ -27,6 +29,9 @@ export class FakeGraph {
   idsChangeOnMove = false;
   /** Changes a finished delta answer: repeat items, replace a link. */
   shapeDelta: (answer: { value: DeltaItem[]; '@odata.nextLink'?: string; '@odata.deltaLink'?: string }, folderId: string) => object = (answer) => answer;
+  /** Messages sent and drafts made through the API, in order. */
+  readonly sent: GraphMessage[] = [];
+  readonly drafts: GraphMessage[] = [];
   readonly inbox: GraphFolder;
   readonly #oauth: FakeOAuth;
   readonly #clock: Clock;
@@ -59,32 +64,37 @@ export class FakeGraph {
     this.folders.set(folder.id, folder);
     return folder;
   }
+  /** The folder with this well-known name, made if it is missing. `Sent Items` and `Drafts` exist only after their first use. */
+  wellKnown(name: string, title = name): GraphFolder { return this.#folder(name) ?? this.createFolder(title, null, name); }
   deleteFolder(id: string): void {
     for (const message of [...this.messages.values()]) if (message.folderId === id) this.messages.delete(message.id);
     this.folders.delete(id);
   }
 
-  deliver(source: string | Buffer, options: { folderId?: string; receivedAt?: Date; conversationId?: string; isRead?: boolean; flagged?: boolean; isDraft?: boolean } = {}): GraphMessage {
+  deliver(source: string | Buffer, options: { folderId?: string; receivedAt?: Date; conversationId?: string; isRead?: boolean; flagged?: boolean; isDraft?: boolean; categories?: string[] } = {}): GraphMessage {
     const id = `AAkA+${++this.#ids}/msg=`;
     const message: GraphMessage = {
       id, conversationId: options.conversationId ?? `conv-${id}`, folderId: options.folderId ?? this.inbox.id, receivedAt: Number(options.receivedAt ?? this.#clock.now()),
       isRead: options.isRead ?? false, flagged: options.flagged ?? false, isDraft: options.isDraft ?? false, raw: Buffer.from(source),
+      categories: options.categories ?? [], version: 0,
     };
     this.messages.set(id, message);
     this.#event(message.folderId, this.#properties(message));
     return message;
   }
   /** The change feed names only the changed field, as Graph may do. */
-  update(id: string, change: { isRead?: boolean; flagged?: boolean }): void {
+  update(id: string, change: { isRead?: boolean; flagged?: boolean; categories?: string[] }): void {
     const message = this.#message(id);
     Object.assign(message, change);
-    this.#event(message.folderId, { id, ...(change.isRead === undefined ? {} : { isRead: change.isRead }), ...(change.flagged === undefined ? {} : { flag: flagOf(message) }) });
+    message.version += 1;
+    this.#event(message.folderId, { id, ...(change.isRead === undefined ? {} : { isRead: change.isRead }), ...(change.flagged === undefined ? {} : { flag: flagOf(message) }), ...(change.categories === undefined ? {} : { categories: change.categories }) });
   }
   /** Returns the message as it is afterwards. */
   move(id: string, folderId: string): GraphMessage {
     const message = this.#message(id);
     this.#event(message.folderId, { id, '@removed': { reason: 'deleted' } });
     message.folderId = folderId;
+    message.version += 1;
     if (this.idsChangeOnMove) {
       this.messages.delete(id);
       message.id = `AAkA+${++this.#ids}/msg=`;
@@ -115,15 +125,15 @@ export class FakeGraph {
   #event(folderId: string, item: DeltaItem): void { this.#events.push({ sequence: ++this.#sequence, folderId, item }); }
   #properties(message: GraphMessage): DeltaItem {
     return {
-      '@odata.etag': `W/"${message.id}"`, id: message.id, conversationId: message.conversationId, parentFolderId: message.folderId, isRead: message.isRead,
-      isDraft: message.isDraft, flag: flagOf(message), receivedDateTime: new Date(message.receivedAt).toISOString().replace(/\.\d+Z$/, 'Z'),
+      '@odata.etag': `W/"${message.id}.${message.version}"`, id: message.id, conversationId: message.conversationId, parentFolderId: message.folderId, isRead: message.isRead,
+      isDraft: message.isDraft, categories: message.categories, flag: flagOf(message), receivedDateTime: new Date(message.receivedAt).toISOString().replace(/\.\d+Z$/, 'Z'),
     };
   }
 
   #handle(request: VendorRequest): VendorReply {
     const { method, url, headers } = request;
     if (this.#oauth.mailboxOf(headers.authorization)?.toLowerCase() !== this.address.toLowerCase()) return graphFailure(401, 'InvalidAuthenticationToken');
-    if (method !== 'GET') return graphFailure(403, 'ErrorAccessDenied');
+    if (method !== 'GET') return this.#write(request);
     const q = url.searchParams;
     const path = /^\/v1\.0\/me\/(.+)$/i.exec(url.pathname)?.[1] ?? '';
     const delta = /^mailfolders(?:\('([^/]+)'\)|\/([^/]+))\/messages\/delta$/i.exec(path);
@@ -138,6 +148,36 @@ export class FakeGraph {
     if (!found) return graphFailure(404, 'ErrorItemNotFound');
     if (message![2]) return { headers: { 'content-type': 'text/plain' }, body: found.raw };
     return { json: select(this.#properties(found), q.get('$select')?.split(',') ?? null) };
+  }
+
+  #write({ method, url, headers, body }: VendorRequest): VendorReply {
+    const path = /^\/v1\.0\/me\/(.+)$/.exec(url.pathname)?.[1] ?? '';
+    const [, id, verb] = /^messages\/([^/]+)(?:\/(move|permanentDelete))?$/.exec(path) ?? [];
+    const known = method === 'PATCH' ? id !== undefined && verb === undefined : method === 'POST' && (path === 'sendMail' || path === 'messages' || verb !== undefined);
+    if (!known) return graphFailure(404, 'ResourceNotFound');
+    if (!this.#oauth.allows(headers.authorization, path === 'sendMail' ? 'Mail.Send' : 'Mail.ReadWrite')) return graphFailure(403, 'ErrorAccessDenied');
+    if (id === undefined) {
+      if (!/^text\/plain\b/.test(headers['content-type'] ?? '') || !/^[A-Za-z0-9+/\s]+=*\s*$/.test(body)) return graphFailure(400, 'ErrorMimeContentInvalidBase64String');
+      const draft = path === 'messages';
+      const folder = draft ? this.wellKnown('drafts', 'Drafts') : this.wellKnown('sentitems', 'Sent Items');
+      const message = this.deliver(Buffer.from(body, 'base64'), { folderId: folder.id, isDraft: draft, isRead: true });
+      (draft ? this.drafts : this.sent).push(message);
+      return draft ? { status: 201, json: this.#properties(message) } : { status: 202, body: '' };
+    }
+    const message = this.messages.get(decodeURIComponent(id));
+    if (!message) return graphFailure(404, 'ErrorItemNotFound');
+    if (verb === 'permanentDelete') { this.remove(message.id); return { status: 204, body: '' }; }
+    let input: any;
+    try { input = JSON.parse(body); } catch { return graphFailure(400, 'BadRequest'); }
+    if (!/^application\/json\b/.test(headers['content-type'] ?? '')) return graphFailure(415, 'UnsupportedMediaType');
+    if (verb === 'move') {
+      const folder = this.#folder(String(input.destinationId));
+      return folder ? { status: 201, json: this.#properties(this.move(message.id, folder.id)) } : graphFailure(404, 'ErrorItemNotFound');
+    }
+    if (headers['if-match'] !== undefined && headers['if-match'] !== this.#properties(message)['@odata.etag']) return graphFailure(412, 'ErrorIrresolvableConflict');
+    if (!Array.isArray(input.categories) || Object.keys(input).length !== 1) return graphFailure(400, 'BadRequest');
+    this.update(message.id, { categories: input.categories });
+    return { json: this.#properties(message) };
   }
 
   #folder(name: string): GraphFolder | undefined {

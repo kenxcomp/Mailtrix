@@ -10,6 +10,7 @@ import { UncodedLoginRefusal } from '../providers/imap/errors.ts';
 import { getStatus, setStatus } from '../storage/accounts.ts';
 import { FeedStorage } from '../storage/feed-store.ts';
 import type { MailStore } from '../storage/mail-store.ts';
+import { NoticeSearch } from '../storage/notices.ts';
 import { insertAccountNotices, recoverNotifications } from '../storage/notification-store.ts';
 import { recoverJobs } from '../storage/triage-store.ts';
 import { StaleAccountError, type Owner, type Writer } from '../storage/writer.ts';
@@ -21,15 +22,17 @@ import type { SyncCheckpoint } from '../sync/ports.ts';
 import type { TriageStore } from '../triage/ports.ts';
 import type { LlmRunner } from '../triage/runner.ts';
 import { triagePending } from '../triage/worker.ts';
+import { ActionWorker, type ActionContext } from './action-worker.ts';
 import type { ChannelDelivery } from './channel-worker.ts';
 import type { EngineCheckpoint } from './engine.ts';
+import { DraftWorker } from './draft-worker.ts';
 import { refusesAccount, type FeedProvider } from './feed-sessions.ts';
 import { createMessageReader } from './message-reader.ts';
 import { RecordedLoginFailure, type TokenSource } from './token-source.ts';
 import type { Vitals } from './vitals.ts';
 
 /** Shared by all workers. Holds no queue, slot or connection, so accounts cannot wait for each other here. */
-export interface WorkerContext {
+export interface WorkerContext extends ActionContext {
   db: DatabaseSync; writer: Writer; mail: MailStore; triage: TriageStore; channels: ChannelDelivery;
   provider: MailProviderAdapter; feeds: Record<OAuthProviderKind, FeedProvider>; tokens: TokenSource; analyzer: SecurityAnalyzer; credentials: CredentialStore;
   runner: LlmRunner; clock: Clock; logger: Logger; random: () => number; vitals: Vitals;
@@ -38,7 +41,7 @@ export interface WorkerContext {
 }
 
 /** Work a finished step asks for. */
-export type Followup = 'triage' | 'notify';
+export type Followup = 'sync' | 'triage' | 'write' | 'act' | 'search' | 'notify';
 
 /** Everything the engine does for one generation of one account. */
 export class AccountWorker {
@@ -56,7 +59,12 @@ export class AccountWorker {
   #cycle = new AbortController();
   #running: Promise<AccountCycleReport> | null = null;
   #nextPollAt = 0;
+  /** A sync was asked for since the last one began. One that was running already may have missed the reason, so another follows it. */
+  #syncAgain = false;
   #takenOver: Promise<void> | null = null;
+  readonly #drafts: DraftWorker;
+  readonly #actions: ActionWorker;
+  readonly #notices: NoticeSearch;
 
   constructor(context: WorkerContext, account: AccountConfig) {
     this.#context = context;
@@ -65,6 +73,9 @@ export class AccountWorker {
     this.#parser = createContentParser({ timeoutMs: context.timings.parseMs });
     this.#signal = AbortSignal.any([this.#disposed.signal, context.vitals.abort]);
     this.stopping = AbortSignal.any([this.#disposed.signal, context.vitals.stop]);
+    this.#drafts = new DraftWorker(context, account);
+    this.#actions = new ActionWorker(context, account, () => this.#running !== null);
+    this.#notices = new NoticeSearch(context.db, context.writer, this.owner, () => context.clock.now().getTime());
   }
 
   /** When the next cycle is due, or null when only the user can make the account work again. */
@@ -83,9 +94,9 @@ export class AccountWorker {
     return { accountId: this.owner.id, ok: false, errorCode: (errorCode ?? 'rate_limited') as ErrorCode, stored: 0 };
   }
 
-  /** Syncs until caught up. A call during a running sync joins it, so cycles of one account never overlap. */
+  /** Syncs until caught up. A call during a running sync joins it, so cycles of one account never overlap. `act` waits for the end with what depends on where mail is. */
   sync(): Promise<AccountCycleReport> {
-    return this.#running ??= this.#sync().finally(() => { this.#running = null; });
+    return this.#running ??= this.#sync().finally(() => { this.#running = null; this.onFollowup('act'); });
   }
 
   async triage(): Promise<void> {
@@ -93,8 +104,32 @@ export class AccountWorker {
     await this.#takeOver();
     await triagePending({
       store: triage, runner,
-      checkpoint: async (name) => { await this.#reach(name); if (name === 'triage.after_commit') this.onFollowup('notify'); },
+      checkpoint: async (name) => { await this.#reach(name); if (name === 'triage.after_commit') for (const work of ['write', 'act', 'search', 'notify'] as const) this.onFollowup(work); },
     }, this.owner, this.#signal, this.stopping);
+  }
+
+  /** Writes the drafts that wait for their text, and queues the saves they asked for. */
+  async write(): Promise<void> {
+    if (await this.#drafts.run(this.#signal, this.stopping)) this.onFollowup('act');
+  }
+
+  /** Carries out the operations that wait. What they changed is seen by the next sync, which is due at once. */
+  async act(): Promise<void> {
+    if (await this.#actions.run(this.#signal, this.stopping)) {
+      this.#askForSync();
+      this.onFollowup('sync');
+    }
+    this.onFollowup('search');
+  }
+
+  #askForSync(): void { this.#nextPollAt = 0; this.#syncAgain = true; }
+
+  /** When time alone, without a change in the database, gives `write`, `act` or `searchNotices` something to do, or null. */
+  nextDue(work: 'write' | 'act' | 'search'): number | null { return { write: this.#drafts, act: this.#actions, search: this.#notices }[work].nextDue(); }
+
+  /** Looks for events that the user should hear about. */
+  async searchNotices(): Promise<void> {
+    if (!this.stopping.aborted && await this.#notices.run()) this.onFollowup('notify');
   }
 
   /** Delivers what is due through one channel. `stop` ends it before the next one. */
@@ -112,7 +147,7 @@ export class AccountWorker {
   /** After a wake from sleep: open connections are dead. */
   async wake(): Promise<void> {
     const { db, writer, clock } = this.#context;
-    this.#nextPollAt = 0;
+    this.#askForSync();
     this.#cycle.abort();
     await writer.run(this.owner, () => setStatus(db, this.owner.id, statusAfterWake(getStatus(db, this.owner.id), clock.now().getTime())));
   }
@@ -151,6 +186,7 @@ export class AccountWorker {
     const { state } = getStatus(db, accountId);
     if (needsUser(state)) return report(state as ErrorCode);
 
+    this.#syncAgain = false;
     const started = clock.now().getTime();
     const measured = performance.now();
     this.#cycle = new AbortController();
@@ -167,7 +203,7 @@ export class AccountWorker {
         more = result.more;
         if (!more) await this.#succeeded();
       }
-      this.#nextPollAt = started + this.#account.pollSeconds * 1000;
+      this.#nextPollAt = this.#syncAgain ? 0 : started + this.#account.pollSeconds * 1000;
       if (progress.stored > 0) logger.log('info', 'sync.stored', { accountId, count: progress.stored, durationMs: Math.round(performance.now() - measured) });
       return report(null);
     } catch (error) {

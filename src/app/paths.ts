@@ -1,12 +1,17 @@
 import { chmodSync, existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
-import { ENV } from '../domain/contracts/settings.ts';
+import { ENV, KENOTEX_DEFAULT_DIR } from '../domain/contracts/settings.ts';
 import { MailtrixError } from '../domain/errors.ts';
 
 /** The home from `MAILTRIX_HOME` or the default. Creates nothing. */
 export function resolveHome(env: NodeJS.ProcessEnv = process.env): string {
   return resolve(env[ENV.home] || join(homedir(), 'Library', 'Application Support', 'Mailtrix'));
+}
+
+/** The folder of Kenotex from `MAILTRIX_KENOTEX_DIR` or the default. Looks at nothing: reading it may raise a question of macOS. */
+export function resolveKenotexDir(env: NodeJS.ProcessEnv = process.env): string {
+  return resolve(env[ENV.kenotexDir] || join(homedir(), KENOTEX_DEFAULT_DIR));
 }
 
 /** Resolves the home from `MAILTRIX_HOME` or the default, creates it (0700) and refuses iCloud Drive with `unsafe_home`. */

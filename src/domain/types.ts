@@ -3,6 +3,7 @@ import type {
   OAuthProviderKind, ParseStatus, Priority, SecurityLevel, Severity, SignalCode, TlsMode,
 } from './contracts/enums.ts';
 import type { LIMITS } from './contracts/limits.ts';
+import type { SentCopyMode, SpecialFolder, Threat, WritePolicy } from './contracts/writes.ts';
 import type { PromptText, UntrustedText } from './text.ts';
 
 /** Random UUID naming one Keychain item. */
@@ -38,6 +39,21 @@ export interface OAuthAccountConfig extends AccountBase {
 }
 export type AccountConfig = ImapAccountConfig | OAuthAccountConfig;
 
+export interface SmtpConfig {
+  host: string; port: number; tlsMode: TlsMode; username: string; trustedCertPem: string | null; sentCopy: SentCopyMode;
+}
+/** `origin`: named by the server's special-use flags, or set by the user. */
+export type SpecialFolders = Partial<Record<SpecialFolder, { path: string; origin: 'server' | 'user' }>>;
+/** What an account may change and how. Kept apart from `AccountConfig`, so a sync worker never holds it. */
+export interface WriteSettings {
+  policy: WritePolicy;
+  /** The highest policy whose scopes the user agreed to. Always `read_only` for `imap`. */
+  grantedPolicy: WritePolicy;
+  /** What the user stored, `imap` only. Null also for an account that uses `ICLOUD_SMTP_PRESET`. */
+  smtp: SmtpConfig | null;
+  folders: SpecialFolders;
+}
+
 export interface LlmProfile {
   id: string;
   generation: string;
@@ -59,6 +75,8 @@ export interface FeedState {
   flagged: boolean;
   /** Labels or folder it is in. Empty for drafts and, with Gmail, for spam and trash. */
   mailboxIds: string[];
+  /** Whether it is in the inbox, also when that is not synced. Null where the folder says everything (Outlook). */
+  inInbox: boolean | null;
 }
 /** `state` only in a listing, for a complete item. Otherwise the id is a hint and the engine asks for the state. */
 export interface FeedItem { id: string; state: FeedState | null }
@@ -132,6 +150,8 @@ export interface SecuritySignals {
   codes: SignalCode[];
   /** Results from a trusted authserv-id. Display only: never lowers a level, never sent to a model. */
   verifiedAuthentication: { method: string; result: string }[];
+  /** Only for level `high`. Missing in signals stored before Phase 3 and from an analyzer that does not tell. */
+  threat?: Threat | null;
 }
 
 export interface TriageDecision {
@@ -174,4 +194,5 @@ export interface AccountCycleReport { accountId: string; ok: boolean; errorCode:
 export type EngineTimings = Partial<Record<
   'connectTimeoutMs' | 'greetingTimeoutMs' | 'socketIdleTimeoutMs' | 'parseTimeoutMs' | 'llmTimeoutMs'
   | 'llmTotalMs' | 'notifyTimeoutMs' | 'channelTimeoutMs' | 'cycleDeadlineMs' | 'shutdownMs' | 'accountReloadMs'
+  | 'operationTimeoutMs' | 'quarantineAttemptMs' | 'kenotexTimeoutMs'
   & keyof typeof LIMITS, number>>;

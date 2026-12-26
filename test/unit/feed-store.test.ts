@@ -9,6 +9,7 @@ import { createStaticSecurityAnalyzer } from '../../src/security/analyzer.ts';
 import { insertAccount } from '../../src/storage/accounts.ts';
 import { openDatabase } from '../../src/storage/database.ts';
 import { FeedStorage, isWanted } from '../../src/storage/feed-store.ts';
+import { wasInInbox } from '../../src/storage/source-messages.ts';
 import { IS_VISIBLE } from '../../src/storage/visibility.ts';
 import { Writer } from '../../src/storage/writer.ts';
 import { mail } from '../support/mail.ts';
@@ -34,7 +35,7 @@ async function setup(t: test.TestContext, mailboxes: string[]) {
   for (const { id, path } of store.mailboxes('a')) epochs.push((await store.openEpoch(account, id, { remoteMailboxId: path, cursor: 'c', since: SINCE, liveAfter: NOW }, NOW)).id);
   const { read } = createMessageReader(parser, createStaticSecurityAnalyzer());
   return {
-    store, account, epochs,
+    db, store, account, epochs,
     page: (epochId: number, items: FeedItem[], done = true) => store.commitPage(account, epochId, { items, next: 'c', done }),
     /** Loads what is pending and publishes removals, as the end of a cycle does. */
     finishCycle: async () => {
@@ -53,7 +54,7 @@ async function setup(t: test.TestContext, mailboxes: string[]) {
     },
   };
 }
-const state = (age: number, ...mailboxIds: string[]): FeedState => ({ threadId: null, receivedAt: new Date(NOW - age), size: null, seen: false, flagged: false, mailboxIds });
+const state = (age: number, ...mailboxIds: string[]): FeedState => ({ threadId: null, receivedAt: new Date(NOW - age), size: null, seen: false, flagged: false, mailboxIds, inInbox: mailboxIds.includes('INBOX') });
 
 /** `old` is left out of A by the limit for old mail, although it is inside the window. */
 async function withSkipped(t: test.TestContext) {
@@ -105,6 +106,56 @@ test('a skipped message that was loaded elsewhere shows up again wherever it ret
   assert.deepEqual(await settle('B'), ['new', 'old']);
   assert.deepEqual(await settle('elsewhere'), ['new']);
   assert.deepEqual(await settle('A'), ['new', 'old']);
+});
+
+test('every row of a message has what the last state said about the inbox, whichever mailboxes are synced', async (t) => {
+  const facts = (f: Awaited<ReturnType<typeof setup>>, id: string) => f.db.prepare('SELECT in_inbox FROM remote_items WHERE remote_id = ? ORDER BY epoch_id').all(id).map((row) => row['in_inbox']);
+  await t.test('only Work', async (t) => {
+    const f = await setup(t, ['Work']);
+    const [work] = f.epochs as [number];
+    const inbox = () => wasInInbox(f.db, 'a', 'mail');
+    const hear = () => f.page(work, [{ id: 'mail', state: null }]);
+    await hear();
+    assert.equal(inbox(), false, 'nobody has asked for its state yet');
+    await f.store.settle(f.account, 'mail', state(DAY, 'Work'));
+    await f.finishCycle();
+    assert.equal(inbox(), false);
+    await hear();
+    assert.equal(inbox(), false, 'what was known last');
+    await f.store.settle(f.account, 'mail', state(DAY, 'INBOX', 'Work'));
+    assert.equal(inbox(), true);
+    // It has left Work for the inbox, and then the inbox too.
+    await f.store.settle(f.account, 'mail', state(DAY, 'INBOX'));
+    assert.deepEqual([inbox(), f.store.row(work, 'mail')?.state], [true, 'absent']);
+    await f.store.settle(f.account, 'mail', state(DAY));
+    assert.equal(inbox(), false);
+    // The cursor expired. What the new listing says counts, and what it does not name is looked at again.
+    await f.store.relist(f.account, work, { cursor: 'c', since: SINCE, liveAfter: NOW });
+    await f.page(work, [{ id: 'mail', state: state(DAY, 'INBOX', 'Work') }]);
+    assert.equal(inbox(), true);
+    await f.finishCycle();
+    await f.store.relist(f.account, work, { cursor: 'c', since: SINCE, liveAfter: NOW });
+    await f.page(work, []);
+    assert.deepEqual(f.store.toCheck('a').map(({ remoteId }) => remoteId), ['mail']);
+    await f.store.settle(f.account, 'mail', null);
+    assert.equal(inbox(), false, 'it does not exist any more');
+  });
+  await t.test('three mailboxes', async (t) => {
+    const f = await setup(t, ['INBOX', 'A', 'B']);
+    const [inbox, a, b] = f.epochs as [number, number, number];
+    await f.page(inbox, [{ id: 'new', state: state(DAY, 'INBOX') }, { id: 'mail', state: state(2 * DAY, 'INBOX') }]);
+    await f.store.finishByTime(f.account, inbox, 1);
+    assert.equal(f.store.row(inbox, 'mail')?.state, 'skipped');
+    await f.page(b, [{ id: 'mail', state: state(2 * DAY, 'INBOX', 'B') }]);
+    await f.page(a, [{ id: 'mail', state: state(2 * DAY, 'B') }]);
+    assert.deepEqual(facts(f, 'mail'), [0, 0], 'A does not have it, but its listing knew better');
+    await f.page(a, [{ id: 'mail', state: null }]);
+    await f.store.settle(f.account, 'mail', state(2 * DAY, 'INBOX', 'A'));
+    assert.deepEqual([inbox, a, b].map((epoch) => f.store.row(epoch, 'mail')?.state), ['skipped', 'pending', 'absent']);
+    assert.deepEqual(facts(f, 'mail'), [1, 1, 1]);
+    await f.store.settle(f.account, 'mail', { ...state(2 * DAY, 'A'), inInbox: null });
+    assert.deepEqual([facts(f, 'mail'), wasInInbox(f.db, 'a', 'mail')], [[null, null, null], false], 'a provider for which it means nothing');
+  });
 });
 
 test('mail that was accepted is loaded although the window has moved on', async (t) => {

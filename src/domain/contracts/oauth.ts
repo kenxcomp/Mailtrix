@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { OAuthProviderKind } from './enums.ts';
 import { LIMITS } from './limits.ts';
+import type { WritePolicy } from './writes.ts';
 
 /** Frozen OAuth and vendor constants (plan 2, section 8). There is no setting for them: tests replace the HTTP transport. */
 
@@ -34,6 +35,28 @@ export const OAUTH_SCOPES = {
     accepted: ['offline_access', 'openid', 'email', 'profile', 'User.Read'],
   },
 } as const satisfies Record<OAuthProviderKind, { requested: string; required: string; accepted: readonly string[] }>;
+/**
+ * The scopes a login asks for under each policy, in this order. `read_only` is exactly the request of Phase 2.
+ * A `read_only` account never asks for more (invariant I-22).
+ */
+const GOOGLE = 'https://www.googleapis.com/auth/';
+const GRAPH = 'https://graph.microsoft.com/';
+export const POLICY_SCOPES = {
+  gmail: {
+    read_only: [`${GOOGLE}gmail.readonly`], drafts_only: [`${GOOGLE}gmail.readonly`, `${GOOGLE}gmail.compose`],
+    triage_actions: [`${GOOGLE}gmail.modify`], gated_send: [`${GOOGLE}gmail.modify`],
+  },
+  outlook: {
+    read_only: [`${GRAPH}Mail.Read`, 'offline_access'], drafts_only: [`${GRAPH}Mail.ReadWrite`, 'offline_access'],
+    triage_actions: [`${GRAPH}Mail.ReadWrite`, 'offline_access'], gated_send: [`${GRAPH}Mail.ReadWrite`, `${GRAPH}Mail.Send`, 'offline_access'],
+  },
+} as const satisfies Record<OAuthProviderKind, Record<WritePolicy, readonly string[]>>;
+/** A granted scope that also counts as these, for the check of an answer. */
+export const SCOPE_INCLUDES: Readonly<Record<string, readonly string[]>> = {
+  [`${GOOGLE}gmail.modify`]: [`${GOOGLE}gmail.readonly`, `${GOOGLE}gmail.compose`],
+  [`${GRAPH}Mail.ReadWrite`]: [`${GRAPH}Mail.Read`],
+};
+
 /** Removed from a scope name before a comparison without regard to case. */
 export const GRAPH_SCOPE_PREFIX = 'https://graph.microsoft.com/';
 

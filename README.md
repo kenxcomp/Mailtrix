@@ -1,8 +1,8 @@
 # Mailtrix
 
-Mailtrix is a local-first, read-only email agent for macOS. A background daemon syncs your IMAP, Gmail and Outlook accounts into a local SQLite database, sorts new mail with rules and, if you allow it, a language model, and notifies you about what matters: on your Mac and, if you set it up, through a webhook, Telegram or Feishu/Lark. A read-only MCP server lets local AI agents list, search and read that mail.
+Mailtrix is a local-first email agent for macOS. A background daemon syncs your IMAP, Gmail and Outlook accounts into a local SQLite database, sorts new mail with rules and, if you allow it, a language model, and notifies you about what matters: on your Mac and, if you set it up, through a webhook, Telegram or Feishu/Lark. An MCP server lets local AI agents list, search and read that mail.
 
-It never changes your mailbox: it cannot send, move, delete, draft or mark mail as read.
+**It changes nothing in your mailbox until you allow it.** Every account starts read-only. You can then [allow more, account by account](#let-mailtrix-write): drafts, labels, archiving and quarantine, and sending. An agent or a rule can prepare a mail, but nothing is sent, forwarded or deleted until you have read it and approved it in a terminal.
 
 ## Requirements
 
@@ -24,12 +24,16 @@ npm link            # puts `mailtrix` on PATH
 2. Install and build the new version.
 3. Run `mailtrix sync --once`, which upgrades the database, then `mailtrix doctor` and `mailtrix daemon install`.
 
-Before the upgrade, Mailtrix writes a copy of the old database to `mailtrix.v1.backup.db` in the data folder. It is deleted after 14 days, or as soon as you remove an account that it contains. To go back within that time:
+Before the upgrade, Mailtrix writes a copy of the old database to the data folder: `mailtrix.v2.backup.db`, or `mailtrix.v1.backup.db` if you come from the first version. It is deleted after 14 days, or as soon as you remove an account that it contains. After the upgrade every account is read-only, as before.
 
-1. Remove the Gmail and Outlook accounts and the channels, so that their secrets leave the Keychain.
+To go back within that time:
+
+1. Set every account to `read_only` with `account set-write-policy`. If you come from the first version, also remove the Gmail and Outlook accounts and the channels, so that their secrets leave the Keychain.
 2. Stop everything that uses Mailtrix, as in step 1 above.
-3. Delete `mailtrix.db`, `mailtrix.db-wal` and `mailtrix.db-shm` together, and rename `mailtrix.v1.backup.db` to `mailtrix.db`.
-4. Install the earlier version. A password or model key that you changed after the upgrade has to be entered again.
+3. Move `mailtrix.db`, `mailtrix.db-wal` and `mailtrix.db-shm` together to another folder, and rename the backup to `mailtrix.db`. The moved files contain mail, and the only record of your drafts and approvals; delete them when you no longer need them.
+4. Install the earlier version. Run `account reauth` for every Gmail and Outlook account. A password or model key that you changed after the upgrade has to be entered again.
+
+Mail that was sent, moved or deleted stays so.
 
 ## Add an account
 
@@ -61,12 +65,12 @@ The pinned certificate replaces the system roots for that account only. Certific
 
 ### Gmail and Outlook
 
-These accounts use OAuth instead of a password. Mailtrix asks only for read access (`gmail.readonly`, or `Mail.Read` with `offline_access`) and refuses a login that grants more. There is no shared Mailtrix app, so you register your own once and pass its client id. A client id is not a secret.
+These accounts use OAuth instead of a password. Mailtrix asks only for read access (`gmail.readonly`, or `Mail.Read` with `offline_access`) and refuses a login that grants more, until you [raise the account's write policy](#let-mailtrix-write). There is no shared Mailtrix app, so you register your own once and pass its client id. A client id is not a secret.
 
 **Gmail**
 
 1. In the [Google Cloud console](https://console.cloud.google.com/), create a project and enable the Gmail API.
-2. Set up the OAuth consent screen, add the scope `https://www.googleapis.com/auth/gmail.readonly`, and add your address as a test user.
+2. Set up the OAuth consent screen, add the scope `https://www.googleapis.com/auth/gmail.readonly` (and those of the [write policy](#scopes) you want to use), and add your address as a test user.
 3. Create an OAuth client of the type **Desktop app**.
 
 ```sh
@@ -81,7 +85,7 @@ The client secret is typed at a hidden prompt, or read from stdin with `--client
 
 1. In the [Microsoft Entra admin center](https://entra.microsoft.com/), register an app and choose which kinds of accounts it supports.
 2. Under Authentication, add the platform **Mobile and desktop applications** with the redirect URI `http://localhost`. For `--device-code`, also allow public client flows. Do not create a client secret.
-3. Under API permissions, add the delegated Microsoft Graph permission `Mail.Read`. An organization may require an administrator to approve it.
+3. Under API permissions, add the delegated Microsoft Graph permission `Mail.Read` (and those of the [write policy](#scopes) you want to use). An organization may require an administrator to approve it.
 
 ```sh
 mailtrix account add --provider outlook --id outlook --address you@outlook.com --client-id <client id>
@@ -143,7 +147,7 @@ mailtrix pref add "Invoices are important; conference invitations are not."
 | `min_thread_severity` | An earlier mail of the thread has at least this severity |
 | `min_security_level`, `security_codes_any` | Security signals of the mail |
 
-All given fields have to match. Action fields: `category`, `severity`, `mute`, `digest_section`. A rule that matches on `category` cannot set it. Preferences are plain text that is given to the model.
+All given fields have to match. Action fields: `category`, `severity`, `mute`, `digest_section`, and those that [change something](#rules-that-act). A rule that matches on `category` cannot set it. Preferences are plain text that is given to the model.
 
 | Severity | What happens |
 | --- | --- |
@@ -195,6 +199,128 @@ URLs, bot tokens and signing secrets are typed at a hidden prompt, or read from 
 
 The URL must use `https` and lead to a public address. `--allow-local-network` lifts the address check for this one webhook and allows `http` on `127.0.0.1` and `[::1]`.
 
+## Let Mailtrix write
+
+Each account has a write policy. Every level includes the ones before it.
+
+| Policy | Mailtrix may |
+| --- | --- |
+| `read_only` (default) | Change nothing. Drafts stay on this computer |
+| `drafts_only` | Save drafts in the Drafts folder of your provider |
+| `triage_actions` | Label, archive and move to Junk, by a rule of yours or after your approval |
+| `gated_send` | Send, forward and delete, **each time only after your approval** |
+
+```sh
+mailtrix account set-write-policy work gated_send
+```
+
+Raising a policy asks you to type the account's id in a terminal. Gmail and Outlook then open a login for the wider access. Lowering takes effect at once: what is waiting is cancelled, and raising it again does not bring it back.
+
+**Sending through your own server** needs SMTP settings. iCloud has them already.
+
+```sh
+mailtrix account set-smtp work --host smtp.example.com                # TLS on port 465
+mailtrix account set-smtp work --host smtp.example.com --tls starttls # port 587
+mailtrix account set-folder work junk "Spam"                          # if the server does not name its folders
+```
+
+The account's password is used, and `--trust-cert` works as for IMAP. Mailtrix stores a copy of each sent mail in Sent. If your server does that itself and you see two copies, use `--sent-copy server`.
+
+### Scopes
+
+| Policy | Gmail | Outlook |
+| --- | --- | --- |
+| `read_only` | `gmail.readonly` | `Mail.Read` |
+| `drafts_only` | `gmail.readonly`, `gmail.compose` | `Mail.ReadWrite` |
+| `triage_actions` | `gmail.modify` | `Mail.ReadWrite` |
+| `gated_send` | `gmail.modify` | `Mail.ReadWrite`, `Mail.Send` |
+
+**These permissions allow more than the policy does.** Google's `gmail.compose` also permits sending, Microsoft's `Mail.ReadWrite` also permits moving and deleting, and an IMAP password always permits everything. Between these steps only Mailtrix enforces your policy. After you lower a policy, the stored login can still do more until you run `mailtrix account reauth <id>`. Microsoft may keep the consent beyond that; you can withdraw it in your account settings.
+
+### Drafts
+
+```sh
+mailtrix draft create --account work --kind reply --message 42 --intent "Yes to Tuesday, ask for the address"
+mailtrix draft create --account work --kind new --to bob@example.com --subject "Minutes" --body-stdin < minutes.txt
+mailtrix draft show <draft id>
+mailtrix draft update <draft id> --body-stdin
+mailtrix draft save <draft id>          # to the Drafts folder of your provider; needs drafts_only
+mailtrix draft send <draft id>          # asks for your approval, sends nothing yet
+```
+
+`--kind` is `reply`, `reply_all`, `forward` or `new`. With `--intent` you give notes, and the account's model writes them out, under the same privacy policy as for sorting mail. Without a model, or if it may not see the mail, your notes become the text. A model never chooses recipients or the subject.
+
+- Drafts are plain text without attachments. A forward contains the text of the original and names its attachments, but does not include them.
+- Invisible characters are removed, so emoji that are joined from several can fall apart.
+- A draft is deleted 30 days after its last change.
+- **A draft in your provider's Drafts folder is no longer under Mailtrix' control.** It looks like one of your own and shows none of the warnings below. Read it before you send it from another mail program.
+
+### Approve
+
+`draft send`, `mail label`, `mail archive`, `mail quarantine` and `mail delete` only make a request. So does everything that an agent asks for. Nothing happens until you approve it:
+
+```sh
+mailtrix approval list
+mailtrix approval approve <id>
+mailtrix approval reject <id>
+```
+
+`approve` shows the complete text, who chose each recipient, what will change and where, and warnings: for example a recipient that was not part of the conversation, a look-alike address, a `Reply-To` that differs from the sender, or links that a model added. You then type the 6-character code that is shown. It is the beginning of a hash of everything you saw, and the same content is checked again directly before it is sent. There is no option that skips this, and the code cannot come from a pipe.
+
+A request to send, forward or delete is valid for 24 hours, others for 7 days. If a request turns out differently from what you want, reject it and make a new one.
+
+`mail delete` moves to the trash. `--permanent` erases for good; Gmail does not offer that to Mailtrix.
+
+**If the result is `unknown`,** the connection broke at a moment when the server may already have acted. Mailtrix does not try again, because a second mail is worse than a question. Look into your mailbox before you ask again.
+
+### Rules that act
+
+These action fields change something without asking each time. Such a rule is a standing permission, so `rule add` and `rule enable` ask you to type its name in a terminal.
+
+| Action field | Effect on new mail |
+| --- | --- |
+| `apply_label` | A Gmail label that exists, an Outlook category or an IMAP keyword. Many mail programs do not show IMAP keywords |
+| `archive`, `quarantine` | `true`: move to the archive, or to Junk |
+| `kenotex` | `todo` or `event`: see [Kenotex](#kenotex-optional) |
+| `draft` | Prepare a reply or forward from your notes: `{"kind":"reply","intent":"…"}`, or `{"kind":"forward","to":["…"],"intent":"…"}`. With `"save":"provider"` it goes to the Drafts folder |
+
+```sh
+mailtrix rule add --name "File receipts" --match '{"from_domain":"shop.example.com"}' --action '{"apply_label":"Receipts","archive":true}'
+```
+
+No rule can send, forward or delete. An acting rule cannot use the conditions `category` and `min_thread_severity`, because mail could influence them through the model. Mail with a high security level is never archived by a rule.
+
+### Suspicious mail
+
+In an account with `triage_actions` or more, mail that looks like phishing or malware leads to a request to move it to Junk. With a rule like this one it is moved at once, and you get a notice instead of the usual notification:
+
+```sh
+mailtrix rule add --name "Quarantine" --match '{"min_security_level":"high"}' --action '{"quarantine":true}'
+```
+
+### Audit log
+
+```sh
+mailtrix audit list
+mailtrix audit verify
+```
+
+Every request, decision and change is written to a local log, without addresses, subjects or text. Each entry contains a hash over the ones before it, so `audit verify` finds entries that were changed or removed. It cannot find out that the newest ones were cut off, or that someone recalculated the whole log.
+
+### Kenotex (optional)
+
+Mailtrix can turn a mail into a todo or an event in the Kenotex app on the same Mac. Start Kenotex and turn on its Local API first (Settings > Local API).
+
+```sh
+mailtrix kenotex categories
+mailtrix kenotex enable --category <id> --account work
+mailtrix kenotex propose 42 --kind todo --deadline 2026-07-01
+```
+
+A proposal needs your approval. A rule with `kenotex` creates items directly, up to 20 a day for each account; for suspicious mail it only makes a request. An item contains a title, dates, the sender's address and a reference, never the text of the mail, though a title written by a model can mention a fact from it. **Kenotex may sync its items through iCloud**, so you name the accounts that may use it.
+
+Mailtrix sends Kenotex' access token only after it has checked that the running app is the one you enabled. macOS may ask once whether `node` may read the data of Kenotex.
+
 ## Use a language model (optional)
 
 ```sh
@@ -236,7 +362,16 @@ The MCP server runs over stdio:
 
 If the client does not find the command, use the full path that `which mailtrix` prints. Use `["mcp", "--account", "work"]` to expose only some accounts. The server opens the database read-only and has no access to the Keychain or your mail server.
 
-Tools: `list_accounts`, `list_unread`, `search_emails`, `get_thread`, `classify_and_summarize`, `list_rules`, `get_digest`, `list_subscriptions`, `list_digest_sections`. Agents can read rules but not change them, so a hostile email cannot talk an agent into rewriting your rulebook.
+### Let an agent prepare things
+
+With `["mcp", "--write-requests"]` the agent gets more tools: `create_draft`, `get_draft`, `list_drafts`, `send_draft`, `delete_email`, `apply_label`, `archive_email`, `quarantine_email`, `propose_kenotex_item` and `list_approvals`. They only store drafts and requests on your Mac. Nothing happens until you run `mailtrix approval approve`, and there is no tool for that, for rules or for policies. You get a notification when requests are waiting, at most every 10 minutes. The daemon has to run for drafts from notes and for saving them at your provider.
+
+- **Do not give the same agent an unrestricted shell.** A program that runs as you can imitate a terminal and type the code, or change the database. The approval protects you from hostile mail, from mistakes and from agents that are limited to these tools, not from a program with all your rights.
+- Notes that an agent writes for a draft can contain text from other mail, also of another account. A cloud model gets them only under `cloud_full`.
+
+### Tools for reading
+
+`list_accounts`, `list_unread`, `search_emails`, `get_thread`, `classify_and_summarize`, `list_rules`, `get_digest`, `list_subscriptions`, `list_digest_sections`. Agents can read rules but not change them, so a hostile email cannot talk an agent into rewriting your rulebook.
 
 **Your privacy policies do not apply to the agent.** They control what Mailtrix itself sends to a model. If you connect an agent that uses a cloud model, the mail it reads goes to that model.
 
@@ -250,7 +385,7 @@ Mailtrix marks failed sender authentication, misleading or odd links, spoofed di
 
 ## Where data is stored
 
-- Mail, rules and the audit log: `~/Library/Application Support/Mailtrix/`, readable only by your user. The daemon's log, `daemon.log`, is in the same folder and contains no mail content. The database is not encrypted, so turn on FileVault. It is not pruned and grows over time.
+- Mail, rules and the audit log: `~/Library/Application Support/Mailtrix/`, readable only by your user. The daemon's log, `daemon.log`, is in the same folder and contains no mail content. The database is not encrypted, so turn on FileVault. It is not pruned and grows over time; requests and their complete text stay in it until you remove the account.
 - Passwords, OAuth logins, API keys and channel secrets: macOS Keychain, service `com.mailtrix.credentials`.
 - `mailtrix account remove <id>` deletes an account's mail and its password or login. To withdraw the access of an OAuth app as well, use your Google or Microsoft account settings. The audit log is kept.
 
@@ -261,6 +396,7 @@ To remove everything, run `mailtrix daemon uninstall`, remove each account, mode
 | `MAILTRIX_HOME` | Data folder. It must not be inside iCloud Drive |
 | `MAILTRIX_KEYCHAIN` | Use this keychain file instead of the default. It must already exist |
 | `MAILTRIX_NOTIFIER` | How the channel `native` shows notifications: `macos` (default), `none`, or `file:<absolute path>` |
+| `MAILTRIX_KENOTEX_DIR` | Folder with the two files of Kenotex' Local API, if it is not the usual one |
 | `MAILTRIX_LAUNCH_AGENTS_DIR` | Where `daemon install` writes; `launchctl` is then not called |
 
 ## Known limits
@@ -271,6 +407,10 @@ To remove everything, run `mailtrix daemon uninstall`, remove each account, mode
 - If the Keychain locks in the moment between the check and the access, macOS may still show its password dialog.
 - Old mail that you move into a synced Gmail label or Outlook folder is not loaded. New mail is.
 - After a crash during delivery, a notification may appear twice.
+- The sender of a mail can be forged, also for a rule with `from_address`. Think of that before you let such a rule act.
+- For mail that was stored before the upgrade, Mailtrix does not know the `Reply-To` address. The preview says so.
+- If a server accepts a mail for only some recipients, the others do not get it. The command names them.
+- Writing was tested with local stand-ins for the providers, not with real accounts. Outlook's `--permanent` in particular has not been tried.
 - Mail that the server dates more than 24 hours before the previous successful sync is stored and listed, but does not notify.
 - Someone who knows a thread's Message-ID can write into that thread and delay notifications for it by up to 30 minutes. The mail is still listed as unread, and higher severity still notifies.
 
@@ -283,7 +423,7 @@ npm run build
 node --test --test-name-pattern "^SYNC-03 " "test/**/*.test.ts"
 ```
 
-Tests use a scripted IMAP server, offline fakes of Google, Microsoft, Telegram and Feishu, a mock model server and a throwaway keychain. They never touch your accounts, your Keychain or `~/Library/LaunchAgents`. The design is in [docs/plans/phase1-mvp.md](docs/plans/phase1-mvp.md) and [docs/plans/phase2-oauth-rules-channels.md](docs/plans/phase2-oauth-rules-channels.md).
+Tests use scripted IMAP and SMTP servers, offline fakes of Google, Microsoft, Telegram, Feishu and Kenotex, a mock model server and a throwaway keychain. They never touch your accounts, your Keychain, your Kenotex or `~/Library/LaunchAgents`. The design is in [docs/plans/phase1-mvp.md](docs/plans/phase1-mvp.md), [docs/plans/phase2-oauth-rules-channels.md](docs/plans/phase2-oauth-rules-channels.md) and [docs/plans/phase3-writes-approval-kenotex.md](docs/plans/phase3-writes-approval-kenotex.md).
 
 ### Manual smoke test
 
@@ -298,3 +438,7 @@ These need a real account and are not automated:
 7. Add a Telegram, a Feishu and a webhook channel and run `channel test` for each.
 8. Lock the Keychain while the daemon runs. Expect no password dialog, and a sync after you unlock it.
 9. Check in another mail client that nothing was marked as read or moved.
+10. Raise a test account of each kind to `gated_send`. Send yourself a reply and approve it. Expect one mail, in the right conversation, and one copy in Sent (iCloud: if there are two, note it here and use `--sent-copy server`).
+11. For each kind of account, approve a label, an archive, a quarantine and a delete. For Outlook and IMAP also try `--permanent`, with a mail you do not need.
+12. Lower the policy, run `account reauth`, and check that the actions are refused.
+13. Enable Kenotex, and approve one todo and one event.
