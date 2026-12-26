@@ -8,7 +8,7 @@ import { Writer } from '../storage/writer.ts';
 import { finishedBody } from '../compose/body.ts';
 import { MailtrixError } from '../domain/errors.ts';
 import { writeOut } from './draft-worker.ts';
-import { prepareDraft, queueSave, refusable, viewDraft, written } from './drafts.ts';
+import { aboutNew, prepareDraft, queueSave, refusable, viewDraft, written } from './drafts.ts';
 import { commandRunner } from './model-runner.ts';
 import { assertReady, requestSending, toReceipt } from './requests.ts';
 import { required, type ServiceContext } from './service-context.ts';
@@ -23,7 +23,7 @@ export function draftService(context: ServiceContext): WriteServices['drafts'] {
 
   return {
     async create(input) {
-      const about = { actor: 'cli', accountId: input.accountId, now: now() } as const;
+      const about = aboutNew('cli', input, now());
       const { draft, owner, source } = accepted(await immediateWithRetry(db, () => {
         const account = required(getAccount(db, input.accountId), 'account');
         return refusable(db, about, () => {

@@ -11,7 +11,7 @@ import { getDraft, insertDraft, listDrafts } from '../storage/drafts.ts';
 import { readSource } from '../storage/source-messages.ts';
 import { immediateBlocking, readTransaction } from '../storage/transaction.ts';
 import { toApproval } from './approval-view.ts';
-import { prepareDraft, refusable, viewDraft } from './drafts.ts';
+import { aboutNew, prepareDraft, refusable, viewDraft } from './drafts.ts';
 import { requestItem } from './kenotex-requests.ts';
 import { decodeUuidCursor, page } from './read/cursor.ts';
 import { validInput } from './read/input.ts';
@@ -54,7 +54,8 @@ export function createRequestTools(db: DatabaseSync, options: { accounts?: strin
   const tools: RequestTools = {
     create_draft({ account_id, message_id, include_quote, save_to, ...rest }) {
       const input = given({ ...rest, accountId: account_id, messageId: message_id, includeQuote: include_quote, saveTo: save_to }) as NewDraft;
-      const made = immediateBlocking(db, () => refusable(db, { actor: 'mcp', now: now(), accountId: account(account_id) }, () => {
+      account(account_id);
+      const made = immediateBlocking(db, () => refusable(db, aboutNew('mcp', input, now()), () => {
         const draft = prepareDraft(db, 'mcp', input);
         insertDraft(db, draft, now());
         return draft.id;

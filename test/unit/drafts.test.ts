@@ -116,7 +116,7 @@ test('an answer for a draft that was discarded meanwhile is thrown away', async 
 test('a save needs the policy, happens once for a revision and keeps its own copy', async (t) => {
   const none = await setup(t, { model: false });
   await assert.rejects(none.services.drafts.create({ accountId: 'a', kind: 'reply', messageId: '1', body: 'x', saveTo: 'provider' }), { code: 'write_not_allowed' });
-  assert.deepEqual([none.services.drafts.list(), none.rows("SELECT outcome, actor FROM audit_log WHERE event = 'request.refused'")], [[], ['failed:write_not_allowed cli']]);
+  assert.deepEqual([none.services.drafts.list(), none.rows("SELECT outcome, actor, message_id FROM audit_log WHERE event = 'request.refused'")], [[], ['failed:write_not_allowed cli 1']]);
 
   const f = await setup(t, { policy: 'drafts_only', model: false });
   const { id, saveState } = await f.services.drafts.create({ accountId: 'a', kind: 'reply', messageId: '1', body: 'first', saveTo: 'provider' });

@@ -88,6 +88,9 @@ function draftsFolder(account: AccountConfig, settings: WriteSettings): string |
   return folder;
 }
 
+/** For the log. `prepareDraft` refuses only after it has found the message, so no other text gets there as its id. */
+export const aboutNew = (actor: 'cli' | 'mcp', { accountId, messageId }: NewDraft, now: number) => ({ actor, now, accountId, messageId: messageId === undefined ? null : Number(messageId) });
+
 /** Runs `make` and keeps a refusal for policy, support or a limit as a row in the log, which stays only if the caller does not roll back. */
 export function refusable<T>(db: DatabaseSync, about: { actor: AuditActor; now: number; accountId: string; messageId?: number | null; draft?: string; rule?: number }, make: () => T): { value: T } | { refused: MailtrixError } {
   try {

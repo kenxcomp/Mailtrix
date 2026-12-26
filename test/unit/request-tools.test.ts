@@ -96,11 +96,11 @@ test('an agent makes drafts and requests that only the user can approve, and lea
 
 test('refusals reach the agent and the log, and input that is not valid only the agent', async (t) => {
   const f = await setup(t, 'read_only');
-  const refused = () => f.rows("SELECT actor, outcome, json_extract(detail_json, '$.kind') FROM audit_log WHERE event = 'request.refused' ORDER BY id");
+  const refused = () => f.rows("SELECT actor, message_id, outcome, json_extract(detail_json, '$.kind') FROM audit_log WHERE event = 'request.refused' ORDER BY id");
   assert.throws(() => f.tools.archive_email({ message_id: '1' }), { code: 'write_not_allowed' });
   assert.throws(() => f.tools.create_draft({ account_id: 'a', kind: 'reply', message_id: '1', body: 'x', save_to: 'provider' }), { code: 'write_not_allowed' });
   assert.throws(() => f.tools.propose_kenotex_item({ message_id: '1' }), { code: 'write_not_allowed' });
-  const rows = ['mcp failed:write_not_allowed archive', 'mcp failed:write_not_allowed save_draft', 'mcp failed:write_not_allowed kenotex_todo'];
+  const rows = ['mcp 1 failed:write_not_allowed archive', 'mcp 1 failed:write_not_allowed save_draft', 'mcp 1 failed:write_not_allowed kenotex_todo'];
   assert.deepEqual(refused(), rows);
   for (const [name, input] of [
     ['archive_email', {}], ['archive_email', { message_id: '1', force: true }], ['create_draft', { account_id: 'a', kind: 'reply', message_id: '1' }],
