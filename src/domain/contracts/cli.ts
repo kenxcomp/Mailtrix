@@ -7,6 +7,10 @@
  * Secrets are read from a hidden prompt, or from stdin with `--password-stdin`, `--key-stdin`,
  * `--client-secret-stdin` or `--secrets-stdin` (one trailing newline is removed). Any attempt to pass a
  * secret as an argument is a usage error. The progress of a login goes to stderr, also with `--json`.
+ *
+ * `draft list`, `draft show` and `approval list` print the results of `list_drafts`, `get_draft` and `list_approvals`;
+ * the forms of the other new reading commands are CLI_RESULT_SCHEMAS. `draft send` and `mail …` print the id of the
+ * request. Confirmations need a terminal for standard input and standard error, and no option skips them.
  */
 export const CLI_USAGE = `mailtrix <command>
 
@@ -23,6 +27,10 @@ account list | test <id> | resume <id> | remove <id>
 account set-password <id> [--password-stdin]
 account set-policy <id> <local_only|cloud_metadata|cloud_full>
 account mailbox add <id> <path> | account mailbox remove <id> <path>
+account set-write-policy <id> <read_only|drafts_only|triage_actions|gated_send> [--device-code | --no-browser]
+account set-smtp <id> [--preset icloud] [--host <host>] [--port <n>] [--tls tls|starttls] [--username <name>]
+        [--trust-cert <pem-file>] [--sent-copy append|server]
+account set-folder <id> <archive|junk|trash|drafts|sent> <path|auto>
 
 llm add --id <id> --provider <openai-compatible|anthropic|gemini|ollama> --base-url <url> --model <name>
         [--local [--yes]] [--daily-limit <n>] [--key-stdin | --no-key]
@@ -39,6 +47,16 @@ channel add --id <id> --kind webhook|telegram|feishu [--chat-id <id>] [--topic-i
 channel update <id> [--min-severity <s>] [--content <c>] [--account <id>... | --all-accounts]
 channel list | test <id> | enable <id> | disable <id> | remove <id>
 
+draft create --account <id> --kind reply|reply_all|forward|new [--message <id>] [--to <address>...] [--cc <address>...]
+        [--subject <text>] [--body-stdin | --intent <text>] [--no-quote] [--save local|provider]
+draft list [--account <id>] | show <id> | update <id> --body-stdin | save <id> | send <id> | discard <id>
+mail label <message-id> <label> | archive <message-id> | quarantine <message-id> | delete <message-id> [--permanent]
+approval list [--all] | show <id> | approve <id> | reject <id>
+audit list [--account <id>] [--limit <n>] [--cursor <c>] | verify
+
+kenotex enable --category <id> --account <id>... | disable | status | categories
+kenotex propose <message-id> [--kind todo|event] [--title <text>] [--deadline <date>] [--start <date>] [--end <date>]
+
 section add --id <id> --title <text> [--position <n>]
 section list | rename <id> <title> | remove <id> | assign <subscription-id> <section-id|none>
 
@@ -51,7 +69,7 @@ subscriptions [--account <id>] [--section <id|none>] [--limit <n>] [--cursor <c>
 doctor
 
 daemon run | install | uninstall | status
-mcp [--account <id>...]
+mcp [--account <id>...] [--write-requests]
 
 All commands accept --json, except daemon run and mcp.
 `;

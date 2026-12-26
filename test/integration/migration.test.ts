@@ -12,6 +12,7 @@ import { createServices } from '../../src/app/services.ts';
 import { runDaemon, syncOnce } from '../../src/daemon/run.ts';
 import { Secret } from '../../src/domain/secret.ts';
 import { openDatabase } from '../../src/storage/database.ts';
+import { SCHEMA_VERSION } from '../../src/storage/migrations/index.ts';
 import { FakeClock, MemoryCredentialStore, RecordingNotifier } from '../support/fakes.ts';
 import { mail } from '../support/mail.ts';
 import { createPhase1Home } from '../support/phase1-home.ts';
@@ -81,7 +82,7 @@ test('MIG-02 an interrupted upgrade rolls back and its private Phase 1 backup re
   assert.equal(backup.prepare("SELECT count(*) AS n FROM messages_fts WHERE messages_fts MATCH 'phase'").get()?.n, 7);
   const upgraded = openDatabase(r.home, 'readwrite');
   t.after(() => upgraded.close());
-  assert.equal(upgraded.prepare('PRAGMA user_version').get()?.user_version, 2);
+  assert.equal(upgraded.prepare('PRAGMA user_version').get()?.user_version, SCHEMA_VERSION);
 });
 
 test('MIG-02 removal outside the backup preserves it, while a crash before deleting a Phase 1 account costs only the backup', bounded, async (t) => {
@@ -188,7 +189,7 @@ test('MIG-03 an older daemon lock blocks upgrade, and the next daemon upgrades u
   const report = await syncOnce(r);
   assert.ok(report.accounts.some(({ accountId, ok }) => accountId === 'primary' && ok));
   const upgraded = openDatabase(r.home, 'readonly');
-  try { assert.equal(upgraded.prepare('PRAGMA user_version').get()?.user_version, 2); }
+  try { assert.equal(upgraded.prepare('PRAGMA user_version').get()?.user_version, SCHEMA_VERSION); }
   finally { upgraded.close(); }
   assert.ok(existsSync(r.backup));
 });
@@ -209,10 +210,10 @@ test('MIG-03 a daemon starting inside the upgrade lock cannot use the database',
   assert.ok(competing);
   await assert.rejects(competing, { code: 'daemon_running' });
   assert.equal(r.server.commands.length, 0);
-  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 2);
+  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, SCHEMA_VERSION);
 });
 
-test('MIG-02 concurrent upgraders observe one private backup and a usable version two database', bounded, async (t) => {
+test('MIG-02 concurrent upgraders observe one private backup and a usable upgraded database', bounded, async (t) => {
   const r = await fixture(t);
   const entered = new Int32Array(new SharedArrayBuffer(4));
   const worker = new Worker(`
@@ -239,8 +240,8 @@ test('MIG-02 concurrent upgraders observe one private backup and a usable versio
     },
   });
   t.after(() => db.close());
-  assert.equal(await result, 2);
-  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 2);
+  assert.equal(await result, SCHEMA_VERSION);
+  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, SCHEMA_VERSION);
   assert.equal(statSync(r.backup).mode & 0o777, 0o600);
   const backup = new DatabaseSync(r.backup, { readOnly: true });
   try { assert.equal(backup.prepare('PRAGMA user_version').get()?.user_version, 1); }
@@ -294,7 +295,7 @@ test('MIG-03 a real CLI writer waits for the old daemon lock and upgrades when i
   assert.deepEqual(await exit.promise, { code: 0, signal: null }, stderr.join(''));
   const migrated = openDatabase(r.home, 'readonly');
   try {
-    assert.equal(migrated.prepare('PRAGMA user_version').get()?.user_version, 2);
+    assert.equal(migrated.prepare('PRAGMA user_version').get()?.user_version, SCHEMA_VERSION);
     assert.equal(migrated.prepare("SELECT count(*) AS n FROM preferences WHERE text='after legacy lock'").get()?.n, 1);
   } finally { migrated.close(); }
 });

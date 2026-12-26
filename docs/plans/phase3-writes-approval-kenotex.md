@@ -580,6 +580,41 @@ Default SMTP ports: 465 for `tls`, 587 for `starttls`. `set-smtp` logs in before
 
 The contract commit fixes the remaining names in code, as P2 section 8.1 did, and adds them here as section 8.1.
 
+### 8.1 Notes to the contract commit
+
+**Where the names are.** Vocabularies and policy table: `src/domain/contracts/writes.ts`. Hash input: `canonical.ts`. Stored and MCP and `--json` shapes: `write-schemas.ts`. Service signatures: `src/app/write-services.ts`. SQL guards: migration `0003`. `services.ts` and `engine.ts` name the checkpoints and time overrides that tests use.
+
+**Ports and settings**
+- `MailWriterFactory.connect` takes `WriteSettings` (policy, SMTP, folders) next to the account. `AccountConfig`, and with it sync, does not know them. `readWriteSettings(db, id)` reads them again whenever they are needed.
+- Services and engine have no default Kenotex folder. Without `kenotexDir` every Kenotex action is `kenotex_unavailable`. Only the entry points resolve `MAILTRIX_KENOTEX_DIR` or the default, so a test cannot reach the real app by omission.
+- The LaunchAgent passes `MAILTRIX_KENOTEX_DIR` on, like the other variables.
+
+**Confirmation**
+- `confirm` shows a text and returns what was typed; the service compares. Without `confirm`, whatever needs one is `invalid_input`. The answers: the account id for a policy, the rule's name for an acting rule, the code for an approval.
+- `rules.add` and `rules.setEnabled(true)` refuse an acting rule with `invalid_input`; `rules.addConfirmed` and `rules.enableConfirmed` ask, and only for an acting rule.
+- `kenotex enable` needs a terminal but no typed answer.
+
+**Drafts**
+- `drafts.body_text` is the user's own text. The finished body adds the quote or the forwarded original, computed from the source message, which never changes. `draft update` replaces only the own text. Services and MCP return the finished body, or null while the draft is being written. The subject is stored with its prefix. Lists leave out discarded drafts.
+
+**Warnings** are `{code, values}`. `reply_to_mismatch`: sender and reply address, empty for older mail; `address_skipped`: the count; `new_recipient`, `external_domain`, `lookalike_address`: the addresses; `new_links`: the links; the others have none.
+
+**Requests and approval**
+- The name of a Gmail label is resolved when the operation runs, since the MCP process has no network.
+- `account set-folder <path>` stores the path without asking the server; `auto` asks it.
+- Before an operation exists, a failed check throws `approval_invalid` with the reason in `refusal`. After the decision, `approve` resolves with how the operation ended.
+- A check that fails at dispatch ends the operation as `failed:approval_invalid` and writes `operation.refused` with the reason as `refusal` in `detail_json`. A policy lowered meanwhile is `failed:write_not_allowed`.
+- `operation.queued` is written for operations that begin as `pending`. An approved one begins as running and has `approval.approved` instead.
+
+**CLI**
+- `approval approve` that does not end as `done` is an error: the code of the failure, `outcome_unknown` for `unknown` and `partial`, `not_found` for `gone`.
+- `mail …` and `draft send` print `{"ok": true, "id": <approval id>}` with `--json`. `approval show --json` has the shape of `CLI_RESULT_SCHEMAS`, with the text of the preview.
+- `kenotex status` reads only the database.
+
+**Upgrade**
+- `SecuritySignals.threat` is optional. For mail stored before the upgrade it is derived from the stored codes.
+- The guards of section 5 are part of the migration and so of this commit. `MIG-05` therefore passes from the start; its proof is that it fails when a guard is removed.
+
 ## 9. Acceptance tests
 
 Rules of P1 section 9 and P2 section 9 apply. All servers are local fakes. All 94 earlier IDs stay and must pass. Earlier tests may change only where they count the columns of `audit_log`, name the newest schema version, or require every `AUDIT_EVENTS` entry (`STORE-03`, which then covers those of Phases 1 and 2). `expectedTestIds` is the earlier list plus the following.

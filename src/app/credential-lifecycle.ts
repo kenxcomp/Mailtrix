@@ -10,11 +10,11 @@ import { writeAudit } from '../storage/audit.ts';
 import { deleteRef, insertRef, leftoverRefs, ownerOfRef, setRefState, type CredentialKind } from '../storage/credential-refs.ts';
 import { immediateWithRetry } from '../storage/transaction.ts';
 import { tryLock, waitForLock, type ProcessLock } from '../storage/lock.ts';
-import type { ServiceCheckpoint } from './services.ts';
+import type { CredentialCheckpoint } from './services.ts';
 
 export interface LifecycleDeps {
   home: string; db: DatabaseSync; clock: Clock; credentials: CredentialStore; logger: Logger; actor: 'daemon' | 'cli';
-  checkpoint?: (name: ServiceCheckpoint) => void | Promise<void>;
+  checkpoint?: (name: CredentialCheckpoint) => void | Promise<void>;
 }
 
 /** Steps of one locked credential operation. */
@@ -26,7 +26,7 @@ export interface CredentialSteps {
   /** Runs `commit` in one transaction. It marks the refs that are no longer needed as `deleting`. */
   release(commit: () => void): Promise<void>;
   /** A test hook between two steps. If it throws, the operation ends like a dead process: without cleanup. */
-  reach(name: ServiceCheckpoint): Promise<void>;
+  reach(name: CredentialCheckpoint): Promise<void>;
 }
 
 /** A test hook threw: the process counts as dead, so not even cleanup may run. */
@@ -121,7 +121,7 @@ export class CredentialLifecycle {
     }
   }
 
-  async #reach(name: ServiceCheckpoint): Promise<void> {
+  async #reach(name: CredentialCheckpoint): Promise<void> {
     try {
       await this.#deps.checkpoint?.(name);
     } catch (error) {

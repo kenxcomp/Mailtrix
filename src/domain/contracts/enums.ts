@@ -43,6 +43,7 @@ export const ERROR_CODES = [
   'daemon_running', 'not_found', 'invalid_input', 'unsafe_home', 'not_implemented',
   /** `cursor_expired` is internal: it never becomes the error of an account. */
   'rate_limited', 'cursor_expired', 'oauth_failed', 'oauth_scope_missing', 'channel_rejected',
+  'write_not_allowed', 'approval_invalid', 'unsupported', 'outcome_unknown', 'send_rejected', 'kenotex_unavailable',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
@@ -96,6 +97,14 @@ export const FALLBACK_REASONS = [
 ] as const;
 export type FallbackReason = (typeof FALLBACK_REASONS)[number];
 
+/** Events of plan 3. `detail_json` holds ids, codes, counts and hashes, never an address or text of a mail. */
+export const WRITE_AUDIT_EVENTS = [
+  'account.write_policy_changed', 'account.smtp_changed', 'account.folder_changed',
+  'draft.created', 'draft.changed', 'draft.discarded',
+  'request.refused', 'approval.requested', 'approval.approved', 'approval.rejected', 'approval.refused',
+  'operation.queued', 'operation.started', 'operation.finished', 'operation.refused',
+  'kenotex.changed',
+] as const;
 export const AUDIT_EVENTS = [
   'account.added', 'account.removed', 'account.resumed', 'account.egress_changed',
   'credential.stored', 'credential.deleted',
@@ -103,14 +112,18 @@ export const AUDIT_EVENTS = [
   'llm.request',
   'account.reauthorized', 'credential.refreshed',
   'channel.added', 'channel.changed', 'channel.removed', 'channel.request', 'digest.changed',
+  ...WRITE_AUDIT_EVENTS,
 ] as const;
 export type AuditEvent = (typeof AUDIT_EVENTS)[number];
 
-/** The only IMAP commands a session may send. Body access only as BODY.PEEK. */
+/** The only IMAP commands a sync session or `account test` may send. Body access only as BODY.PEEK. */
 export const IMAP_COMMAND_ALLOWLIST = [
   'CAPABILITY', 'ID', 'NOOP', 'STARTTLS', 'LOGIN', 'AUTHENTICATE', 'ENABLE', 'NAMESPACE',
   'LIST', 'LSUB', 'EXAMINE', 'UID SEARCH', 'UID FETCH', 'LOGOUT',
 ] as const;
+
+/** What a write connection may send in addition (plan 3, section 8). Never a plain `EXPUNGE` or `CLOSE`: both erase mail that others marked. */
+export const IMAP_WRITE_COMMANDS = ['SELECT', 'UID MOVE', 'UID COPY', 'UID STORE', 'UID EXPUNGE', 'APPEND'] as const;
 
 export const EXIT_CODES = {
   ok: 0, unexpected: 1, usage: 2, not_found: 3, daemon_running: 4, account_failed: 5,

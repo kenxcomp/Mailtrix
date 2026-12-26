@@ -51,10 +51,14 @@ process.exit(r.status ?? 1);
   };
 }
 
-export interface CliEnv { MAILTRIX_HOME: string; MAILTRIX_KEYCHAIN: string; MAILTRIX_NOTIFIER: string; MAILTRIX_LAUNCH_AGENTS_DIR: string }
+export interface CliEnv {
+  MAILTRIX_HOME: string; MAILTRIX_KEYCHAIN: string; MAILTRIX_NOTIFIER: string; MAILTRIX_LAUNCH_AGENTS_DIR: string;
+  /** Default for child processes: `Kenotex` next to the home, which no test creates. The real app is never reached. */
+  MAILTRIX_KENOTEX_DIR?: string;
+}
 
 /** A complete, isolated environment for spawned processes. */
-export function cliEnv(t: TestContext): CliEnv & { notifications: () => FileNotificationLine[] } {
+export function cliEnv(t: TestContext): Required<CliEnv> & { notifications: () => FileNotificationLine[] } {
   const dir = tempDir(t);
   const file = join(dir, 'notifications.jsonl');
   return {
@@ -62,6 +66,7 @@ export function cliEnv(t: TestContext): CliEnv & { notifications: () => FileNoti
     MAILTRIX_KEYCHAIN: tempKeychain(t),
     MAILTRIX_NOTIFIER: `file:${file}`,
     MAILTRIX_LAUNCH_AGENTS_DIR: join(dir, 'LaunchAgents'),
+    MAILTRIX_KENOTEX_DIR: join(dir, 'Kenotex'),
     notifications: () => (existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l) as FileNotificationLine) : []),
   };
 }
@@ -71,8 +76,8 @@ export function cliEnv(t: TestContext): CliEnv & { notifications: () => FileNoti
  * bug cannot reach the user's real LaunchAgents folder, data home or login keychain.
  */
 export function childEnv(env: CliEnv): Record<string, string> {
-  const { MAILTRIX_HOME, MAILTRIX_KEYCHAIN, MAILTRIX_NOTIFIER, MAILTRIX_LAUNCH_AGENTS_DIR } = env;
-  return { PATH: process.env['PATH'] ?? '', HOME: dirname(MAILTRIX_HOME), MAILTRIX_HOME, MAILTRIX_KEYCHAIN, MAILTRIX_NOTIFIER, MAILTRIX_LAUNCH_AGENTS_DIR };
+  const { MAILTRIX_HOME, MAILTRIX_KEYCHAIN, MAILTRIX_NOTIFIER, MAILTRIX_LAUNCH_AGENTS_DIR, MAILTRIX_KENOTEX_DIR = join(dirname(MAILTRIX_HOME), 'Kenotex') } = env;
+  return { PATH: process.env['PATH'] ?? '', HOME: dirname(MAILTRIX_HOME), MAILTRIX_HOME, MAILTRIX_KEYCHAIN, MAILTRIX_NOTIFIER, MAILTRIX_LAUNCH_AGENTS_DIR, MAILTRIX_KENOTEX_DIR };
 }
 
 export interface CliResult { code: number | null; stdout: string; stderr: string }

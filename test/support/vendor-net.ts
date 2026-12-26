@@ -26,6 +26,8 @@ export class VendorHost {
   readonly requests: VendorRequest[] = [];
   /** Fault injection. Runs before the normal answer, which `undefined` keeps. */
   intercept: (request: VendorRequest) => VendorReply | undefined | Promise<VendorReply | undefined> = () => undefined;
+  /** Fault injection after the effect: replaces the answer that the vendor would give, which `undefined` keeps. Not asked when `intercept` answered. */
+  after: (request: VendorRequest, answer: VendorReply) => VendorReply | undefined | Promise<VendorReply | undefined> = () => undefined;
   readonly #server: http.Server;
   readonly #clock: Clock;
   readonly #handler: Handler;
@@ -55,7 +57,12 @@ export class VendorHost {
     this.requests.push(request);
     let reply: VendorReply;
     try {
-      reply = (await this.intercept(request)) ?? (await this.#handler(request));
+      const injected = await this.intercept(request);
+      if (injected !== undefined) reply = injected;
+      else {
+        reply = await this.#handler(request);
+        reply = (await this.after(request, reply)) ?? reply;
+      }
     } catch (error) {
       // A bug in a test or fake must be visible, not look like a flaky vendor.
       process.stderr.write(`fake vendor failed: ${error instanceof Error ? error.stack : String(error)}\n`);

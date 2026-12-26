@@ -1,5 +1,5 @@
 /**
- * Scripted IMAP4rev1 server over real sockets. It advertises no extensions, logs every command and
+ * Scripted IMAP4rev1 server over real sockets. It advertises only the extensions of `extensions`, logs every command and
  * lets a test inject faults per command. Mailbox contents are plain objects a test edits directly.
  */
 import net from 'node:net';
@@ -11,6 +11,10 @@ export class FakeMailbox {
   uidValidity: number;
   uidNext = 1;
   messages: FakeMessage[] = [];
+  /** Shown by `LIST`, for example `\Junk`. */
+  specialUse: string | null = null;
+  /** False: the mailbox permits no new keywords. */
+  keywords = true;
   constructor(uidValidity = 1000) { this.uidValidity = uidValidity; }
   append(source: string | Buffer, options: { internalDate?: Date; seen?: boolean; uid?: number } = {}): FakeMessage {
     const uid = options.uid ?? this.uidNext;
@@ -59,7 +63,9 @@ export type Fault =
   /** Waits, then answers normally. */
   | { kind: 'wait'; until: Promise<unknown> }
   /** Tagged answer without the normal result, e.g. `NO [UNAVAILABLE] later`. */
-  | { kind: 'reply'; tagged: string; untagged?: string[] }
+  | { kind: 'reply'; tagged: string; untagged?: string[]; /** The command takes effect all the same. */ effect?: boolean }
+  /** Sends these untagged lines, or none, and no tagged answer. With `effect` the command takes effect before. */
+  | { kind: 'broken'; untagged?: string[]; effect: boolean; then: 'close' | 'hang' }
   /** Normal answer with these UIDs left out, and an optional response code in the tagged OK. */
   | { kind: 'omit'; uids: number[]; code?: string }
   /** Sends only this many bytes of the answer, then closes the connection. */
@@ -75,6 +81,8 @@ export interface FakeImapOptions {
   password?: string;
   /** With `starttls`: do not advertise or accept STARTTLS. */
   hideStarttls?: boolean;
+  /** Default: none. */
+  extensions?: ('MOVE' | 'UIDPLUS' | 'SPECIAL-USE')[];
 }
 
 export class FakeImapServer {
@@ -86,6 +94,8 @@ export class FakeImapServer {
   silent = false;
   user: string;
   password: string;
+  /** A test may change them; they count from the next answer on. */
+  readonly extensions: Set<string>;
   port = 0;
   connections = 0;
   readonly host = '127.0.0.1';
@@ -97,6 +107,7 @@ export class FakeImapServer {
     this.#options = options;
     this.user = options.user ?? 'user@example.test';
     this.password = options.password ?? 'correct horse';
+    this.extensions = new Set(options.extensions);
     // TLS handshakes can finish in any order, so the number is fixed when the raw connection arrives.
     const numbers = new Map<number | undefined, number>();
     const onSocket = (socket: net.Socket) => this.#serve(socket, options.security === 'tls', numbers.get(socket.remotePort)!);
@@ -139,24 +150,26 @@ export class FakeImapServer {
     let isTls = secure;
     let authenticated = false;
     let selected: string | null = null;
+    let writable = false;
     let buffer = Buffer.alloc(0);
     let queue = Promise.resolve();
     const startTls = this.#options.security === 'starttls' && !this.#options.hideStarttls;
-    const capabilities = () => `IMAP4rev1${startTls && !isTls ? ' STARTTLS LOGINDISABLED' : ''}`;
+    const capabilities = () => `IMAP4rev1${startTls && !isTls ? ' STARTTLS LOGINDISABLED' : ''}${[...this.extensions].map((name) => ` ${name}`).join('')}`;
     const send = (data: string | Buffer) => { if (!socket.destroyed) socket.write(data); };
 
     const onData = (chunk: Buffer) => {
       buffer = Buffer.concat([buffer, chunk]);
       let end = 0;
       while ((end = nextCommandEnd(buffer, send)) > 0) {
-        const raw = buffer.subarray(0, end).toString('utf8').replace(/\r\n$/, '');
+        const bytes = buffer.subarray(0, end);
+        const raw = bytes.toString('utf8').replace(/\r\n$/, '');
         buffer = buffer.subarray(end);
-        queue = queue.then(() => handle(raw)).catch(() => { socket.destroy(); });
+        queue = queue.then(() => handle(raw, bytes)).catch(() => { socket.destroy(); });
       }
     };
     const attach = (s: net.Socket) => { s.on('data', onData); s.on('error', () => {}); };
 
-    const handle = async (raw: string): Promise<void> => {
+    const handle = async (raw: string, bytes: Buffer): Promise<void> => {
       const space = raw.indexOf(' ');
       const tag = raw.slice(0, space);
       const line = raw.slice(space + 1);
@@ -169,18 +182,21 @@ export class FakeImapServer {
       if (fault?.kind === 'hang') return new Promise(() => {});
       if (fault?.kind === 'drop') { socket.destroy(); return; }
       if (fault?.kind === 'wait') await fault.until;
-      if (fault?.kind === 'reply') {
+      if (fault?.kind === 'reply' && !fault.effect) {
         send([...(fault.untagged ?? []).map((u) => `* ${u}\r\n`), `${tag} ${fault.tagged}\r\n`].join(''));
         return;
       }
       const out: Buffer[] = [];
       const untagged = (text: string) => out.push(Buffer.from(`* ${text}\r\n`));
       const finish = (text: string) => {
+        if (fault?.kind === 'reply') { send([...(fault.untagged ?? []).map((u) => `* ${u}\r\n`), `${tag} ${fault.tagged}\r\n`].join('')); return; }
+        if (fault?.kind === 'broken') { socket.write((fault.untagged ?? []).map((u) => `* ${u}\r\n`).join(''), () => { if (fault.then === 'close') socket.destroy(); }); return; }
         out.push(Buffer.from(`${tag} ${text}\r\n`));
         const all = Buffer.concat(out);
         if (fault?.kind === 'cut') { socket.write(all.subarray(0, fault.bytes), () => socket.destroy()); return; }
         send(all);
       };
+      if (fault?.kind === 'broken' && !fault.effect) { finish(''); return; }
       const okCode = fault?.kind === 'omit' && fault.code ? `[${fault.code}] ` : '';
       const omitted = new Set(fault?.kind === 'omit' ? fault.uids : []);
       const box = selected === null ? undefined : this.mailboxes.get(selected);
@@ -218,7 +234,7 @@ export class FakeImapServer {
           if (pattern === '') untagged(`${name} (\\Noselect) "/" ""`);
           else {
             const regex = new RegExp(`^${pattern.split('').map((c) => (c === '*' ? '.*' : c === '%' ? '[^/]*' : c.replace(/[.+?^${}()|[\]\\]/g, '\\$&'))).join('')}$`, 'i');
-            for (const path of this.mailboxes.keys()) if (regex.test(path)) untagged(`${name} () "/" "${path}"`);
+            for (const [path, { specialUse }] of this.mailboxes) if (regex.test(path)) untagged(`${name} (${specialUse ?? ''}) "/" "${path}"`);
           }
           return finish('OK done');
         }
@@ -234,6 +250,8 @@ export class FakeImapServer {
           untagged('0 RECENT');
           untagged(`OK [UIDVALIDITY ${target.uidValidity}] ok`);
           untagged(`OK [UIDNEXT ${target.uidNext}] ok`);
+          if (name === 'SELECT') untagged(`OK [PERMANENTFLAGS (\\Seen \\Flagged \\Deleted \\Answered \\Draft${target.keywords ? ' \\*' : ''})] ok`);
+          writable = name === 'SELECT';
           return finish(`OK [${name === 'EXAMINE' ? 'READ-ONLY' : 'READ-WRITE'}] done`);
         }
         case 'UID SEARCH': {
@@ -274,6 +292,65 @@ export class FakeImapServer {
             out.push(...row);
           }
           return finish(`OK ${okCode}done`);
+        }
+        case 'UID MOVE':
+        case 'UID COPY': {
+          const parts = /^(\S+)\s+([\s\S]+)$/.exec(args);
+          const inSet = parts && box && compileSet(parts[1]!, box);
+          if (!box || !inSet || !writable || (name === 'UID MOVE' && !this.extensions.has('MOVE'))) return finish('BAD not possible');
+          const path = readStrings(parts[2]!)[0] ?? '';
+          const target = this.mailboxes.get(path.toUpperCase() === 'INBOX' ? 'INBOX' : path);
+          if (!target) return finish('NO [TRYCREATE] no such mailbox');
+          const found = box.messages.filter((m) => inSet(m.uid));
+          const copies = found.map((m) => {
+            const copy = target.append(m.source, { internalDate: m.internalDate });
+            copy.flags = new Set(m.flags);
+            return copy;
+          });
+          const code = found.length > 0 && this.extensions.has('UIDPLUS')
+            ? `[COPYUID ${target.uidValidity} ${found.map((m) => m.uid).join(',')} ${copies.map((m) => m.uid).join(',')}] ` : '';
+          if (name === 'UID COPY') return finish(`OK ${code}done`);
+          if (code) untagged(`OK ${code}moved`);
+          for (const m of found) { untagged(`${box.messages.indexOf(m) + 1} EXPUNGE`); box.remove(m.uid); }
+          return finish('OK done');
+        }
+        case 'UID STORE': {
+          const parts = /^(\S+)\s+([+-]?)FLAGS(\.SILENT)?\s+\(?([^()]*)\)?$/i.exec(args);
+          const inSet = parts && box && compileSet(parts[1]!, box);
+          if (!box || !inSet || !writable) return finish('BAD not possible');
+          const flags = parts[4]!.split(' ').filter(Boolean);
+          if (!box.keywords && flags.some((flag) => !flag.startsWith('\\'))) return finish('NO keywords are not permitted');
+          for (const [index, m] of box.messages.entries()) {
+            if (!inSet(m.uid)) continue;
+            if (parts[2] === '') m.flags.clear();
+            for (const flag of flags) if (parts[2] === '-') m.flags.delete(flag); else m.flags.add(flag);
+            if (!parts[3]) untagged(`${index + 1} FETCH (UID ${m.uid} FLAGS (${[...m.flags].join(' ')}))`);
+          }
+          return finish('OK done');
+        }
+        // The plain form and CLOSE erase everything that is marked, as a real server does.
+        case 'UID EXPUNGE':
+        case 'EXPUNGE':
+        case 'CLOSE': {
+          const inSet = name === 'UID EXPUNGE' ? box && this.extensions.has('UIDPLUS') && compileSet(args.trim(), box) : () => true;
+          if (!box || !inSet || (!writable && name !== 'CLOSE')) return finish('BAD not possible');
+          if (writable) for (const m of box.messages.filter((x) => x.flags.has('\\Deleted') && inSet(x.uid))) {
+            if (name !== 'CLOSE') untagged(`${box.messages.indexOf(m) + 1} EXPUNGE`);
+            box.remove(m.uid);
+          }
+          if (name === 'CLOSE') selected = null;
+          return finish('OK done');
+        }
+        case 'APPEND': {
+          const head = /^([\s\S]*?)\{(\d+)\+?\}\r\n/.exec(bytes.subarray(space + 1).toString('latin1'));
+          if (!head) return finish('BAD no message');
+          const path = readStrings(head[1]!.slice('APPEND '.length))[0] ?? '';
+          const target = this.mailboxes.get(path.toUpperCase() === 'INBOX' ? 'INBOX' : path);
+          if (!target) return finish('NO [TRYCREATE] no such mailbox');
+          const start = space + 1 + head[0].length;
+          const message = target.append(Buffer.from(bytes.subarray(start, start + Number(head[2]))));
+          for (const flag of /\(([^()]*)\)/.exec(head[1]!)?.[1]?.split(' ').filter(Boolean) ?? []) message.flags.add(flag);
+          return finish(`OK ${this.extensions.has('UIDPLUS') ? `[APPENDUID ${target.uidValidity} ${message.uid}] ` : ''}done`);
         }
       }
       return finish('BAD unknown command');

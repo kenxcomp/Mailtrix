@@ -1,6 +1,6 @@
 import { LIMITS } from '../domain/contracts/limits.ts';
 import { MailtrixError } from '../domain/errors.ts';
-import type { Clock, CredentialStore, HttpTransport, Logger, NotifierChannel } from '../domain/ports.ts';
+import type { Clock, CredentialStore, HttpTransport, Logger, NotifierChannel, SecurityAnalyzer } from '../domain/ports.ts';
 import { createRedactor, type Redactor } from '../credentials/redactor.ts';
 import type { AccountCycleReport, EngineTimings } from '../domain/types.ts';
 import { createImapProvider } from '../providers/imap/provider.ts';
@@ -25,6 +25,7 @@ import { createHttpTransport } from './http.ts';
 import { silentLogger } from './logger.ts';
 import { prepareHome } from './paths.ts';
 import { startScheduler } from './scheduler.ts';
+import type { OperationCheckpoint } from './services.ts';
 import { createTokenSource, type TokenCheckpoint } from './token-source.ts';
 import { Vitals } from './vitals.ts';
 
@@ -38,6 +39,7 @@ export type EngineCheckpoint =
   | 'llm.before_authorize' | 'llm.after_authorize'
   /** The `authorize` pair only for outbound channels, before and after the transaction directly before the request. */
   | 'notify.claimed' | 'notify.before_authorize' | 'notify.after_authorize' | 'notify.delivered' | 'notify.suppressed'
+  | OperationCheckpoint
   | TokenCheckpoint;
 
 export interface EngineDeps {
@@ -47,6 +49,10 @@ export interface EngineDeps {
   /** Shows the notifications of the channel `native`. Outbound channels come from the database. */
   notifier: NotifierChannel;
   http?: HttpTransport;
+  /** Judges every stored message. The built-in static analyzer if missing. */
+  analyzer?: SecurityAnalyzer;
+  /** Folder with the files of Kenotex. Without it Kenotex is `kenotex_unavailable`: only the entry points know the real folder. */
+  kenotexDir?: string;
   logger?: Logger;
   /** Learns every secret the engine receives or reads. Share it with the logger. */
   redactor?: Redactor;
@@ -68,7 +74,8 @@ export interface RunReport { accounts: AccountCycleReport[] }
 export interface Engine {
   /**
    * One pass, then resolves: for every account that is due at `clock.now()`, sync until caught up, triage
-   * every pending job, and deliver notifications that are due. Accounts run independently.
+   * every pending job, write waiting drafts, run waiting operations, look for notices and deliver notifications that
+   * are due. Accounts run independently.
    * `force` ignores the poll interval and backoff, but never `auth_failed` or `credential_missing`, nor a time
    * until which the server asked to wait: such an account is reported with its stored error.
    */
@@ -122,7 +129,7 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
   const tokens = createTokenSource({ home, db, clock, credentials, http, redactor, logger, actor: 'daemon', checkpoint: (name, accountId) => reach(name, accountId) });
   const shared = {
     db, writer, mail: new MailStore(db, writer), triage, channels, provider: createImapProvider(deps.timings), tokens,
-    feeds: createFeedProviders({ http, clock, timeoutMs: deps.timings?.socketIdleTimeoutMs ?? REQUEST_TIMEOUT_MS }), analyzer: createStaticSecurityAnalyzer(),
+    feeds: createFeedProviders({ http, clock, timeoutMs: deps.timings?.socketIdleTimeoutMs ?? REQUEST_TIMEOUT_MS }), analyzer: deps.analyzer ?? createStaticSecurityAnalyzer(),
     credentials, clock, logger, random: deps.random ?? Math.random, vitals, reach,
     timings: { parseMs: timings.parseTimeoutMs, cycleMs: timings.cycleDeadlineMs },
   };

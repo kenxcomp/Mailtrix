@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { createLogger } from '../app/logger.ts';
-import { ensureHome } from '../app/paths.ts';
+import { ensureHome, resolveKenotexDir } from '../app/paths.ts';
 import { createQueries, type Queries } from '../app/queries.ts';
 import { createServices, type Services } from '../app/services.ts';
 import { createKeychainStore, type KeychainOptions } from '../credentials/keychain.ts';
@@ -33,7 +33,7 @@ export class CommandContext {
   }
 
   async withServices<T>(use: (services: Services) => T | Promise<T>): Promise<T> {
-    const services = createServices({ home: ensureHome(this.env), clock: systemClock, credentials: this.credentials, redactor: this.redactor });
+    const services = createServices({ home: ensureHome(this.env), clock: systemClock, credentials: this.credentials, redactor: this.redactor, kenotexDir: resolveKenotexDir(this.env) });
     try { return await use(services); } finally { services.close(); }
   }
 

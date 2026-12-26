@@ -91,6 +91,13 @@ export class FakeOAuth {
     const grant = this.#access.get(/^Bearer (.+)$/.exec(authorization ?? '')?.[1] ?? '');
     return grant && grant.expiresAt > this.#clock.now().getTime() ? grant.mailbox : null;
   }
+  /** Whether a valid access token carries one of these scopes. The prefix of the vendor may be missing in the grant. */
+  allows(authorization: string | undefined, ...anyOf: string[]): boolean {
+    const grant = this.#access.get(/^Bearer (.+)$/.exec(authorization ?? '')?.[1] ?? '');
+    const short = (scope: string) => scope.slice(scope.lastIndexOf('/') + 1).toLowerCase();
+    const granted = grant?.scope.split(' ').map(short) ?? [];
+    return anyOf.some((scope) => granted.includes(short(scope)));
+  }
   /** Tokens for an account that a test puts into the store without a login. */
   issue(mailbox: string, clientId = 'client-fixture', scope?: string): { access_token: string; refresh_token: string; expires_at: number; scope: string } {
     const grant = { mailbox, clientId, scope: scope ?? (this.provider === 'gmail' ? GMAIL_SCOPE : `${GRAPH_SCOPE} offline_access`) };

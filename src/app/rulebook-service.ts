@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { LIMITS } from '../domain/contracts/limits.ts';
-import { MailtrixError } from '../domain/errors.ts';
+import { MailtrixError, notImplemented } from '../domain/errors.ts';
 import { writeAudit } from '../storage/audit.ts';
 import { bumpRulebook, insertRule } from '../storage/rulebook.ts';
 import { listSections } from '../storage/section-store.ts';
@@ -28,6 +28,8 @@ export function rulebookService({ db, now }: ServiceContext): Pick<Services, 'ru
           return insertRule(db, rule);
         });
       },
+      addConfirmed: async () => notImplemented('acting rules'),
+      enableConfirmed: async () => notImplemented('acting rules'),
       setEnabled(id, enabled) {
         const row = rowId(id, 'rule');
         change(enabled ? 'rule.enable' : 'rule.disable', () => mustChange(db, 'UPDATE rules SET enabled = ? WHERE id = ?', [enabled ? 1 : 0, row], 'rule', row));

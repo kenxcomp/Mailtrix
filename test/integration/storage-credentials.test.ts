@@ -8,7 +8,7 @@ import { createServices, type ServiceCheckpoint } from '../../src/app/services.t
 import { assertSafeHome, ensureHome } from '../../src/app/paths.ts';
 import { createKeychainStore } from '../../src/credentials/keychain.ts';
 import { LIMITS } from '../../src/domain/contracts/limits.ts';
-import { AUDIT_EVENTS } from '../../src/domain/contracts/enums.ts';
+import { AUDIT_EVENTS, WRITE_AUDIT_EVENTS } from '../../src/domain/contracts/enums.ts';
 import { Secret } from '../../src/domain/secret.ts';
 import { openDatabase } from '../../src/storage/database.ts';
 import { MIGRATIONS, SCHEMA_VERSION } from '../../src/storage/migrations/index.ts';
@@ -116,7 +116,9 @@ test('STORE-03 audit history is append-only and account removal removes searchab
   assert.deepEqual(r.rows('SELECT id FROM messages'), []);
   const audit = r.rows('SELECT * FROM audit_log ORDER BY id');
   assert.deepEqual(audit.slice(0, earlier.length), earlier);
-  for (const event of AUDIT_EVENTS) assert.ok(audit.some((row) => row.event === event), event);
+  // Those of the write side are covered by AUD-01.
+  const reading = AUDIT_EVENTS.filter((event) => !(WRITE_AUDIT_EVENTS as readonly string[]).includes(event));
+  for (const event of reading) assert.ok(audit.some((row) => row.event === event), event);
 });
 
 test('STORE-04 creates a private home and private files and refuses the iCloud path', bounded, (t) => {

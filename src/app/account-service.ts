@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { MailtrixError } from '../domain/errors.ts';
+import { MailtrixError, notImplemented } from '../domain/errors.ts';
 import { assertStorable } from '../credentials/keychain.ts';
 import type { AccountConfig } from '../domain/types.ts';
 import { createImapProvider } from '../providers/imap/provider.ts';
@@ -9,6 +9,7 @@ import {
 import { writeAudit } from '../storage/audit.ts';
 import { setRefState } from '../storage/credential-refs.ts';
 import { immediateBlocking } from '../storage/transaction.ts';
+import { readWriteSettings } from '../storage/write-settings.ts';
 import { removeAccount } from './account-removal.ts';
 import { createFeedProviders, REQUEST_TIMEOUT_MS } from './feed-sessions.ts';
 import { addOAuthAccount, reauthorizeAccount } from './oauth-account.ts';
@@ -66,6 +67,10 @@ export function accountService(context: ServiceContext): Services['accounts'] {
         audit('account.egress_changed', id, { from: previous, to: valid });
       });
     },
+    writeSettings: (id) => readWriteSettings(db, account(id).id),
+    setWritePolicy: async () => notImplemented('write policies'),
+    setSmtp: async () => notImplemented('SMTP settings'),
+    setFolder: async () => notImplemented('special folders'),
     resume(id) {
       immediateBlocking(db, () => {
         account(id);

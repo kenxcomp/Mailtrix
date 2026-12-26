@@ -1,8 +1,9 @@
 import type {
-  CredentialRef, FeedItem, FeedState, ImapAccountConfig, LlmProfile, LlmRequest, MailboxSnapshot, MessageMeta, NotificationPayload,
-  OAuthAccountConfig, ParsedMessage, SecurityContext, SecuritySignals,
+  AccountConfig, CredentialRef, FeedItem, FeedState, ImapAccountConfig, LlmProfile, LlmRequest, MailboxSnapshot, MessageMeta, NotificationPayload,
+  OAuthAccountConfig, ParsedMessage, SecurityContext, SecuritySignals, WriteSettings,
 } from './types.ts';
 import type { OAuthProviderKind } from './contracts/enums.ts';
+import type { RemoteTarget } from './contracts/write-schemas.ts';
 import type { Secret } from './secret.ts';
 
 export interface MailProviderAdapter {
@@ -52,6 +53,47 @@ export interface FeedSession {
 }
 
 /**
+ * Called directly before the first command that can change something, after all waiting, logging in and reading. Rejects
+ * if the operation may no longer run. Then the method ends with this error and sends no further changing command.
+ */
+export type Dispatch = () => Promise<void>;
+export type ActionResult = 'done' | 'already_done' | 'gone';
+/** The bytes, sender and recipients come from one request whose hash was checked. */
+export interface OutgoingMessage {
+  mime: Uint8Array;
+  from: string;
+  recipients: string[];
+  /** Gmail only: the thread to join. */
+  thread: string | null;
+  /** IMAP only: the Drafts folder, or the Sent folder if Mailtrix stores the copy. */
+  folder: string | null;
+}
+export interface SendResult {
+  refusedRecipients: string[];
+  /** The provider stores it itself; Mailtrix stored it; storing it failed. */
+  sentCopy: 'provider' | 'stored' | 'failed';
+}
+/**
+ * The write side of one account (plan 3, sections 4 and 6.6). Never given to a sync worker. Each method changes only the
+ * named message. `outcome_unknown` means that the server may have acted; after every other error nothing has changed.
+ */
+export interface MailWriter {
+  saveDraft(message: OutgoingMessage, dispatch: Dispatch): Promise<void>;
+  applyLabel(target: RemoteTarget, label: string, dispatch: Dispatch): Promise<ActionResult>;
+  archive(target: RemoteTarget, dispatch: Dispatch): Promise<ActionResult>;
+  quarantine(target: RemoteTarget, dispatch: Dispatch): Promise<ActionResult>;
+  trash(target: RemoteTarget, dispatch: Dispatch): Promise<ActionResult>;
+  /** Fails with `unsupported` where the provider or its scope does not offer it. */
+  erase(target: RemoteTarget, dispatch: Dispatch): Promise<ActionResult>;
+  send(message: OutgoingMessage, dispatch: Dispatch): Promise<SendResult>;
+  close(): Promise<void>;
+}
+export interface MailWriterFactory {
+  /** Opens no connection yet. Methods above `write.policy` fail with `write_not_allowed` before one is made. */
+  connect(account: AccountConfig, write: WriteSettings, signal: AbortSignal): MailWriter;
+}
+
+/**
  * True only when this keychain file is known to be unlocked. Rejects when the state cannot be read. Must never
  * open a dialog. Anything but true means that no item command may start.
  */
@@ -79,7 +121,7 @@ export type LlmClientFactory = (profile: LlmProfile, apiKey: Secret | null, http
 
 export interface HttpRequest {
   url: string;
-  method: 'GET' | 'POST';
+  method: 'GET' | 'POST' | 'PATCH';
   headers: Record<string, string>;
   body?: string;
   maxResponseBytes: number;

@@ -1,5 +1,5 @@
 import { isLocked } from '../../app/lock.ts';
-import { ensureHome, resolveHome } from '../../app/paths.ts';
+import { ensureHome, resolveHome, resolveKenotexDir } from '../../app/paths.ts';
 import { installedNode, installLaunchAgent, launchAgentPath, uninstallLaunchAgent } from '../../daemon/launch-agent.ts';
 import { runDaemon, syncOnce } from '../../daemon/run.ts';
 import { systemClock } from '../../domain/clock.ts';
@@ -12,6 +12,7 @@ import { AccountFailure } from '../exit-code.ts';
 
 const engineDeps = (context: CommandContext) => ({
   home: ensureHome(context.env), clock: systemClock, credentials: context.credentials, notifier: createNotifierFromEnv(context.env), redactor: context.redactor,
+  kenotexDir: resolveKenotexDir(context.env),
 });
 
 export const daemonCommands: Record<string, Command> = {

@@ -8,11 +8,13 @@ import { createQueries, type Queries } from '../app/queries.ts';
 import { packageVersion } from '../app/version.ts';
 import { systemClock } from '../domain/clock.ts';
 import { TOOL_NAMES, TOOL_SCHEMAS, type ToolName } from '../domain/contracts/schemas.ts';
+import { notImplemented } from '../domain/errors.ts';
 import { openDatabase } from '../storage/database.ts';
 import { SERVER_INSTRUCTIONS, TOOL_DESCRIPTIONS } from './tools.ts';
 
 /** Serves MCP over stdio until the client disconnects. The module graph from here has no Keychain, IMAP or LLM code. */
-export async function runMcpServer(options: { home: string; accounts?: string[] }): Promise<void> {
+export async function runMcpServer(options: { home: string; accounts?: string[]; /** Serves WRITE_TOOL_SCHEMAS too. */ writeRequests?: boolean }): Promise<void> {
+  if (options.writeRequests) notImplemented('mcp --write-requests');
   let db: DatabaseSync | null = null;
   let queries: Queries | null = null;
   // Opened by the first call that needs it: a client may start this server before Mailtrix is set up.

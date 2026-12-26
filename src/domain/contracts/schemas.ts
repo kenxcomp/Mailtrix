@@ -3,8 +3,11 @@ import {
   ACCOUNT_STATES, CATEGORIES, PRIORITIES, SECURITY_LEVELS, SEVERITIES, SIGNAL_CODES, type SignalCode,
 } from './enums.ts';
 import { LIMITS } from './limits.ts';
+import { DRAFT_TARGETS } from './writes.ts';
 
 const signalCode = z.enum(SIGNAL_CODES as [SignalCode, ...SignalCode[]]);
+/** The user's own notes, written out by a model. */
+const draftIntent = z.string().min(1).max(LIMITS.draftIntentMaxChars);
 const ruleText = z.string().min(1).max(LIMITS.ruleTextMaxChars);
 /** `none` is reserved for "no section". */
 export const sectionIdSchema = z.string().regex(/^(?!none$)[a-z0-9-]{1,64}$/);
@@ -47,8 +50,24 @@ export const ruleActionSchema = z.strictObject({
   mute: z.literal(true).optional(),
   /** Digest section of the subscription. The section must exist. */
   digest_section: sectionIdSchema.optional(),
+  /*
+   * The acting ones (plan 3, section 6.7). A rule with one of them needs the user's confirmation and cannot use the
+   * conditions `category` and `min_thread_severity`. There is none for sending, forwarding or deleting, and there never will be.
+   */
+  apply_label: z.string().min(1).max(LIMITS.ruleTextMaxChars).optional(),
+  archive: z.literal(true).optional(),
+  quarantine: z.literal(true).optional(),
+  kenotex: z.enum(['todo', 'event']).optional(),
+  draft: z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('reply'), intent: draftIntent, save: z.enum(DRAFT_TARGETS).optional() }),
+    z.strictObject({ kind: z.literal('forward'), intent: draftIntent, to: z.array(z.string().min(1).max(320)).min(1).max(LIMITS.recipientsMax), save: z.enum(DRAFT_TARGETS).optional() }),
+  ]).optional(),
 }).refine((a) => Object.values(a).some((v) => v !== undefined), 'at least one action is required');
 export type RuleAction = z.infer<typeof ruleActionSchema>;
+/** The actions that change something outside of Mailtrix or write a draft. */
+export const ACTING_RULE_ACTIONS = ['apply_label', 'archive', 'quarantine', 'kenotex', 'draft'] as const satisfies readonly (keyof RuleAction)[];
+/** A model's answer can decide them. */
+export const MODEL_DEPENDENT_CONDITIONS = ['category', 'min_thread_severity'] as const satisfies readonly (keyof RuleMatch)[];
 
 /* ---------- Model answer ---------- */
 

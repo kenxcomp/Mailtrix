@@ -9,7 +9,7 @@ interface HistoryRecord { id: number; change: Change; message: { id: string; thr
 const LIST_EXCLUDES = ['TRASH', 'SPAM'];
 const SYSTEM_LABELS = ['INBOX', 'UNREAD', 'STARRED', 'IMPORTANT', 'SENT', 'DRAFT', 'SPAM', 'TRASH', 'CATEGORY_UPDATES'];
 
-/** One Gmail mailbox behind the Gmail API. Changes are made with the methods, never through the API: it has no write route. */
+/** One Gmail mailbox behind the Gmail API. The write routes check the scopes of the token. */
 export class FakeGmail {
   readonly host: VendorHost;
   readonly address: string;
@@ -22,6 +22,9 @@ export class FakeGmail {
   pageSize = { messages: 500, history: 500 };
   /** Changes the records of one history page before it is sent: repeat or reorder them. */
   shapeHistory: (records: object[]) => object[] = (records) => records;
+  /** Messages sent and drafts made through the API, in order. */
+  readonly sent: GmailMessage[] = [];
+  readonly drafts: GmailMessage[] = [];
   readonly #oauth: FakeOAuth;
   readonly #clock: Clock;
   #history: HistoryRecord[] = [];
@@ -43,6 +46,8 @@ export class FakeGmail {
     return self;
   }
 
+  /** The position of the newest change, as a client would store it. */
+  get historyId(): string { return String(this.#historyId); }
   /** Mail arrives. Without `threadId` it starts a thread. Ids look like the real ones: 16 hex digits. */
   deliver(source: string | Buffer, options: { labels?: string[]; receivedAt?: Date; threadId?: string } = {}): GmailMessage {
     this.#sequence += 1;
@@ -90,7 +95,7 @@ export class FakeGmail {
   #handle(request: VendorRequest): VendorReply {
     const { method, url, headers } = request;
     if (this.#oauth.mailboxOf(headers.authorization)?.toLowerCase() !== this.address.toLowerCase()) return failure(401, 'authError', 'UNAUTHENTICATED');
-    if (method !== 'GET') return failure(403, 'insufficientPermissions', 'PERMISSION_DENIED');
+    if (method !== 'GET') return this.#write(request);
     const path = /^\/gmail\/v1\/users\/me\/(.+)$/.exec(url.pathname)?.[1] ?? '';
     const q = url.searchParams;
     if (path === 'profile') return { json: { emailAddress: this.address, messagesTotal: this.messages.size, threadsTotal: this.messages.size, historyId: String(this.#historyId) } };
@@ -99,6 +104,38 @@ export class FakeGmail {
     if (path === 'history') return this.#listHistory(q);
     const id = /^messages\/([0-9a-f]+)$/.exec(path)?.[1];
     return id === undefined ? failure(404, 'notFound', 'NOT_FOUND') : this.#get(id, q);
+  }
+
+  #write({ method, url, headers, body }: VendorRequest): VendorReply {
+    const path = method === 'POST' ? /^\/gmail\/v1\/users\/me\/(.+)$/.exec(url.pathname)?.[1] ?? '' : '';
+    const action = /^messages\/([0-9a-f]+)\/(modify|trash)$/.exec(path);
+    if (!action && path !== 'messages/send' && path !== 'drafts') return failure(404, 'notFound', 'NOT_FOUND');
+    const scopes = action ? ['gmail.modify'] : ['gmail.modify', 'gmail.compose'];
+    if (!this.#oauth.allows(headers.authorization, ...scopes)) return failure(403, 'insufficientPermissions', 'PERMISSION_DENIED');
+    const bad = failure(400, 'invalidArgument', 'INVALID_ARGUMENT');
+    let input: any = {};
+    if (action?.[2] !== 'trash') {
+      if (!/^application\/json\b/.test(headers['content-type'] ?? '')) return bad;
+      try { input = JSON.parse(body); } catch { return bad; }
+    }
+    if (action) {
+      const [, id = '', verb] = action;
+      const message = this.messages.get(id);
+      if (!message) return failure(404, 'notFound', 'NOT_FOUND');
+      const [add, remove]: string[][] = verb === 'trash' ? [['TRASH'], ['INBOX']] : [input.addLabelIds ?? [], input.removeLabelIds ?? []];
+      if ([...add!, ...remove!].some((label) => !this.labels.has(label))) return bad;
+      const [added, removed] = [add!.filter((label) => !message.labels.has(label)), remove!.filter((label) => message.labels.has(label))];
+      if (added.length > 0) this.addLabels(id, ...added);
+      if (removed.length > 0) this.removeLabels(id, ...removed);
+      return { json: { id, threadId: message.threadId, labelIds: [...message.labels] } };
+    }
+    const { raw, threadId } = path === 'drafts' ? input.message ?? {} : input;
+    if (typeof raw !== 'string' || !/^[A-Za-z0-9_-]+=*$/.test(raw)) return bad;
+    if (threadId !== undefined && ![...this.messages.values()].some((m) => m.threadId === threadId)) return failure(404, 'notFound', 'NOT_FOUND');
+    const message = this.deliver(Buffer.from(raw, 'base64url'), { labels: [path === 'drafts' ? 'DRAFT' : 'SENT'], ...(threadId === undefined ? {} : { threadId }) });
+    const answer = { id: message.id, threadId: message.threadId, labelIds: [...message.labels] };
+    (path === 'drafts' ? this.drafts : this.sent).push(message);
+    return { json: path === 'drafts' ? { id: `r${message.id}`, message: answer } : answer };
   }
 
   #list(q: URLSearchParams): VendorReply {

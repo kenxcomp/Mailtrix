@@ -4,12 +4,17 @@ import type { TelegramSecret, UrlSecret } from '../domain/contracts/oauth.ts';
 import { createRedactor, type Redactor } from '../credentials/redactor.ts';
 import type { Clock, CredentialStore, HttpTransport, Logger } from '../domain/ports.ts';
 import type { Secret } from '../domain/secret.ts';
-import type { AccountConfig, ChannelConfig, DigestSection, LlmProfile } from '../domain/types.ts';
+import type { SpecialFolder, WritePolicy } from '../domain/contracts/writes.ts';
+import type { AccountConfig, ChannelConfig, DigestSection, EngineTimings, LlmProfile, WriteSettings } from '../domain/types.ts';
 import { openDatabase } from '../storage/database.ts';
 import { accountService } from './account-service.ts';
+import { approvalService } from './approval-service.ts';
+import { auditService } from './audit-service.ts';
 import { channelService } from './channel-service.ts';
 import { CredentialLifecycle } from './credential-lifecycle.ts';
+import { draftService } from './draft-service.ts';
 import { createHttpTransport } from './http.ts';
+import { kenotexService } from './kenotex-service.ts';
 import { llmService } from './llm-service.ts';
 import type { OAuthLogin } from './login.ts';
 import { silentLogger } from './logger.ts';
@@ -18,6 +23,7 @@ import { rulebookService } from './rulebook-service.ts';
 import { sectionService } from './section-service.ts';
 import type { ServiceContext } from './service-context.ts';
 import { createTokenSource } from './token-source.ts';
+import type { Confirm, SmtpSettings, WritePolicyChange, WritePolicyOptions, WriteServices } from './write-services.ts';
 
 export interface NewAccount {
   id: string; address: string; host: string; port: number; tlsMode: TlsMode; username: string;
@@ -51,11 +57,22 @@ export interface NewLlmProfile {
   id: string; provider: LlmProviderKind; baseUrl: string; model: string; runsLocally?: boolean; dailyLimit?: number;
 }
 
+/**
+ * Points of an operation, in this order. `before_dispatch`: directly before the transaction that allows the first change.
+ * `dispatched`: after it, before the first changing command. `answered`: the server has answered, nothing is stored yet.
+ */
+export type OperationCheckpoint = 'operation.before_dispatch' | 'operation.dispatched' | 'operation.answered';
+
 /** Points where a test may simulate a crash or pause. Production never sets a hook. */
-export type ServiceCheckpoint =
+export type CredentialCheckpoint =
   | 'credential.ref_created' | 'credential.item_written' | 'credential.committed' | 'credential.before_cleanup'
   /** `account remove`, between the deletion of the upgrade backup and that of the account. */
   | 'account.backup_deleted';
+export type ServiceCheckpoint =
+  | CredentialCheckpoint
+  /** `approvals.approve`: after the answer of the user and before the decision; after the transaction with the decision. */
+  | 'approval.previewed' | 'approval.decided'
+  | OperationCheckpoint;
 
 export interface ServiceDeps {
   home: string;
@@ -65,12 +82,16 @@ export interface ServiceDeps {
   logger?: Logger;
   /** Learns every secret this instance creates, receives or reads. Share it with the logger. */
   redactor?: Redactor;
+  /** For operations and requests to Kenotex. */
+  timings?: EngineTimings;
+  /** Folder with the files of Kenotex. Without it Kenotex is `kenotex_unavailable`: only the entry points know the real folder. */
+  kenotexDir?: string;
   /** If it throws, the operation stops there and performs no further step, as if the process had died. */
   checkpoint?: (name: ServiceCheckpoint) => void | Promise<void>;
 }
 
 /** Everything the CLI can change. Every method validates input (`invalid_input`) and writes audit rows as `cli`. */
-export interface Services {
+export interface Services extends WriteServices {
   accounts: {
     add(input: NewAccount, password: Secret): Promise<void>;
     /** Logs in first. Nothing is stored unless every check of plan 2, section 6.3 passed. */
@@ -81,6 +102,13 @@ export interface Services {
     /** `invalid_input` for an OAuth account. */
     setPassword(id: string, password: Secret): Promise<void>;
     setPolicy(id: string, policy: EgressPolicy): void;
+    writeSettings(id: string): WriteSettings;
+    /** Plan 3, sections 6.1 and 6.2. Every call gives the account a new generation. */
+    setWritePolicy(id: string, policy: WritePolicy, options?: WritePolicyOptions): Promise<WritePolicyChange>;
+    /** Logs in to the SMTP server first and sends no mail. `invalid_input` for an OAuth account. */
+    setSmtp(id: string, settings: SmtpSettings): Promise<void>;
+    /** Stores the path as given. Null asks the server for its own folder, `mailbox_missing` if it names none. */
+    setFolder(id: string, folder: SpecialFolder, path: string | null): Promise<void>;
     resume(id: string): void;
     remove(id: string): Promise<void>;
     addMailbox(id: string, path: string): void;
@@ -97,9 +125,16 @@ export interface Services {
     test(id: string): Promise<void>;
   };
   rules: {
-    /** Appends when `position` is missing; otherwise inserts there and shifts later rules. Returns the id. */
+    /**
+     * Appends when `position` is missing; otherwise inserts there and shifts later rules. Returns the id.
+     * `invalid_input` for an acting rule (plan 3, section 6.7), which needs the user's confirmation.
+     */
     add(input: { name: string; match: RuleMatch; action: RuleAction; position?: number }): string;
+    /** For every rule. Asks only for an acting one, and the answer is its name. */
+    addConfirmed(input: { name: string; match: RuleMatch; action: RuleAction; position?: number }, confirm: Confirm): Promise<string>;
+    /** Enabling an acting rule is `invalid_input` here. */
     setEnabled(id: string, enabled: boolean): void;
+    enableConfirmed(id: string, confirm: Confirm): Promise<void>;
     remove(id: string): void;
   };
   preferences: { add(text: string): string; remove(id: string): void };
@@ -140,7 +175,10 @@ export function createServices(deps: ServiceDeps): Services {
   const tokens = createTokenSource({
     home, db, clock, credentials, http, redactor, logger, actor: 'cli', checkpoint: (name) => (name === 'oauth.refresh_answered' ? undefined : checkpoint?.(name)),
   });
-  const context: ServiceContext = { home, db, lifecycle, credentials, http, redactor, tokens, clock, now: () => clock.now().getTime() };
+  const context: ServiceContext = {
+    home, db, lifecycle, credentials, http, redactor, tokens, clock, now: () => clock.now().getTime(),
+    timings: deps.timings ?? {}, kenotexDir: deps.kenotexDir ?? null, checkpoint: async (name) => { await checkpoint?.(name); },
+  };
   let open = true;
   return {
     accounts: accountService(context),
@@ -148,6 +186,10 @@ export function createServices(deps: ServiceDeps): Services {
     ...rulebookService(context),
     channels: channelService(context),
     sections: sectionService(context),
+    drafts: draftService(context),
+    ...approvalService(context),
+    audit: auditService(context),
+    kenotex: kenotexService(context),
     close() {
       if (!open) return;
       open = false;
