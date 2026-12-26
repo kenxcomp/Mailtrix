@@ -3,27 +3,34 @@ import { MailtrixError } from '../domain/errors.ts';
 import type { Clock, CredentialStore, HttpTransport, Logger, NotifierChannel, SecurityAnalyzer } from '../domain/ports.ts';
 import { createRedactor, type Redactor } from '../credentials/redactor.ts';
 import type { AccountCycleReport, EngineTimings } from '../domain/types.ts';
+import { GmailPacers } from '../providers/gmail/pacing.ts';
 import { createImapProvider } from '../providers/imap/provider.ts';
 import { createStaticSecurityAnalyzer } from '../security/analyzer.ts';
 import { listAccounts } from '../storage/accounts.ts';
 import { sweepBackup } from '../storage/backup.ts';
 import { openDatabase } from '../storage/database.ts';
+import { deleteOldDrafts, recoverDrafts } from '../storage/drafts.ts';
+import { EgressStorage } from '../storage/egress.ts';
 import { MailStore } from '../storage/mail-store.ts';
 import { NotificationStorage } from '../storage/notification-claim.ts';
 import { recoverNotifications } from '../storage/notification-store.ts';
-import { immediateWithRetry } from '../storage/transaction.ts';
+import { immediate, immediateWithRetry } from '../storage/transaction.ts';
 import { recoverJobs, TriageStorage } from '../storage/triage-store.ts';
 import { Writer } from '../storage/writer.ts';
 import { createLlmClient } from '../triage/llm/clients.ts';
 import { applyRules } from '../triage/rule-engine.ts';
 import { LlmRunner } from '../triage/runner.ts';
 import { AccountWorker } from './account-worker.ts';
+import { createKenotexItems } from '../kenotex/client.ts';
+import { kenotexOptions } from './action-ports.ts';
 import { createChannelDelivery } from './channel-worker.ts';
 import { CredentialLifecycle } from './credential-lifecycle.ts';
 import { createFeedProviders, REQUEST_TIMEOUT_MS } from './feed-sessions.ts';
 import { createHttpTransport } from './http.ts';
 import { silentLogger } from './logger.ts';
+import { createMailWriters } from './mail-writers.ts';
 import { prepareHome } from './paths.ts';
+import { actOnMail } from './rule-actions.ts';
 import { startScheduler } from './scheduler.ts';
 import type { OperationCheckpoint } from './services.ts';
 import { createTokenSource, type TokenCheckpoint } from './token-source.ts';
@@ -94,7 +101,7 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
   const timings = { ...LIMITS, ...deps.timings };
   const db = openDatabase(home, 'readwrite', undefined, { holdsDaemonLock: deps.holdsDaemonLock ?? false, now: () => clock.now() });
   try {
-    await immediateWithRetry(db, () => { recoverJobs(db); recoverNotifications(db); });
+    await immediateWithRetry(db, () => { recoverJobs(db); recoverNotifications(db); recoverDrafts(db); deleteOldDrafts(db, clock.now().getTime()); });
     await new CredentialLifecycle({ home, db, clock, credentials, logger, actor: 'daemon' }).cleanupIfIdle();
   } catch (error) {
     db.close();
@@ -114,24 +121,28 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
     }
     vitals.assertAlive();
   };
-  const triage = new TriageStorage(db, writer, now);
+  const triage = new TriageStorage(db, writer, now, (messageId, rules, at) => actOnMail(db, messageId, rules, at));
   const notifications = new NotificationStorage(db, writer, now, (rules, subject, category) => applyRules(rules, subject, category).mute);
   const http = deps.http ?? createHttpTransport();
   const redactor = deps.redactor ?? createRedactor();
   const channels = createChannelDelivery({
     db, store: notifications, clock, http, credentials, redactor, notifier: deps.notifier, reach, timings: { nativeMs: timings.notifyTimeoutMs, outboundMs: timings.channelTimeoutMs },
   });
+  const egress = new EgressStorage(db, writer, now, 'daemon');
   // The runner's checkpoints belong to the account whose job is running.
   const runnerFor = (accountId: string) => new LlmRunner({
-    store: triage, credentials, createClient: createLlmClient, http, clock,
+    egress, credentials, createClient: createLlmClient, http, clock,
     timings: { attemptMs: timings.llmTimeoutMs, totalMs: timings.llmTotalMs }, checkpoint: (name) => reach(name, accountId),
   });
   const tokens = createTokenSource({ home, db, clock, credentials, http, redactor, logger, actor: 'daemon', checkpoint: (name, accountId) => reach(name, accountId) });
+  const pacers = new GmailPacers(clock);
   const shared = {
     db, writer, mail: new MailStore(db, writer), triage, channels, provider: createImapProvider(deps.timings), tokens,
-    feeds: createFeedProviders({ http, clock, timeoutMs: deps.timings?.socketIdleTimeoutMs ?? REQUEST_TIMEOUT_MS }), analyzer: deps.analyzer ?? createStaticSecurityAnalyzer(),
+    feeds: createFeedProviders({ http, clock, timeoutMs: deps.timings?.socketIdleTimeoutMs ?? REQUEST_TIMEOUT_MS, pacers }), analyzer: deps.analyzer ?? createStaticSecurityAnalyzer(),
     credentials, clock, logger, random: deps.random ?? Math.random, vitals, reach,
     timings: { parseMs: timings.parseTimeoutMs, cycleMs: timings.cycleDeadlineMs },
+    writers: createMailWriters({ credentials, tokens, http, clock, timings: deps.timings ?? {}, pacers }), kenotex: createKenotexItems(kenotexOptions({ kenotexDir: deps.kenotexDir ?? null, redactor, timings: deps.timings ?? {} })),
+    actionTimings: { operationMs: timings.operationTimeoutMs, quarantineMs: timings.quarantineAttemptMs },
   };
 
   const workers = new Map<string, AccountWorker>();
@@ -161,6 +172,9 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
     const report = force || due === null || due <= now().getTime() ? worker.heldBack() ?? await worker.sync() : null;
     try {
       await worker.triage();
+      await worker.write();
+      await worker.act();
+      await worker.searchNotices();
       await worker.notifyAll();
       return report;
     } catch (error) {
@@ -195,7 +209,7 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
       started = true;
       startScheduler({
         clock, logger, vitals, reloadMs: timings.accountReloadMs, reload, track: (task) => { void track(task); },
-        channels, daily: () => sweepBackup(db, home, now()),
+        channels, daily: () => { sweepBackup(db, home, now()); immediate(db, () => deleteOldDrafts(db, now().getTime())); },
       });
     },
     stop() {

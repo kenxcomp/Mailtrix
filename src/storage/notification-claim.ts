@@ -3,10 +3,13 @@ import {
   SEVERITIES, type Category, type NotificationFailureReason, type OAuthProviderKind, type SecurityLevel, type Severity, type SuppressionReason,
 } from '../domain/contracts/enums.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
+import type { NoticeTopic } from '../domain/contracts/writes.ts';
 import { latestDeadline } from '../domain/deadline.ts';
 import type { ChannelConfig } from '../domain/types.ts';
 import { writeAudit } from './audit.ts';
+import { hasOpenRequest } from './approvals.ts';
 import { getChannel, isRouted, recordResult } from './channel-store.ts';
+import type { NoticeFacts } from './notices.ts';
 import { authKey } from './notification-store.ts';
 import { loadRulebook, type StoredRule } from './rulebook.ts';
 import { loadSubject, type StoredSubject } from './subjects.ts';
@@ -17,6 +20,7 @@ interface Common { id: number; key: string; severity: Severity; accountId: strin
 export type ClaimedNotification = Common & (
   | { kind: 'message'; subject: string; fromName: string | null; fromAddress: string | null; summary: string; level: SecurityLevel }
   | { kind: 'storm'; suppressed: number }
+  | ({ kind: 'topic'; topic: NoticeTopic } & NoticeFacts)
   | { kind: 'system'; problem: 'auth_failed' | 'credential_missing'; provider: 'imap' | OAuthProviderKind });
 
 /** `channel` is the setup under which the text is made. */
@@ -58,6 +62,11 @@ export class NotificationStorage {
       };
 
       if (row['kind'] === 'storm') return take({ ...common, kind: 'storm', suppressed: Number(row['suppressed_count']) });
+      if (row['topic'] !== null) {
+        const topic = row['topic'] as NoticeTopic;
+        if (topic === 'approval_waiting' && !hasOpenRequest(this.#db, owner.id, now)) return suppress('obsolete');
+        return take({ ...common, kind: 'topic', topic, ...JSON.parse(String(row['topic_json'])) as NoticeFacts });
+      }
       if (row['kind'] === 'system') {
         const state = this.#db.prepare('SELECT state FROM account_status WHERE account_id = ?').get(owner.id)?.['state'];
         if (common.key !== authKey(owner) + channelId || (state !== 'auth_failed' && state !== 'credential_missing')) return suppress('obsolete');

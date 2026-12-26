@@ -3,6 +3,7 @@ import type { SecurityAnalyzer } from '../domain/ports.ts';
 import type { ParsedMessage, SecuritySignals } from '../domain/types.ts';
 import { attachmentSignals } from './attachments.ts';
 import { linkSignals, registrableDomain } from './links.ts';
+import { threatOf } from './threat.ts';
 
 const AUTH_METHODS = new Set(['spf', 'dkim', 'dmarc']);
 const AUTH_FAILURES = new Set(['fail', 'hardfail', 'softfail']);
@@ -24,7 +25,8 @@ export function createStaticSecurityAnalyzer(): SecurityAnalyzer {
       if (message.unchecked === 'content') found.add('content_unchecked');
       if (message.unchecked === 'attachments') found.add('attachments_unchecked');
       const codes = SIGNAL_CODES.filter((code) => found.has(code));
-      return { level: levelOf(codes), codes, verifiedAuthentication };
+      const level = levelOf(codes);
+      return { level, codes, verifiedAuthentication, threat: threatOf({ level, codes }) };
     },
   };
 }

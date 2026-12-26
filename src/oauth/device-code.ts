@@ -1,10 +1,11 @@
 import { z } from 'zod';
 import type { LoginPrompt } from '../app/login.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
-import { DEVICE_CODE_HOSTS, OAUTH_SCOPES, oauthEndpoints } from '../domain/contracts/oauth.ts';
+import { DEVICE_CODE_HOSTS, oauthEndpoints } from '../domain/contracts/oauth.ts';
 import { MailtrixError } from '../domain/errors.ts';
 import { Secret } from '../domain/secret.ts';
 import { oauthFailure, OAuthRefusal } from './errors.ts';
+import { requestedScopes } from './scopes.ts';
 import { parseJson, postForm, readTokens, requestTokens, type OAuthClient, type OAuthDeps, type TokenAnswer } from './token-endpoint.ts';
 
 const startSchema = z.object({
@@ -15,7 +16,7 @@ const startSchema = z.object({
 /** Shows a code that the user types on any device, and asks until the login is finished. */
 export async function deviceCodeLogin(deps: OAuthDeps, client: OAuthClient, prompt: (prompt: LoginPrompt) => void, signal: AbortSignal | undefined): Promise<TokenAnswer> {
   const { clock, redactor } = deps;
-  const response = await postForm(deps, oauthEndpoints('outlook', client.tenant).deviceCode!, { client_id: client.clientId, scope: OAUTH_SCOPES.outlook.requested }, signal);
+  const response = await postForm(deps, oauthEndpoints('outlook', client.tenant).deviceCode!, { client_id: client.clientId, scope: requestedScopes('outlook', client.policy) }, signal);
   if (response.status !== 200) throw oauthFailure(response, clock.now());
   const start = startSchema.safeParse(parseJson(response.body));
   if (!start.success) throw new MailtrixError('oauth_failed', 'the login service gave an unexpected answer');

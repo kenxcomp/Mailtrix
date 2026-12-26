@@ -75,7 +75,7 @@ test('a mail or login service that asks to wait is understood when its answer br
   const stop = new AbortController();
   const tokens = { get: async () => new Secret('t'), replace: async () => new Secret('t') };
   const api = createApiClient(GMAIL, { http: local, clock, tokens, signal: stop.signal, timeoutMs: 5000 });
-  const client: OAuthClient = { provider: 'gmail', tenant: null, clientId: 'c', clientSecret: null, slot: 's' };
+  const client: OAuthClient = { provider: 'gmail', tenant: null, clientId: 'c', clientSecret: null, slot: 's', policy: 'read_only' };
   const deps = { http: local, clock, redactor: createRedactor() };
   const requests = [() => api.get('https://gmail.googleapis.com/gmail/v1/users/me/profile'), async () => readTokens(deps, client, await requestTokens(deps, client, {}, stop.signal))];
   for (const request of requests) {

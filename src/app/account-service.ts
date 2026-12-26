@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { MailtrixError, notImplemented } from '../domain/errors.ts';
+import { MailtrixError } from '../domain/errors.ts';
 import { assertStorable } from '../credentials/keychain.ts';
 import type { AccountConfig } from '../domain/types.ts';
 import { createImapProvider } from '../providers/imap/provider.ts';
@@ -15,7 +15,10 @@ import { createFeedProviders, REQUEST_TIMEOUT_MS } from './feed-sessions.ts';
 import { addOAuthAccount, reauthorizeAccount } from './oauth-account.ts';
 import { required, type ServiceContext } from './service-context.ts';
 import type { Services } from './services.ts';
+import { setSmtp } from './smtp-settings.ts';
+import { setSpecialFolder } from './special-folders.ts';
 import { validAccount, validMailbox, validPolicy } from './validation.ts';
+import { setWritePolicy } from './write-policy.ts';
 
 const TEST_TIMEOUT_MS = 90_000;
 
@@ -68,9 +71,9 @@ export function accountService(context: ServiceContext): Services['accounts'] {
       });
     },
     writeSettings: (id) => readWriteSettings(db, account(id).id),
-    setWritePolicy: async () => notImplemented('write policies'),
-    setSmtp: async () => notImplemented('SMTP settings'),
-    setFolder: async () => notImplemented('special folders'),
+    setWritePolicy: (id, policy, options) => setWritePolicy(context, id, policy, options),
+    setSmtp: (id, settings) => setSmtp(context, id, settings),
+    setFolder: (id, folder, path) => setSpecialFolder(context, id, folder, path),
     resume(id) {
       immediateBlocking(db, () => {
         account(id);

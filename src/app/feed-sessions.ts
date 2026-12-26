@@ -4,6 +4,7 @@ import type { AccessTokens, Clock, FeedProviderAdapter, HttpTransport } from '..
 import type { Secret } from '../domain/secret.ts';
 import { UnexplainedRefusal } from '../providers/api-client.ts';
 import { createGmailAdapter, readGmailAddress } from '../providers/gmail/adapter.ts';
+import { GmailPacers } from '../providers/gmail/pacing.ts';
 import { createGraphAdapter, readInboxId } from '../providers/graph/adapter.ts';
 
 export const REQUEST_TIMEOUT_MS = 60_000;
@@ -17,10 +18,10 @@ export interface FeedProvider {
   newestFirst: boolean;
 }
 
-/** Keep one set for the life of the process. */
-export function createFeedProviders(deps: { http: HttpTransport; clock: Clock; timeoutMs: number }): Record<OAuthProviderKind, FeedProvider> {
+/** `pacers`: those of the process, if something else asks Gmail as well. */
+export function createFeedProviders({ pacers, ...deps }: { http: HttpTransport; clock: Clock; timeoutMs: number; pacers?: GmailPacers }): Record<OAuthProviderKind, FeedProvider> {
   return {
-    gmail: { adapter: createGmailAdapter(deps), prefix: 'gmail', newestFirst: true },
+    gmail: { adapter: createGmailAdapter({ ...deps, pacers: pacers ?? new GmailPacers(deps.clock) }), prefix: 'gmail', newestFirst: true },
     outlook: { adapter: createGraphAdapter(deps), prefix: 'graph', newestFirst: false },
   };
 }

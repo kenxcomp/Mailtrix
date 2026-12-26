@@ -1,12 +1,12 @@
 import type { OAuthLogin } from '../app/login.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
-import { OAUTH_SCOPES } from '../domain/contracts/oauth.ts';
 import { MailtrixError } from '../domain/errors.ts';
 import { authorizeUrl } from './authorize.ts';
 import { deviceCodeLogin } from './device-code.ts';
 import { OAuthRefusal } from './errors.ts';
 import { receiveCode } from './loopback.ts';
 import { createPkce } from './pkce.ts';
+import { requestedScopes } from './scopes.ts';
 import { readTokens, requestTokens, type OAuthClient, type OAuthDeps, type TokenAnswer } from './token-endpoint.ts';
 
 /** One login of the user, up to the tokens. Checks nothing about them and stores nothing. */
@@ -42,6 +42,6 @@ async function browserLogin(deps: OAuthDeps, client: OAuthClient, address: strin
   deps.redactor.register(code, `${client.slot}:code`);
   return readTokens(deps, client, await requestTokens(deps, client, {
     grant_type: 'authorization_code', code: code.reveal(), redirect_uri: redirectUri, code_verifier: verifier.reveal(),
-    ...(client.provider === 'outlook' ? { scope: OAUTH_SCOPES.outlook.requested } : {}),
+    ...(client.provider === 'outlook' ? { scope: requestedScopes('outlook', client.policy) } : {}),
   }, signal));
 }

@@ -11,7 +11,7 @@ const run = promisify(execFile);
 const COMMAND_TIMEOUT_MS = 10_000;
 const MIN_NODE_MAJOR = 26;
 /** Passed on to the daemon when set. All of them hold paths or modes, never secrets. */
-const PASSED_ON = [ENV.home, ENV.keychain, ENV.notifier];
+const PASSED_ON = [ENV.home, ENV.keychain, ENV.notifier, ENV.kenotexDir];
 
 export function launchAgentPath(env: NodeJS.ProcessEnv): string {
   return join(resolve(env[ENV.launchAgentsDir] || join(homedir(), 'Library', 'LaunchAgents')), `${LAUNCH_AGENT_LABEL}.plist`);

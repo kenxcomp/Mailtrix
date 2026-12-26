@@ -1,0 +1,114 @@
+import { randomUUID } from 'node:crypto';
+import { execute, type Execution } from '../actions/executor.ts';
+import { requestedWork } from '../actions/work.ts';
+import { intactContent, type RequestContent } from '../approval/content.ts';
+import { LIMITS } from '../domain/contracts/limits.ts';
+import { dedupKey, NEEDED_POLICY, policyCovers, type ApprovalRefusal } from '../domain/contracts/writes.ts';
+import { MailtrixError } from '../domain/errors.ts';
+import type { AccountConfig, WriteSettings } from '../domain/types.ts';
+import { getAccount } from '../storage/accounts.ts';
+import { approveRequest, getRequest, type RequestWithStatus, type StoredRequest } from '../storage/approvals.ts';
+import { writeAudit } from '../storage/audit.ts';
+import { kenotexCovers, readKenotexSettings } from '../storage/kenotex-settings.ts';
+import { isTaken, startApproved, type Operation } from '../storage/operations.ts';
+import { immediateWithRetry } from '../storage/transaction.ts';
+import { readWriteSettings } from '../storage/write-settings.ts';
+import { createExecutorPorts } from './action-ports.ts';
+import { toPreview } from './approval-view.ts';
+import { required, type ServiceContext } from './service-context.ts';
+import type { ApprovalPreview, OperationResult } from './write-services.ts';
+
+const REFUSALS: Record<ApprovalRefusal, string> = {
+  not_pending: 'this request was decided already', expired: 'this request has expired', altered: 'this request was changed after it was made',
+  policy: 'the write policy of the account no longer allows this', settings: 'Kenotex was disabled or enabled anew since this request was made',
+  wrong_code: 'that is not the code; nothing was approved',
+};
+export const invalidApproval = (refusal: ApprovalRefusal) => new MailtrixError('approval_invalid', REFUSALS[refusal], { refusal });
+
+interface Decided { op: Operation & { claim: string }; account: AccountConfig; settings: WriteSettings }
+
+/**
+ * The only way to a decision `approved` (plan 3, section 6.4): one id, the complete preview, a typed code. The process that
+ * stores the decision also runs the operation, once.
+ */
+export async function approve(context: ServiceContext, id: string, confirm: (preview: ApprovalPreview) => Promise<string>): Promise<OperationResult> {
+  const { db, now } = context;
+  const { found, content, preview } = await checked<{ found: RequestWithStatus; content: RequestContent; preview: ApprovalPreview }>(context, () => {
+    const found = required(getRequest(db, id, now()), 'request');
+    const content = check(context, found);
+    return typeof content === 'string' ? { refused: content, request: found.request } : { found, content, preview: toPreview(db, found, content) };
+  });
+
+  const typed = (await confirm(preview)).trim().toLowerCase();
+  await context.checkpoint('approval.previewed');
+  const shown = found.request.payload_sha256;
+  if (typed !== shown.slice(0, LIMITS.approvalCodeChars)) return refuse(context, found.request, 'wrong_code');
+
+  const { op, account, settings } = await checked<Decided>(context, () => decide(context, found.request, content));
+  await context.checkpoint('approval.decided');
+  const kenotexRevision = 'revision' in content.content ? content.content.revision : null;
+  const result = await execute(createExecutorPorts(context), { op, generation: account.generation, kenotexRevision, payloadSha256: shown }, requestedWork(content), account, settings);
+  return toResult(result);
+}
+
+/** In the transaction of the decision: every check once more, against the row as it is now. */
+function decide(context: ServiceContext, seen: StoredRequest, content: RequestContent): Decided | Refused {
+  const { db, now } = context;
+  const at = now();
+  const account = required(getAccount(db, seen.account_id), 'account');
+  const current = getRequest(db, seen.id, at);
+  if (!current) return { refused: 'altered', request: seen };
+  const intact = check(context, current);
+  if (typeof intact === 'string') return { refused: intact, request: seen };
+  if (current.request.payload_sha256 !== seen.payload_sha256) return { refused: 'altered', request: seen };
+  const key = (seen.action === 'kenotex_todo' || seen.action === 'kenotex_event') && seen.target_key !== null ? dedupKey.kenotex(seen.action, seen.target_key) : null;
+  if (key !== null && isTaken(db, seen.account_id, key)) throw new MailtrixError('conflict', 'this item was created already, or it is not known whether it was');
+  const claim = randomUUID();
+  approveRequest(db, seen, at);
+  const op = startApproved(db, {
+    accountId: seen.account_id, kind: seen.action, approvalId: seen.id, params: null, messageId: seen.target_message_id, dedupKey: key,
+    draftId: 'draft_id' in content.content ? content.content.draft_id : null, claim, claimedUntil: at + LIMITS.operationClaimMs,
+  }, at);
+  return { op: { ...op, claim }, account, settings: readWriteSettings(db, seen.account_id) };
+}
+
+/** The content if the request can be approved now, else why not. */
+function check({ db }: ServiceContext, { request, status }: RequestWithStatus): RequestContent | ApprovalRefusal {
+  const content = intactContent(request);
+  if (!content) return 'altered';
+  if (status.state === 'expired') return 'expired';
+  if (status.state !== 'pending') return 'not_pending';
+  if (!policyCovers(readWriteSettings(db, request.account_id).policy, NEEDED_POLICY[request.action])) return 'policy';
+  if ('revision' in content.content) {
+    const settings = readKenotexSettings(db);
+    if (settings.revision !== content.content.revision || !kenotexCovers(settings, request.account_id)) return 'settings';
+  }
+  return content;
+}
+
+interface Refused { refused: ApprovalRefusal; request: StoredRequest }
+
+/** A refusal is an answer of the transaction, not an exception, so that its row in the log is stored. */
+async function checked<T extends object>(context: ServiceContext, fn: () => T | Refused): Promise<T> {
+  const result = await immediateWithRetry(context.db, () => {
+    const answer = fn();
+    if ('refused' in answer) auditRefusal(context, answer.request, answer.refused);
+    return answer;
+  });
+  if ('refused' in result) throw invalidApproval(result.refused);
+  return result;
+}
+
+async function refuse(context: ServiceContext, request: StoredRequest, refusal: ApprovalRefusal): Promise<never> {
+  await immediateWithRetry(context.db, () => auditRefusal(context, request, refusal));
+  throw invalidApproval(refusal);
+}
+
+function auditRefusal({ db, now }: ServiceContext, { id, account_id, target_message_id, action }: StoredRequest, refusal: ApprovalRefusal): void {
+  writeAudit(db, { at: now(), actor: 'cli', event: 'approval.refused', accountId: account_id, messageId: target_message_id, approvalId: id, outcome: refusal, detail: { kind: action } });
+}
+
+function toResult({ state, outcome, refusedRecipients, sentCopy }: Execution): OperationResult {
+  if (state === 'pending' || state === 'running' || outcome === null) throw new MailtrixError('protocol_error', 'the operation has no end');
+  return { state, outcome, refusedRecipients, sentCopy };
+}

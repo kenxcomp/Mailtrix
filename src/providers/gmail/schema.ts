@@ -3,7 +3,7 @@ import { z } from 'zod';
 const id = z.string().min(1);
 
 export const profile = z.object({ emailAddress: id, historyId: id });
-export const labelList = z.object({ labels: z.array(z.object({ id, name: z.string() })).default([]) });
+export const labelList = z.object({ labels: z.array(z.object({ id, name: z.string(), type: z.string().optional() })).default([]) });
 export const messageList = z.object({ messages: z.array(z.object({ id })).default([]), nextPageToken: id.optional() });
 
 const named = z.array(z.object({ id })).default([]);

@@ -5,21 +5,26 @@ import { pathToFileURL } from 'node:url';
 import { LIMITS } from '../domain/contracts/limits.ts';
 import { HOME_FILES } from '../domain/contracts/settings.ts';
 
-const pathOf = (home: string) => join(home, HOME_FILES.upgradeBackup);
+/** By the schema version that the backup holds. Both can exist, and everything here treats them alike. */
+const FILES = { 1: HOME_FILES.upgradeBackup, 2: HOME_FILES.upgradeBackupV2 } as const;
+export type BackupVersion = keyof typeof FILES;
+export const hasBackup = (version: number): version is BackupVersion => version in FILES;
+const pathOf = (home: string, version: BackupVersion) => join(home, FILES[version]);
+const existing = (home: string) => Object.values(FILES).map((name) => join(home, name)).filter((path) => existsSync(path));
 
 /**
  * Copies the last committed state. The caller holds the daemon lock and SQLite's write lock, so nothing can be committed
  * between this copy and the upgrade. A copy that is cut off keeps its temporary name, and the next upgrade replaces it.
  */
-export function writeBackup(home: string): void {
-  const temporary = `${pathOf(home)}.tmp`;
+export function writeBackup(home: string, version: BackupVersion): void {
+  const temporary = `${pathOf(home, version)}.tmp`;
   rmSync(temporary, { force: true });
   // VACUUM INTO accepts an empty file and keeps its mode.
   closeSync(openSync(temporary, 'wx', 0o600));
   const source = new DatabaseSync(join(home, HOME_FILES.database), { readOnly: true });
   try { source.prepare('VACUUM INTO ?').run(temporary); } finally { source.close(); }
   sync(temporary);
-  renameSync(temporary, pathOf(home));
+  renameSync(temporary, pathOf(home, version));
   sync(home);
 }
 
@@ -28,14 +33,17 @@ function sync(path: string): void {
   try { fsyncSync(fd); } finally { closeSync(fd); }
 }
 
-/** When the backup was written, or null without one. */
-export function backupDate(home: string): Date | null {
-  return statSync(pathOf(home), { throwIfNoEntry: false })?.mtime ?? null;
+/** Every backup of this home and when it was written. */
+export function listBackups(home: string): { version: BackupVersion; written: Date }[] {
+  return ([1, 2] as const).flatMap((version) => {
+    const written = statSync(pathOf(home, version), { throwIfNoEntry: false })?.mtime;
+    return written ? [{ version, written }] : [];
+  });
 }
 
 /** Null if the backup cannot be read. It then counts as holding every account: privacy goes before a damaged copy. */
-function contents(home: string): { accounts: string[]; lastAudit: number } | null {
-  const location = pathToFileURL(pathOf(home));
+function contents(path: string): { accounts: string[]; lastAudit: number } | null {
+  const location = pathToFileURL(path);
   // Leaves no WAL file next to the backup, also after someone opened it.
   location.searchParams.set('immutable', '1');
   let db: DatabaseSync | null = null;
@@ -52,23 +60,24 @@ function contents(home: string): { accounts: string[]; lastAudit: number } | nul
   }
 }
 
-/** Deletes the backup if it holds mail of the account. For the moment before the account itself goes. */
+/** Deletes each backup that holds mail of the account. For the moment before the account itself goes. */
 export function deleteBackupOf(home: string, accountId: string): boolean {
-  if (!existsSync(pathOf(home))) return false;
-  if (contents(home)?.accounts.includes(accountId) === false) return false;
-  rmSync(pathOf(home), { force: true });
-  return true;
+  const holding = existing(home).filter((path) => contents(path)?.accounts.includes(accountId) !== false);
+  for (const path of holding) rmSync(path, { force: true });
+  return holding.length > 0;
 }
 
 /**
- * Deletes a backup that is too old, or that holds an account removed since. A Phase 1 command that was already running
- * during the upgrade can remove an account without knowing the backup. The audit log tells, also if the id is in use again.
+ * Deletes each backup that is too old, or that holds an account removed since. A command of the previous version that was
+ * already running during the upgrade can remove an account without knowing the backup. The audit log tells, also if the
+ * id is in use again.
  */
 export function sweepBackup(db: DatabaseSync, home: string, now?: Date): void {
-  const written = backupDate(home);
-  if (written === null) return;
-  const expired = now !== undefined && now.getTime() - written.getTime() >= LIMITS.backupKeepMs;
-  if (expired || removedSince(db, contents(home))) rmSync(pathOf(home), { force: true });
+  for (const path of existing(home)) {
+    const written = statSync(path, { throwIfNoEntry: false })?.mtime;
+    const expired = written !== undefined && now !== undefined && now.getTime() - written.getTime() >= LIMITS.backupKeepMs;
+    if (expired || removedSince(db, contents(path))) rmSync(path, { force: true });
+  }
 }
 
 function removedSince(db: DatabaseSync, backup: ReturnType<typeof contents>): boolean {

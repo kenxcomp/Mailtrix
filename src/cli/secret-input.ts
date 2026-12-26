@@ -2,12 +2,13 @@ import { createInterface } from 'node:readline';
 import { Writable } from 'node:stream';
 import { Secret } from '../domain/secret.ts';
 import { usage } from './args.ts';
+import { fitToWidth } from './width.ts';
 
-const MAX_STDIN_BYTES = 64 * 1024;
+const MAX_SECRET_BYTES = 64 * 1024;
 
 /** Reads a secret from stdin when asked to, otherwise from a hidden prompt. */
 export async function readSecret(fromStdin: boolean, prompt: string, stdinOption: string): Promise<Secret> {
-  const value = fromStdin ? await readAll() : await ask(prompt, { hidden: true, alternative: stdinOption });
+  const value = fromStdin ? await readStdin('the secret', MAX_SECRET_BYTES) : await ask(prompt, { hidden: true, alternative: stdinOption });
   if (value === '') throw usage('the secret is empty');
   return new Secret(value);
 }
@@ -22,19 +23,30 @@ export async function confirm(question: string, yesOption: string): Promise<bool
   return /^y(es)?$/i.test((await ask(`${question} [y/N] `, { hidden: false, alternative: yesOption })).trim());
 }
 
-async function readAll(): Promise<string> {
+/** All of standard input without one line end. `what` names it in errors, which never repeat it. */
+export async function readStdin(what: string, maxBytes: number): Promise<string> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of process.stdin as AsyncIterable<Buffer>) {
     size += chunk.length;
-    if (size > MAX_STDIN_BYTES) throw usage('the secret is too long');
+    if (size > maxBytes) throw usage(`${what} is too long`);
     chunks.push(chunk);
   }
   try {
     return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks)).replace(/\r?\n$/, '');
   } catch {
-    throw usage('the secret is not valid UTF-8');
+    throw usage(`${what} is not valid UTF-8`);
   }
+}
+
+/** Shows `text` and returns what the person types. Both streams must lead to the terminal, so that nobody else can answer, or hide what is asked. */
+export async function askAtTerminal(text: string): Promise<string> {
+  assertTerminal();
+  return ask(fitToWidth(text, process.stderr.columns), { hidden: false, alternative: 'nothing else' });
+}
+
+export function assertTerminal(): void {
+  if (!process.stdin.isTTY || !process.stderr.isTTY) throw usage('this needs a terminal for standard input and standard error; there is no option that skips it');
 }
 
 function ask(prompt: string, { hidden, alternative }: { hidden: boolean; alternative: string }): Promise<string> {

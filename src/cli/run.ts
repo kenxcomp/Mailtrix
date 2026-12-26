@@ -3,9 +3,13 @@ import { packageVersion } from '../app/version.ts';
 import { CLI_USAGE } from '../domain/contracts/cli.ts';
 import { Args, usage } from './args.ts';
 import { accountCommands } from './commands/account.ts';
+import { accountWriteCommands } from './commands/account-writes.ts';
+import { approvalCommands } from './commands/approval.ts';
 import { channelCommands } from './commands/channel.ts';
 import { daemonCommands } from './commands/daemon.ts';
 import { doctorCommand } from './commands/doctor.ts';
+import { draftCommands } from './commands/draft.ts';
+import { kenotexCommands } from './commands/kenotex.ts';
 import { llmCommands } from './commands/llm.ts';
 import { readCommands } from './commands/read.ts';
 import { rulebookCommands } from './commands/rulebook.ts';
@@ -14,7 +18,8 @@ import { CommandContext, type Command } from './context.ts';
 import { exitCodeOf } from './exit-code.ts';
 
 const COMMANDS: Readonly<Record<string, Command>> = {
-  ...accountCommands, ...llmCommands, ...rulebookCommands, ...channelCommands, ...sectionCommands, ...readCommands, ...daemonCommands, doctor: doctorCommand,
+  ...accountCommands, ...llmCommands, ...rulebookCommands, ...channelCommands, ...sectionCommands, ...readCommands, ...daemonCommands,
+  ...accountWriteCommands, ...draftCommands, ...approvalCommands, ...kenotexCommands, doctor: doctorCommand,
 };
 const LONGEST_NAME = 3;
 

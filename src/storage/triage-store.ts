@@ -1,23 +1,20 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { EgressPolicy } from '../domain/contracts/enums.ts';
-import type { LlmRequest, TriageDecision } from '../domain/types.ts';
-import { localDay } from '../digest/catalog.ts';
-import { getProfile } from './accounts.ts';
-import { writeAudit } from './audit.ts';
+import type { TriageDecision } from '../domain/types.ts';
 import { insertMessageNotifications } from './notification-store.ts';
 import { loadRulebook, type StoredRule } from './rulebook.ts';
 import { loadSubject } from './subjects.ts';
 import type { Owner, Writer } from './writer.ts';
 
-type EgressState = { policy: EgressPolicy; profile: ReturnType<typeof getProfile>; preferences: string[] };
-type EgressPlan = { kind: 'refuse'; why: 'denied' | 'changed' } | { kind: 'send'; request: LlmRequest; audit: Record<string, string | number> };
+/** What new mail sets off besides its notification, in the transaction of its triage result. True if an alert will follow instead of the notification. */
+type ActOnMail = (messageId: number, rules: StoredRule[], now: number) => boolean;
 
 export class TriageStorage {
   readonly #db: DatabaseSync;
   readonly #writer: Writer;
   readonly #now: () => Date;
-  constructor(db: DatabaseSync, writer: Writer, now: () => Date) {
-    this.#db = db; this.#writer = writer; this.#now = now;
+  readonly #act: ActOnMail;
+  constructor(db: DatabaseSync, writer: Writer, now: () => Date, act: ActOnMail) {
+    this.#db = db; this.#writer = writer; this.#now = now; this.#act = act;
   }
 
   claim(owner: Owner) {
@@ -55,31 +52,9 @@ export class TriageStorage {
         messageId, decision.engine, decision.category, decision.severity, decision.summary, decision.reason, decision.fallbackReason, version, profileId, now,
       );
       this.#db.prepare("UPDATE triage_jobs SET state = 'done' WHERE message_id = ?").run(messageId);
+      const isLive = this.#db.prepare("SELECT 1 FROM messages WHERE id = ? AND origin = 'live'").get(messageId) !== undefined;
+      if (isLive && this.#act(messageId, rules, now)) return;
       insertMessageNotifications(this.#db, { messageId, severity: decision.severity, muted: decision.mute, stormExempt: decision.stormExempt, now });
-    });
-  }
-
-  egressState(accountId: string): EgressState {
-    const row = this.#db.prepare('SELECT egress_policy, llm_profile_id FROM accounts WHERE id = ?').get(accountId);
-    const profileId = (row?.['llm_profile_id'] ?? null) as string | null;
-    return {
-      policy: (row?.['egress_policy'] ?? 'local_only') as EgressPolicy, profile: profileId === null ? null : getProfile(this.#db, profileId),
-      preferences: this.#db.prepare('SELECT text FROM preferences ORDER BY id').all().map((r) => String(r['text'])),
-    };
-  }
-
-  authorize(owner: Owner, plan: (state: EgressState) => EgressPlan): Promise<{ kind: 'send'; request: LlmRequest } | { kind: 'refuse'; why: 'denied' | 'changed' | 'limit' }> {
-    return this.#writer.run(owner, () => {
-      const state = this.egressState(owner.id);
-      const result = plan(state);
-      if (result.kind === 'refuse') return result;
-      const profile = state.profile!;
-      const now = this.#now();
-      const counted = this.#db.prepare(`INSERT INTO llm_usage (day, account_id, profile_id, calls) VALUES (?, ?, ?, 1)
-        ON CONFLICT (day, account_id, profile_id) DO UPDATE SET calls = calls + 1 WHERE calls < ?`).run(localDay(now), owner.id, profile.id, profile.dailyLimit);
-      if (counted.changes === 0) return { kind: 'refuse', why: 'limit' };
-      writeAudit(this.#db, { at: now.getTime(), actor: 'daemon', event: 'llm.request', accountId: owner.id, detail: result.audit });
-      return { kind: 'send', request: result.request };
     });
   }
 }

@@ -2,18 +2,20 @@ import { z } from 'zod';
 import type { Redactor } from '../credentials/redactor.ts';
 import type { OAuthProviderKind } from '../domain/contracts/enums.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
-import { OAUTH_SCOPES, oauthEndpoints } from '../domain/contracts/oauth.ts';
+import { oauthEndpoints } from '../domain/contracts/oauth.ts';
+import type { WritePolicy } from '../domain/contracts/writes.ts';
 import { MailtrixError } from '../domain/errors.ts';
 import type { Clock, HttpResponse, HttpTransport } from '../domain/ports.ts';
 import { Secret } from '../domain/secret.ts';
 import { ask } from '../providers/ask.ts';
 import { oauthFailure } from './errors.ts';
+import { requestedScopes } from './scopes.ts';
 
 const REQUEST_TIMEOUT_MS = 30_000;
 
 export interface OAuthDeps { http: HttpTransport; clock: Clock; redactor: Redactor }
-/** The app registration a request speaks for. `slot` names the account's secrets in the redactor. */
-export interface OAuthClient { provider: OAuthProviderKind; tenant: string | null; clientId: string; clientSecret: Secret | null; slot: string }
+/** The app registration a request speaks for, and the policy whose scopes it asks for. `slot` names the account's secrets in the redactor. */
+export interface OAuthClient { provider: OAuthProviderKind; tenant: string | null; clientId: string; clientSecret: Secret | null; slot: string; policy: WritePolicy }
 
 export interface TokenAnswer {
   accessToken: Secret; refreshToken: Secret | null; expiresAt: number;
@@ -45,7 +47,7 @@ export function requestTokens(deps: OAuthDeps, client: OAuthClient, grant: Recor
 }
 
 export const refreshGrant = (client: OAuthClient, refreshToken: Secret): Record<string, string> => ({
-  grant_type: 'refresh_token', refresh_token: refreshToken.reveal(), ...(client.provider === 'outlook' ? { scope: OAUTH_SCOPES.outlook.requested } : {}),
+  grant_type: 'refresh_token', refresh_token: refreshToken.reveal(), ...(client.provider === 'outlook' ? { scope: requestedScopes('outlook', client.policy) } : {}),
 });
 
 /** Throws `OAuthRefusal` for a definite refusal and a retryable error otherwise. */

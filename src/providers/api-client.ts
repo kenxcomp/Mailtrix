@@ -82,7 +82,8 @@ export function createApiClient(vendor: ApiVendor, { http, clock, tokens, signal
   };
 }
 
-function failureOf(vendor: ApiVendor, response: HttpResponse, now: Date): MailtrixError {
+/** What a complete answer other than 2xx means. */
+export function failureOf(vendor: ApiVendor, response: HttpResponse, now: Date): MailtrixError {
   const { status } = response;
   const wait = retryAfterMs(response.headers['retry-after'], now);
   const details = wait === null ? {} : { retryAfterMs: wait };

@@ -150,7 +150,7 @@ test('the LaunchAgent file', async (t) => {
     const plist = JSON.parse(execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', file], { encoding: 'utf8' }));
     assert.deepEqual([plist.Label, plist.RunAtLoad, plist.KeepAlive, plist.ThrottleInterval], ['com.mailtrix.daemon', true, { SuccessfulExit: false }, 30]);
     assert.deepEqual(plist.ProgramArguments.slice(1), [CLI_ENTRY, 'daemon', 'run']);
-    assert.deepEqual(Object.keys(plist.EnvironmentVariables).sort(), ['MAILTRIX_HOME', 'MAILTRIX_KEYCHAIN', 'MAILTRIX_NOTIFIER']);
+    assert.deepEqual(Object.keys(plist.EnvironmentVariables).sort(), ['MAILTRIX_HOME', 'MAILTRIX_KENOTEX_DIR', 'MAILTRIX_KEYCHAIN', 'MAILTRIX_NOTIFIER']);
   }
   const doctor = JSON.parse((await runCli(env, ['doctor', '--json'])).stdout) as { checks: { name: string; ok: boolean }[] };
   assert.equal(doctor.checks.find((c) => c.name === 'launch agent')?.ok, true);

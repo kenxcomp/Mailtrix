@@ -7,7 +7,7 @@ import { setRefState } from '../storage/credential-refs.ts';
 import { required, type ServiceContext } from './service-context.ts';
 
 /**
- * The backup goes first. A crash in between costs the way back to Phase 1, but the mail of a removed account never
+ * The backup goes first. A crash in between costs the way back to the earlier version, but the mail of a removed account never
  * stays behind in a copy.
  */
 export async function removeAccount({ db, home, lifecycle, now }: ServiceContext, id: string): Promise<void> {

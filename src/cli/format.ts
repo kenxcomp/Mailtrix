@@ -11,6 +11,9 @@ export function plain(wrapped: string | null): string {
   return wrapped === null ? '' : singleLine(unwrap(wrapped as WrappedText), MAX_LINE);
 }
 
+/** The same for a text that is not wrapped, such as the name of a folder. */
+export const plainLine = (text: string): string => singleLine(text, MAX_LINE);
+
 export function time(at: number): string {
   const date = new Date(at);
   const two = (n: number) => String(n).padStart(2, '0');

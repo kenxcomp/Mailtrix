@@ -1,7 +1,7 @@
 import type { Clock, Logger } from '../domain/ports.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
 import { MailtrixError } from '../domain/errors.ts';
-import type { AccountWorker } from './account-worker.ts';
+import type { AccountWorker, Followup } from './account-worker.ts';
 import type { ChannelDelivery } from './channel-worker.ts';
 import type { Vitals } from './vitals.ts';
 
@@ -40,16 +40,15 @@ class Bell {
 
 /** What runs for one worker. A channel stays listed until its loop has ended, so it never has two. */
 interface Loops {
-  sync: Bell;
+  bells: Record<Exclude<Followup, 'notify'>, Bell>;
   /** The sync loop waits without a limit, because only the user could make the account work again. */
   parked: boolean;
-  triage: Bell;
   channels: Map<string, { bell: Bell; gone: AbortController }>;
 }
 
 /**
- * Loops per account: one for sync, one for triage and one for each channel. A slow model or a hanging webhook therefore
- * delays neither the mailbox nor another account. One supervisor watches for changed accounts and channels and for a
+ * Loops per account: one each for sync, triage, drafts, operations and the search for notices, and one for each channel.
+ * A slow model, change or webhook therefore delays neither the mailbox nor another account. One supervisor watches for changed accounts and channels and for a
  * wake from sleep.
  */
 export function startScheduler(deps: SchedulerDeps): void {
@@ -57,10 +56,11 @@ export function startScheduler(deps: SchedulerDeps): void {
   const now = () => deps.clock.now().getTime();
 
   const begin = (worker: AccountWorker) => {
-    const loops: Loops = { sync: new Bell(), parked: false, triage: new Bell(), channels: new Map() };
+    const bells = { sync: new Bell(), triage: new Bell(), write: new Bell(), act: new Bell(), search: new Bell() };
+    const loops: Loops = { bells, parked: false, channels: new Map() };
     running.set(worker, loops);
     worker.onFollowup = (work) => {
-      if (work === 'triage') loops.triage.ring();
+      if (work !== 'notify') bells[work].ring();
       else for (const { bell } of loops.channels.values()) bell.ring();
     };
     const loop = (name: string, body: () => Promise<void>) => deps.track(runLoop(deps, worker, name, worker.stopping, body));
@@ -69,11 +69,19 @@ export function startScheduler(deps: SchedulerDeps): void {
       const due = worker.dueAt();
       if (due !== null && due <= now()) { await worker.sync(); return; }
       loops.parked = due === null;
-      await loops.sync.wait(deps.clock, due === null ? null : due - now(), worker.stopping);
+      await bells.sync.wait(deps.clock, due === null ? null : due - now(), worker.stopping);
       loops.parked = false;
     });
     // As the loops of the channels, it starts with work that an earlier process left behind.
-    loop('triage', async () => { await worker.triage(); await loops.triage.wait(deps.clock, null, worker.stopping); });
+    loop('triage', async () => { await worker.triage(); await bells.triage.wait(deps.clock, null, worker.stopping); });
+    // Commands and the MCP server leave work in the database without a word, so these look again now and then.
+    loop('drafts', async () => { await worker.write(); await bells.write.wait(deps.clock, deps.reloadMs, worker.stopping); });
+    loop('actions', async () => {
+      await worker.act();
+      const due = worker.nextOperationAt();
+      await bells.act.wait(deps.clock, Math.min(deps.reloadMs, due === null ? Infinity : due - now()), worker.stopping);
+    });
+    loop('notices', async () => { await worker.searchNotices(); await bells.search.wait(deps.clock, deps.reloadMs, worker.stopping); });
   };
 
   /** Brings the loops of one worker in line with the enabled channels. */
@@ -96,8 +104,8 @@ export function startScheduler(deps: SchedulerDeps): void {
 
   /** Another process may have repaired the login. That keeps the generation, so no new worker starts. */
   const unpark = (worker: AccountWorker) => {
-    const { parked, sync } = running.get(worker)!;
-    if (parked && worker.dueAt() !== null) sync.ring();
+    const { parked, bells } = running.get(worker)!;
+    if (parked && worker.dueAt() !== null) bells.sync.ring();
   };
 
   const wake = async (worker: AccountWorker) => {
@@ -107,7 +115,7 @@ export function startScheduler(deps: SchedulerDeps): void {
       // The account keeps its backoff, which ends by itself.
       if (!worker.stopping.aborted) logFailure(deps.logger, 'wake', error, worker.owner.id);
     }
-    running.get(worker)?.sync.ring();
+    running.get(worker)?.bells.sync.ring();
   };
 
   const supervise = async () => {

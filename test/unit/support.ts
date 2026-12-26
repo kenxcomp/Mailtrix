@@ -5,10 +5,13 @@ import { createEngine, type EngineDeps } from '../../src/app/engine.ts';
 import { createServices } from '../../src/app/services.ts';
 import { Secret } from '../../src/domain/secret.ts';
 import { IS_VISIBLE } from '../../src/storage/visibility.ts';
+import { selfSignedCert } from '../support/certs.ts';
 import { FakeGmail } from '../support/fake-gmail.ts';
 import { FakeGraph } from '../support/fake-graph.ts';
+import { FakeImapServer, type FakeImapOptions } from '../support/fake-imap.ts';
 import { FakeOAuth } from '../support/fake-oauth.ts';
 import { FakeClock, MemoryCredentialStore, RecordingNotifier } from '../support/fakes.ts';
+import { mail, type MailOptions } from '../support/mail.ts';
 import { tempDir } from '../support/system.ts';
 import { VendorNet } from '../support/vendor-net.ts';
 
@@ -33,6 +36,19 @@ export function testHome(t: TestContext) {
     visible: () => rows(`SELECT subject FROM messages m WHERE ${IS_VISIBLE} ORDER BY m.received_at, m.id`),
     status: (id = 'a') => rows(`SELECT state, coalesce(error_code, '-') FROM account_status WHERE account_id = '${id}'`)[0],
   };
+}
+
+const cert = selfSignedCert();
+
+/** An IMAP account `a` of me@corp.test. `receive` puts a mail on the server. */
+export async function imapHome(t: TestContext, options: Partial<FakeImapOptions> = {}, mailboxes = ['INBOX']) {
+  const f = testHome(t);
+  const server = await FakeImapServer.start({ security: 'tls', ...cert, ...options });
+  t.after(() => server.stop());
+  await f.services.accounts.add({
+    id: 'a', address: 'me@corp.test', host: server.host, port: server.port, tlsMode: 'tls', username: server.user, trustedCertPem: cert.cert, mailboxes,
+  }, new Secret(server.password));
+  return { ...f, server, cert, receive: (message: MailOptions, mailbox = 'INBOX') => server.mailbox(mailbox).append(mail(message), { internalDate: f.clock.now() }) };
 }
 
 export async function gmailHome(t: TestContext, mailboxes = ['INBOX']) {

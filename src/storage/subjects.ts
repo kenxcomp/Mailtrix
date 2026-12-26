@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Priority, Severity } from '../domain/contracts/enums.ts';
 import type { SecuritySignals } from '../domain/types.ts';
+import { readSignals } from '../security/threat.ts';
 import { threadFacts } from './thread-facts.ts';
 
 /** Everything the rule engine and the prompt read, for one message. */
@@ -24,7 +25,7 @@ export function loadSubject(db: DatabaseSync, messageId: number): StoredSubject 
     accountId: String(row['account_id']), accountAddress: String(row['account_address']), subject: String(row['subject']),
     fromName: row['from_name'] as string | null, fromAddress: row['from_address'] as string | null, to: JSON.parse(String(row['to_json'])) as string[],
     bodyText: String(row['body_text']), bodyMain: String(row['body_main']), isBulk: row['is_bulk'] === 1, hasAttachment: row['has_attachment'] === 1,
-    security: JSON.parse(String(row['security_json'])) as SecuritySignals,
+    security: readSignals(String(row['security_json'])),
     priority: row['priority'] as Priority | null, listKey: row['list_key'] as string | null, threadSeverity: thread.severity, threadFlagged: thread.flagged,
   };
 }

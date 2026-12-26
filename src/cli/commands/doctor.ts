@@ -12,13 +12,14 @@ import { EXIT_CODES } from '../../domain/contracts/enums.ts';
 import { LIMITS } from '../../domain/contracts/limits.ts';
 import { HOME_FILES } from '../../domain/contracts/settings.ts';
 import { getStatus, listAccounts, listProfiles } from '../../storage/accounts.ts';
-import { backupDate } from '../../storage/backup.ts';
+import { listBackups } from '../../storage/backup.ts';
 import { lastResult, listChannels } from '../../storage/channel-store.ts';
 import { inspectDatabase } from '../../storage/database.ts';
 import type { Command, CommandContext } from '../context.ts';
 import { time } from '../format.ts';
+import { checkWriting } from './doctor-writes.ts';
 
-interface Check { name: string; ok: boolean; detail: string }
+export interface Check { name: string; ok: boolean; detail: string }
 
 /** Looks at everything and changes nothing. A home that does not exist yet is not an error. */
 export const doctorCommand: Command = {
@@ -30,7 +31,7 @@ export const doctorCommand: Command = {
       let db: DatabaseSync | null = null;
       try {
         db = inspectDatabase(home);
-        checks.push({ name: 'database', ok: true, detail: 'schema is up to date' }, await checkKeychain(context, db), ...checkChannels(db));
+        checks.push({ name: 'database', ok: true, detail: 'schema is up to date' }, await checkKeychain(context, db), ...checkChannels(db), ...checkWriting(db, Date.now()));
         accounts.push(...checkAccounts(db));
       } catch (error) {
         checks.push({ name: 'database', ok: false, detail: describe(error) });
@@ -91,8 +92,8 @@ function checkChannels(db: DatabaseSync): Check[] {
 }
 
 function checkBackup(home: string): Check {
-  const written = backupDate(home);
-  return { name: 'backup', ok: true, detail: written === null ? 'none' : `from before the upgrade, written ${time(written.getTime())}, kept until ${time(written.getTime() + LIMITS.backupKeepMs)}` };
+  const all = listBackups(home).map(({ version, written }) => `of version ${version} from before the upgrade, written ${time(written.getTime())}, kept until ${time(written.getTime() + LIMITS.backupKeepMs)}`);
+  return { name: 'backup', ok: true, detail: all.join('; ') || 'none' };
 }
 
 function checkAccounts(db: DatabaseSync): Check[] {

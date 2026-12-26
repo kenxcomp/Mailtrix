@@ -17,6 +17,7 @@ import { IS_UNREAD, IS_VISIBLE } from '../storage/visibility.ts';
 import { applyRules, decide } from '../triage/rule-engine.ts';
 import { decodeCursor, page } from './read/cursor.ts';
 import { Filter } from './read/filter.ts';
+import { validInput } from './read/input.ts';
 import { MESSAGE_COLUMNS, MESSAGE_TABLES, NEWEST_FIRST, toMessageRow, wrapNullable, type SqlRow } from './read/rows.ts';
 import { addSearch, addSender } from './read/search.ts';
 import { readThread } from './read/thread.ts';
@@ -128,7 +129,7 @@ export function createQueries(db: DatabaseSync, options: { accounts?: string[]; 
       const { version, rules, preferences } = loadRulebook(db);
       return {
         version,
-        rules: rules.filter(({ match }) => !allowed || match.account_id === undefined || allowed.has(match.account_id)).map((rule) => ({ ...rule, id: String(rule.id) })),
+        rules: rules.filter(({ match }) => !allowed || match.account_id === undefined || allowed.has(match.account_id)).map(({ authorization: _, ...rule }) => ({ ...rule, id: String(rule.id) })),
         preferences: preferences.map(({ id, text }) => ({ id: String(id), text })),
       };
     },
@@ -186,17 +187,10 @@ export function createQueries(db: DatabaseSync, options: { accounts?: string[]; 
   };
 
   const checked = <T extends ToolName>(name: T) => (input: ToolInput<T>): ToolResult<T> => {
-    const parsed = TOOL_SCHEMAS[name].input.safeParse(input);
-    if (!parsed.success) throw new MailtrixError('invalid_input', describe(parsed.error.issues[0]));
-    return readTransaction(db, () => list[name](parsed.data as ToolInput<T>));
+    const valid = validInput(TOOL_SCHEMAS[name].input, input) as ToolInput<T>;
+    return readTransaction(db, () => list[name](valid));
   };
   return Object.fromEntries(Object.keys(list).map((name) => [name, checked(name as ToolName)])) as Queries;
-}
-
-/** Names the field but never repeats its value. */
-function describe(issue: { code: string; path: PropertyKey[] } | undefined): string {
-  if (issue?.code === 'unrecognized_keys') return 'unknown input field';
-  return issue && issue.path.length > 0 ? `invalid value for ${issue.path.map(String).join('.')}` : 'invalid input';
 }
 
 /** Anything but a row id names nothing. */

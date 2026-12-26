@@ -66,7 +66,7 @@ export function newImapAccount(args: Args): NewAccount {
   };
 }
 
-function readCertificate(path: string): string {
+export function readCertificate(path: string): string {
   try {
     if (statSync(path).size <= MAX_CERT_BYTES) return readFileSync(path, 'utf8');
   } catch { /* Reported below. */ }

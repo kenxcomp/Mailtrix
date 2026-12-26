@@ -17,12 +17,12 @@ export function insertMessage(db: DatabaseSync, accountId: string, message: NewM
   const threadId = resolveThread(db, accountId, message);
   const id = Number(db.prepare(`INSERT INTO messages (account_id, content_key, thread_id, message_id_header, subject, from_name, from_address,
       to_json, cc_json, sent_at, received_at, size, body_text, body_main, parse_status, origin, is_bulk, security_json,
-      provider_thread_id, priority)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      provider_thread_id, priority, reply_to_address, references_json)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
     accountId, message.contentKey, threadId, parsed.messageIdHeader, parsed.subject, parsed.fromName, parsed.fromAddress,
     JSON.stringify(parsed.to), JSON.stringify(parsed.cc), parsed.sentAt?.getTime() ?? null, message.receivedAt, message.size,
     parsed.bodyText, parsed.bodyMain, parsed.status, message.origin, parsed.isBulk ? 1 : 0, JSON.stringify(message.security),
-    message.providerThread?.id ?? null, parsed.priority,
+    message.providerThread?.id ?? null, parsed.priority, parsed.replyToAddress, JSON.stringify(parsed.references),
   ).lastInsertRowid);
   const reference = db.prepare('INSERT OR IGNORE INTO message_refs (account_id, ref, message_id) VALUES (?, ?, ?)');
   for (const ref of parsed.references) reference.run(accountId, ref, id);
