@@ -1,21 +1,22 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { inspect } from 'node:util';
 import test, { type TestContext } from 'node:test';
 import { simpleParser } from 'mailparser';
-import { MockHttpServer } from '../support/fakes.ts';
+import { FakeClock, MockHttpServer } from '../support/fakes.ts';
 import { answer } from './harness.ts';
 import { writeMcp } from './write-mcp-harness.ts';
 import { mail } from '../support/mail.ts';
 import { vendorRig } from './vendor-harness.ts';
 import { bounded, code, outgoing } from './write-harness.ts';
 
-async function setup(t: TestContext, provider: 'gmail' | 'outlook') {
-  const r = vendorRig(t, { timings: { operationTimeoutMs: 2_000, socketIdleTimeoutMs: 500 } });
+async function setup(t: TestContext, provider: 'gmail' | 'outlook', logger?: { log: (...args: unknown[]) => void }) {
+  const r = vendorRig(t, { timings: { operationTimeoutMs: 2_000, socketIdleTimeoutMs: 500 }, ...(logger && { logger, clock: new FakeClock(Date.now()) }) });
   const { api, oauth } = await (provider === 'gmail' ? r.gmail() : r.graph());
   await r.add(oauth, api.address);
   const first = api.deliver(mail({ subject: 'Thread subject', to: api.address, messageId: '<original@example.test>' }));
-  const engine = await r.engine();
+  const engine = await r.engine(logger ? { logger } : {});
   assert.ok((await engine.runOnce({ force: true })).accounts[0]?.ok);
   const id = String(r.rows("SELECT id FROM messages WHERE subject = 'Thread subject'")[0]?.id);
   assert.notEqual(id, 'undefined');
@@ -176,7 +177,8 @@ test('APPR-04 expiry during a paused refresh prevents the write after authorizat
 test('SEC-10 Gmail and Graph echoed access tokens stay out of draft prompts, MCP, audit and files', bounded, async (t) => {
   for (const provider of ['gmail', 'outlook'] as const) {
     await t.test(provider, bounded, async (sub) => {
-      const r = await setup(sub, provider);
+      const logs: unknown[] = [];
+      const r = await setup(sub, provider, { log: (...args: unknown[]) => { logs.push(args); } });
       const smtpEndpoint = provider === 'gmail' ? '/messages/send' : '/sendMail';
       let authorization = '';
       r.api.host.intercept = ({ url, headers }) => {
@@ -191,9 +193,17 @@ test('SEC-10 Gmail and Graph echoed access tokens stay out of draft prompts, MCP
       r.services.llm.assign(provider, 'secret-scan');
       const draft = await r.services.drafts.create({ accountId: provider, kind: 'reply', messageId: r.id, intent: 'Write an acknowledgment', includeQuote: false });
       const receipt = r.services.drafts.send(draft.id);
-      const outcome = await r.approve(receipt.approvalId);
+      const outcome = await r.approve(receipt.approvalId).catch((error: unknown) => {
+        for (const secret of r.oauth.secrets) {
+          assert.ok(!inspect(error, { depth: null }).includes(secret), 'vendor secret absent from errors');
+        }
+        throw error;
+      });
       assert.equal(outcome.state, 'failed');
       assert.match(authorization, /^Bearer /);
+      assert.ok(r.oauth.secrets.has(authorization.slice('Bearer '.length)));
+      assert.equal(r.mutations().filter(({ url }) => url.pathname.endsWith(smtpEndpoint)).length, 1);
+      await r.engine.runOnce({ force: true });
       assert.equal(r.api.sent.length, 0);
       assert.ok(model.requests.length > 0);
       const api = await writeMcp(sub, r.home);
@@ -201,7 +211,9 @@ test('SEC-10 Gmail and Graph echoed access tokens stay out of draft prompts, MCP
       const shown = await api.call('get_draft', { draft_id: draft.id });
       const audit = r.rows('SELECT * FROM audit_log');
       const cliOutput = r.services.approvals.show(receipt.approvalId).text;
-      const exposed = JSON.stringify([outcome, r.services.audit.list(), audit, cliOutput, listed, shown, model.requests]);
+      const exposed = inspect([
+        outcome, r.services.audit.list(), audit, cliOutput, listed, shown, model.requests, logs, r.notifier.delivered,
+      ], { depth: null, maxArrayLength: null, maxStringLength: null });
       const disk = readdirSync(r.home, { withFileTypes: true, recursive: true })
         .filter((entry) => entry.isFile()).map((entry) => readFileSync(join(entry.parentPath, entry.name)));
       for (const secret of r.oauth.secrets) {
@@ -287,4 +299,125 @@ test('WGMAIL-01 changing the reply subject omits threadId while retaining the MI
   const parsed = await simpleParser(r.api.sent[0]!.raw);
   assert.equal(parsed.inReplyTo, '<original@example.test>');
   assert.equal(parsed.subject, 'Re: A different topic');
+});
+
+test('WGMAIL-01 modify, trash and their preflight reads consume the remaining send quota', { timeout: 90_000 }, async (t) => {
+  const r = await setup(t, 'gmail');
+  const { api, first } = r;
+  assert.ok('labels' in first);
+  const { drafts, mail } = r.services;
+  const send = async (subject: string) =>
+    r.approve(drafts.send((await drafts.create({ ...outgoing, accountId: 'gmail', subject })).id).approvalId);
+  for (const [name, repeats, expected, request] of [
+    ['modify', 160, 'done', () => mail.quarantine(r.id)],
+    ['trash', 100, 'done', () => mail.delete(r.id)],
+    ['read', 200, 'gone', () => mail.archive(r.id)],
+    ['send', 5, 'gone', () => mail.archive(r.id)],
+  ] as const) {
+    await t.test(name, async () => {
+      await r.clock.advance(60_000);
+      const start = r.clock.now().getTime();
+      // Repetition makes a one-unit undercharge large enough to admit another preflight read.
+      for (let i = 0; i < (name === 'send' ? 49 : 10); i++) assert.equal((await send(`${name} quota filler ${i}`)).state, 'done');
+      const sleep = r.clock.sleep.bind(r.clock);
+      const waiting = Promise.withResolvers<number>();
+      const originalSleep = r.clock.sleep;
+      r.clock.sleep = (ms, signal) => {
+        waiting.resolve(ms);
+        return sleep(ms, signal);
+      };
+      try {
+        const from = api.host.requests.length;
+        const perform = async (index: number) => {
+          // Make each new request meaningful even if the prior one already changed the remote labels.
+          first.labels.add('INBOX');
+          first.labels.delete('SPAM');
+          first.labels.delete('TRASH');
+          const missing = name === 'read' || name === 'send' || (name === 'trash' && index >= repeats);
+          api.host.intercept = ({ method }) => missing && method === 'GET' ? { status: 404 } : undefined;
+          return r.approve(request().approvalId);
+        };
+        const fits = repeats;
+        for (let index = 0; index < fits; index++) {
+          const active = perform(index);
+          const result = await Promise.race([active, waiting.promise.then(() => null)]);
+          if (!result) {
+            await r.clock.advance(60_000);
+            await active;
+            assert.fail(`${name} request ${index + 1} waited despite fitting in the minute`);
+          }
+          assert.equal(result.outcome, expected);
+        }
+        const inWindow = api.host.requests.slice(from).map(({ method }) => method);
+        assert.deepEqual(inWindow, [
+          ...Array.from({ length: repeats }, () => expected === 'gone' ? ['GET'] : ['GET', 'POST']).flat(),
+        ]);
+        const pending = perform(fits);
+        const wait = await Promise.race([waiting.promise, pending.then(() => assert.fail(`${name} did not wait for quota`))]);
+        assert.equal(wait, 60_000);
+        await r.clock.advance(wait - 1);
+        assert.equal(api.host.requests.length, from + inWindow.length);
+        await r.clock.advance(1);
+        assert.equal((await pending).outcome, name === 'modify' ? 'done' : 'gone');
+        assert.equal(api.host.requests[from + inWindow.length]?.at, start + 60_000);
+      } finally {
+        api.host.intercept = () => undefined;
+        r.clock.sleep = originalSleep;
+      }
+    });
+  }
+});
+
+test('WGMAIL-01 Gmail provider drafts charge ten units in the engine budget', { timeout: 90_000 }, async (t) => {
+  const r = await setup(t, 'gmail');
+  await r.clock.advance(60_000);
+  for (let i = 0; i < 501; i++) {
+    await r.services.drafts.create({ ...outgoing, accountId: 'gmail', saveTo: 'provider', subject: `Quota draft ${i}` });
+  }
+  const requests = r.api.host.requests;
+  const from = requests.length;
+  const start = r.clock.now().getTime();
+  const originalSleep = r.clock.sleep;
+  const waiting = Promise.withResolvers<number>();
+  r.clock.sleep = (ms, signal) => {
+    waiting.resolve(ms);
+    return originalSleep.call(r.clock, ms, signal);
+  };
+  const writes = () => requests.slice(from).filter(({ method }) => method === 'POST');
+  const drain = async () => {
+    for (let attempt = 0; attempt < 501 && writes().length < 501; attempt++) {
+      await r.engine.runOnce({ force: true });
+    }
+  };
+  const pending = drain();
+  try {
+    const wait = await Promise.race([waiting.promise, pending.then(() => assert.fail('The draft at the quota boundary did not wait'))]);
+    assert.equal(wait, 60_000);
+    const reads = requests.slice(from).filter(({ method }) => method === 'GET').reduce((sum, { url }) => {
+      const format = url.searchParams.get('format');
+      const resource = url.pathname.split('/me/')[1];
+      if (format === 'raw' || format === 'full') return sum + 60;
+      if (format === 'minimal') return sum + 20;
+      if (resource === 'history') return sum + 2;
+      if (resource === 'messages') return sum + 5;
+      if (resource === 'labels' || resource === 'profile') return sum + 1;
+      assert.fail(`Unexpected Gmail request before the draft quota boundary: ${resource}`);
+    }, 0);
+    const units = reads + writes().length * 10;
+    assert.ok(units <= 5000 && units + 10 > 5000, `First quota wait after ${units} units`);
+    assert.ok(writes().every(({ at }) => at === start));
+    const count = writes().length;
+    const beforeResume = requests.length;
+    await r.clock.advance(wait - 1);
+    assert.equal(writes().length, count);
+    await r.clock.advance(1);
+    await pending;
+    assert.equal(writes().length, 501);
+    assert.equal(writes()[count]?.at, start + 60_000);
+    assert.equal(requests[beforeResume]?.method, 'POST');
+  } finally {
+    r.clock.sleep = originalSleep;
+    if (r.clock.now().getTime() < start + 60_000) await r.clock.advance(start + 60_000 - r.clock.now().getTime());
+    await pending;
+  }
 });

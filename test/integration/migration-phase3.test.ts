@@ -270,7 +270,7 @@ test('DRAFT-01 legacy mail keeps a usable reply with its original sender and sub
   await services.accounts.setWritePolicy('primary', 'gated_send', { confirm: async () => 'primary' });
   const { approvalId } = services.drafts.send(draft.id);
   const preview = services.approvals.show(approvalId);
-  assert.ok(preview.warnings.some(({ code }) => code === 'reply_to_unknown'));
+  assert.deepEqual(preview.warnings.find(({ code }) => code === 'reply_to_unknown'), { code: 'reply_to_unknown', values: [] });
   assert.equal((await services.approvals.approve(approvalId, code)).state, 'done');
   const parsed = await simpleParser(smtp.deliveries[0]!.data);
   assert.equal(parsed.inReplyTo, '<p1-delivered@example.test>');

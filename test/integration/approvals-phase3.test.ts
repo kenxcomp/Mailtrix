@@ -382,3 +382,34 @@ test('APPR-07 preview identifies each organization and delete target and the sto
   }
   assert.deepEqual(r.changes(), []);
 });
+
+test('APPR-07 preview warning near misses preserve recipient and attachment context', bounded, async (t) => {
+  const r = await writeRig(t, { address: 'owner@company.test' });
+  await r.configureSmtp(await r.smtp());
+  await r.policy('gated_send');
+  const { drafts, approvals } = r.services;
+  const clean = await r.receive({
+    from: 'alice@company.test', headers: ['Cc: coworker@company.test'],
+  });
+  const risky = await r.receive({ from: 'alice@company.test', attachments: [{ name: 'unsafe.exe' }] });
+  const link = 'https://new.example.test/task';
+  const reply = { accountId: r.account.id, kind: 'reply', messageId: clean.id, body: 'User response' } as const;
+  type DraftInput = Parameters<typeof drafts.create>[0];
+  const forward: DraftInput = { ...reply, kind: 'forward', to: ['owner@company.test'] };
+  const cases: [string, DraftInput, string[], DraftInput][] = [
+    ['new_recipient', { ...reply, to: ['new@company.test'] }, ['new@company.test'], { ...reply, to: ['coworker@company.test'] }],
+    ['external_domain', { ...reply, to: ['new@outside.test'] }, ['new@outside.test'], { ...reply, to: ['new@team.company.test'] }],
+    ['lookalike_address', { ...reply, to: ['owner@cornpany.test'] }, ['owner@cornpany.test'], { ...reply, to: ['owner@companies.test'] }],
+    ['risky_source', { ...reply, messageId: risky.id }, [], reply],
+    ['attachments_omitted', { ...forward, messageId: risky.id }, [], forward],
+    ['raw_notes', { accountId: r.account.id, kind: 'reply', messageId: clean.id, intent: 'User notes' }, [], { ...reply, body: 'User notes' }],
+  ];
+  for (const [warning, matching, values, nearMiss] of cases) {
+    const warnings = async (input: DraftInput) =>
+      approvals.show(drafts.send((await drafts.create(input)).id).approvalId).warnings;
+    assert.deepEqual((await warnings(matching)).find(({ code }) => code === warning), { code: warning, values });
+    assert.ok(!(await warnings(nearMiss)).some(({ code }) => code === warning), warning);
+  }
+  const typed = await drafts.create({ ...reply, body: link });
+  assert.ok(!approvals.show(drafts.send(typed.id).approvalId).warnings.some(({ code }) => code === 'new_links'));
+});

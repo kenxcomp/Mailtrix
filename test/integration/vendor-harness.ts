@@ -18,8 +18,8 @@ import { FakeOAuth, type BrowserChoice } from '../support/fake-oauth.ts';
 import { FakeClock, MemoryCredentialStore, RecordingNotifier } from '../support/fakes.ts';
 import { VendorNet } from '../support/vendor-net.ts';
 
-export function vendorRig(t: TestContext, overrides: Partial<ServiceDeps> = {}) {
-  const clock = new FakeClock();
+export function vendorRig(t: TestContext, overrides: Partial<Omit<ServiceDeps, 'clock'>> & { clock?: FakeClock } = {}) {
+  const clock = overrides.clock ?? new FakeClock();
   const credentials = new MemoryCredentialStore();
   const notifier = new RecordingNotifier();
   const home = mkdtempSync(join(tmpdir(), 'mailtrix-vendors-'));

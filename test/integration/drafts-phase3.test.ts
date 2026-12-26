@@ -344,7 +344,7 @@ test('DRAFT-06 a generating draft cannot be updated or saved, and discard wins o
 });
 
 test('APPR-07 warnings distinguish model and agent text, new links, and a skipped source address', bounded, async (t) => {
-  const r = await writeRig(t);
+  const r = await writeRig(t, { startMs: Date.now() });
   await r.configureSmtp(await r.smtp());
   await r.policy('gated_send');
   const { id } = await r.receive({
@@ -352,15 +352,20 @@ test('APPR-07 warnings distinguish model and agent text, new links, and a skippe
     headers: ['Cc: "bad local"@example.test'],
   });
   const base = { accountId: r.account.id, kind: 'reply_all', messageId: id } as const;
-  const warning = (draftId: string) => new Set(r.services.approvals.show(r.services.drafts.send(draftId).approvalId).warnings.map(({ code }) => code));
+  const warning = (draftId: string) => new Map(r.services.approvals.show(r.services.drafts.send(draftId).approvalId).warnings.map(({ code, values }) => [code, values]));
   const draft = await r.services.drafts.create({ ...base, body: 'Normal reply' });
   const given = warning(draft.id);
-  assert.ok(given.has('address_skipped'));
+  assert.deepEqual(given.get('address_skipped'), ['1']);
+  const clean = await r.receive({ headers: ['Cc: valid@example.test'] });
+  const cleanDraft = await r.services.drafts.create({ ...base, messageId: clean.id, body: 'Normal reply' });
+  assert.equal(warning(cleanDraft.id).has('address_skipped'), false);
   for (const code of ['model_text', 'agent_text', 'new_links', 'raw_notes', 'attachments_omitted'] as const) assert.ok(!given.has(code));
   const http = await model(t, r, true, { body: 'Generated text https://new.example.test/task' });
   const generated = await r.services.drafts.create({ ...base, intent: 'Write a response' });
   const written = warning(generated.id);
-  assert.ok(written.has('model_text') && written.has('new_links') && !written.has('agent_text') && !written.has('raw_notes'));
+  assert.deepEqual(written.get('model_text'), []);
+  assert.deepEqual(written.get('new_links'), ['https://new.example.test/task']);
+  assert.ok(!written.has('agent_text') && !written.has('raw_notes'));
   http.reply = () => ({ body: answer({ body: 'Existing link https://existing.example.test/task' }) });
   const existing = await r.services.drafts.create({ ...base, intent: 'Reuse the existing link' });
   assert.ok(!warning(existing.id).has('new_links'));
@@ -368,7 +373,8 @@ test('APPR-07 warnings distinguish model and agent text, new links, and a skippe
   for (const link of ['https://existing.example.test/task', 'https://new.example.test/task']) {
     const created = await mcp.call('create_draft', { account_id: r.account.id, kind: 'reply', message_id: id, body: 'Agent text ' + link });
     const codes = warning(created.id);
-    assert.ok(codes.has('agent_text') && !codes.has('model_text'));
+    assert.deepEqual(codes.get('agent_text'), []);
+    assert.ok(!codes.has('model_text'));
     assert.equal(codes.has('new_links'), link.includes('//new.'));
   }
 });
