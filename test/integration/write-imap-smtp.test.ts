@@ -155,6 +155,25 @@ test('WSMTP-02 accepted recipients receive one message even if appending Sent fa
   }
 });
 
+test('WSMTP-02 the Sent copy is the one of the approved request, even if the setting changes before the approval', bounded, async (t) => {
+  for (const [before, after] of [['append', 'server'], ['server', 'append']] as const) {
+    await t.test(`${before} to ${after}`, bounded, async (sub) => {
+      const r = await writeRig(sub);
+      const smtp = await r.smtp();
+      await r.configureSmtp(smtp, 'tls', before);
+      await r.policy('gated_send');
+      const draft = await r.services.drafts.create(outgoing);
+      const request = r.services.drafts.send(draft.id);
+      await r.configureSmtp(smtp, 'tls', after);
+      const result = await r.approve(request.approvalId);
+      assert.equal(result.state, 'done');
+      assert.equal(result.sentCopy, before === 'append' ? 'stored' : 'provider');
+      assert.equal(smtp.deliveries.length, 1);
+      assert.equal(r.changes().filter(({ name }) => name === 'APPEND').length, before === 'append' ? 1 : 0);
+    });
+  }
+});
+
 test('WIMAP-02 UIDVALIDITY, unavailable destination and late copies obey the frozen target', bounded, async (t) => {
   for (const scenario of ['uidvalidity', 'no junk', 'removed folder', 'late copy']) {
     await t.test(scenario, bounded, async (sub) => {

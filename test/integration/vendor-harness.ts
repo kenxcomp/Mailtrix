@@ -18,6 +18,13 @@ import { FakeOAuth, type BrowserChoice } from '../support/fake-oauth.ts';
 import { FakeClock, MemoryCredentialStore, RecordingNotifier } from '../support/fakes.ts';
 import { VendorNet } from '../support/vendor-net.ts';
 
+/** Someone puts the message back. A request names the place where the message was, so a chain of approvals needs this between its steps. */
+export function backToInbox(api: FakeGmail | FakeGraph, id: string): void {
+  if (api instanceof FakeGraph) return void api.move(id, api.inbox.id);
+  api.removeLabels(id, 'SPAM', 'TRASH');
+  api.addLabels(id, 'INBOX');
+}
+
 export function vendorRig(t: TestContext, overrides: Partial<Omit<ServiceDeps, 'clock'>> & { clock?: FakeClock } = {}) {
   const clock = overrides.clock ?? new FakeClock();
   const credentials = new MemoryCredentialStore();

@@ -7,7 +7,7 @@ import type { OAuthLogin } from '../../src/app/login.ts';
 import type { FakeOAuth } from '../support/fake-oauth.ts';
 import { mail } from '../support/mail.ts';
 import { runCli } from '../support/system.ts';
-import { vendorRig } from './vendor-harness.ts';
+import { backToInbox, vendorRig } from './vendor-harness.ts';
 import { bounded, code, outgoing, writeRig } from './write-harness.ts';
 import { isolatedEnv } from './write-mcp-harness.ts';
 
@@ -238,7 +238,7 @@ test('WPOL-01 OAuth providers refuse commands above the current policy before to
       for (const [level, policy] of WRITE_POLICIES.entries()) {
         if (level > 0) await r.services.accounts.setWritePolicy(provider, policy, { confirm: async () => provider, login: flow(oauth, sub.signal) });
         const subject = `Operations at ${policy}`;
-        api.deliver(mail({ to: api.address, subject }));
+        const remote = api.deliver(mail({ to: api.address, subject }));
         assert.ok((await engine.runOnce({ force: true })).accounts[0]?.ok);
         const row = r.rows('SELECT id FROM messages WHERE subject=?', subject)[0];
         assert.ok(row);
@@ -269,6 +269,7 @@ test('WPOL-01 OAuth providers refuse commands above the current policy before to
         }
         assert.equal(api.sent.length, 0);
         for (const approvalId of approvals) {
+          if (api.messages.has(remote.id)) backToInbox(api, remote.id);
           assert.equal((await r.services.approvals.approve(approvalId, code)).state, 'done');
         }
         assert.equal(api.sent.length, level === 3 ? 2 : 0);

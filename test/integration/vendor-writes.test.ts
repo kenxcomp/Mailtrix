@@ -8,7 +8,7 @@ import { FakeClock, MockHttpServer } from '../support/fakes.ts';
 import { answer } from './harness.ts';
 import { writeMcp } from './write-mcp-harness.ts';
 import { mail } from '../support/mail.ts';
-import { vendorRig } from './vendor-harness.ts';
+import { backToInbox, vendorRig } from './vendor-harness.ts';
 import { bounded, code, outgoing } from './write-harness.ts';
 
 async function setup(t: TestContext, provider: 'gmail' | 'outlook', logger?: { log: (...args: unknown[]) => void }) {
@@ -37,10 +37,13 @@ test('WGMAIL-01 exact Gmail draft, modify, trash and send effects, with a thread
   assert.ok(first.labels.has(label));
   assert.equal((await r.approve(r.services.mail.archive(id).approvalId)).state, 'done');
   assert.ok(!first.labels.has('INBOX'));
+  backToInbox(api, first.id);
   assert.equal((await r.approve(r.services.mail.quarantine(id).approvalId)).state, 'done');
   assert.ok(first.labels.has('SPAM'));
+  backToInbox(api, first.id);
   assert.equal((await r.approve(r.services.mail.delete(id).approvalId)).state, 'done');
   assert.ok(first.labels.has('TRASH'));
+  backToInbox(api, first.id);
   assert.throws(() => r.services.mail.delete(id, { permanent: true }), { code: 'unsupported' });
   for (const [name, error] of [['INBOX', 'invalid_input'], ['Missing label', 'not_found']]) {
     const count = r.mutations().length;
@@ -99,11 +102,29 @@ test('WGRAPH-01 categories preserve a concurrent change, moves use known destina
   ] as const) {
     assert.equal((await r.approve(make().approvalId)).state, 'done');
     assert.deepEqual(JSON.parse(r.mutations().at(-1)!.body), { destinationId: destination });
+    backToInbox(api, first.id);
   }
   assert.equal((await r.approve(r.services.mail.delete(id, { permanent: true }).approvalId)).state, 'done');
   assert.ok(r.mutations().at(-1)?.url.pathname.endsWith('/permanentDelete'));
   assert.ok(r.mutations().every(({ headers }) => /ImmutableId/i.test(String(headers.prefer))));
 });
+
+for (const [id, provider] of [['WGMAIL-01', 'gmail'], ['WGRAPH-01', 'outlook']] as const) {
+  test(`${id} mail that was moved after the request is left alone`, bounded, async (t) => {
+    const r = await setup(t, provider);
+    const { api, first, services: { mail: actions } } = r;
+    if ('createLabel' in api) api.createLabel('Later');
+    const requests = [
+      actions.label(r.id, 'Later'), actions.delete(r.id),
+      ...(provider === 'outlook' ? [actions.archive(r.id), actions.delete(r.id, { permanent: true })] : []),
+    ];
+    if ('createFolder' in api) api.move(first.id, api.createFolder('Kept').id);
+    else { api.addLabels(first.id, 'SPAM'); api.removeLabels(first.id, 'INBOX'); }
+    for (const { approvalId } of requests) assert.equal((await r.approve(approvalId)).outcome, 'gone');
+    assert.deepEqual(r.mutations(), []);
+    assert.ok(api.messages.has(first.id));
+  });
+}
 
 for (const [id, provider, endpoint] of [['WGMAIL-01', 'gmail', '/messages/send'], ['WGRAPH-01', 'outlook', '/sendMail']] as const) {
   test(`${id} certain status and unclear response faults never duplicate a send`, bounded, async (t) => {
