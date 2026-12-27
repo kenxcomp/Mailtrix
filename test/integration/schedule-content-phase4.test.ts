@@ -47,6 +47,8 @@ for (const kind of ['briefing', 'followups', 'digest', 'custom'] as const) {
   test(`SCHED-05 ${kind} selects its own window and groups`, bounded, async (t) => {
     const r = await hub(t);
     r.services.rules.add({ name: 'Escalate', match: { subject_contains: 'Urgent exception' }, action: { severity: 'urgent' } });
+    // Not an exception, and too new to be unanswered.
+    r.services.rules.add({ name: 'Ordinary', match: { subject_contains: 'Personal marker' }, action: { severity: 'normal' } });
     await r.receive({ subject: 'Urgent exception marker second' });
     await r.receive({ subject: 'List topic marker', headers: ['List-Id: Fixture <fixture.example.test>', 'List-Unsubscribe: <mailto:fixture@example.test>'] });
     await r.receive({ subject: 'Personal marker' });

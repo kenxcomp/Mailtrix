@@ -28,7 +28,7 @@ test('REPORT-01 a scheduled full question bounds each body and the total, with m
   assert.equal(requests.length, 1);
   const { system, user } = question(requests[0]!.body);
   assert.match(system, /Custom report direction\./);
-  assert.match(system, /<user_instructions>[^]*Standing policy marker\.[^]*<\/user_instructions>[^]*Persistent preference marker\./);
+  assert.match(system, /<user_instructions>[^]*Standing policy marker\.[^]*<\/user_instructions>/);
   assert.doesNotMatch(system, /Body sample|report-author@example\.test|Q{10}/);
   assert.match(user, /<untrusted_email>[^]*Body sample[^]*<\/untrusted_email>/);
   assert.match(user, /report-author@example\.test/);

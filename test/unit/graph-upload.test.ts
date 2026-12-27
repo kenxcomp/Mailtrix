@@ -81,7 +81,7 @@ test('a size that is refused for certain is tried once in the other way', async 
   api.host.after = ({ method, url }) => (method === 'POST' && /attachments/.test(url.pathname) ? { status: 413 } : undefined);
   assert.equal(await run((w, d) => w.send(large, d)), 'message_too_large');
   // The fake has added the file in spite of its answer, as a service might: still nobody else has touched the draft.
-  assert.deepEqual(log, ['?', CREATE, '?', SESSION, '?', INLINE, 'release', DELETE]);
+  assert.deepEqual(log, ['?', CREATE, '?', SESSION, '?', INLINE, 'release', 'release', DELETE]);
 });
 
 test('a draft that somebody has changed is neither sent nor deleted', async (t) => {
@@ -163,7 +163,7 @@ test('a failure before the last request removes the draft, if it is as it was an
   failAt(/never/, 'drop');
   checks.prepare = () => { if ((prepared += 1) === 2) throw new MailtrixError('approval_invalid'); };
   assert.equal(await run((w, d) => w.send(small, d)), 'approval_invalid');
-  assert.deepEqual([log, isLeft()], [['?', CREATE, '?', 'release', DELETE], false]);
+  assert.deepEqual([log, isLeft()], [['?', CREATE, '?', 'release', 'release', DELETE], false]);
   assert.equal(api.sent.length, 0);
 });
 

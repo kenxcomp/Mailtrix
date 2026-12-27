@@ -48,9 +48,13 @@ export function prepareNow(db: DatabaseSync, actor: AuditActor, claimed: Claimed
   if (isFirst) audit(db, actor, 'operation.prepared', claimed.op, now, null, detail);
 }
 
-/** Before the writer deletes its own draft. The claim, the approval and the time may be gone, but not the right to change drafts of this account. */
-export function assertMayRelease(db: DatabaseSync, { op, generation }: Claimed): void {
-  if (getAccount(db, op.accountId)?.generation !== generation) throw new DispatchRefused('conflict', 'the account changed meanwhile');
+/**
+ * Before the writer deletes its own draft. The claim, the approval and the time may be gone, but not the right to change drafts of
+ * this account. The generation does not count, because every change of the policy gives a new one, also a change to `drafts_only`.
+ * An operation goes with its account, so as long as its row is there, the account is the same.
+ */
+export function assertMayRelease(db: DatabaseSync, { op }: Claimed): void {
+  if (!getOperation(db, op.id)) throw new DispatchRefused('conflict', 'the account was removed meanwhile');
   if (!policyCovers(readWriteSettings(db, op.accountId).policy, NEEDED_POLICY.save_draft)) throw new DispatchRefused('write_not_allowed', 'the write policy of the account no longer allows this');
 }
 

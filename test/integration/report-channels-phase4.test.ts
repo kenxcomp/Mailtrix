@@ -36,7 +36,9 @@ for (const level of ['minimal', 'metadata', 'full'] as const) {
         assert.deepEqual(r.rows("SELECT DISTINCT state, reason FROM schedule_deliveries"), [{ state: 'suppressed', reason: 'obsolete' }]);
         return;
       }
-      const bodies = [JSON.parse(web[0]!.body).body, JSON.parse(bot[0]!.body).text, JSON.parse(team[0]!.body).content.text];
+      // A webhook has a field of its own for the title.
+      assert.equal(JSON.parse(web[0]!.body).title, 'Scoped Report');
+      const bodies = [`${JSON.parse(web[0]!.body).title}\n${JSON.parse(web[0]!.body).body}`, JSON.parse(bot[0]!.body).text, JSON.parse(team[0]!.body).content.text];
       assert.match(native[0]!.body, /mailtrix schedule show morning/);
       assert.doesNotMatch(native[0]!.body, /[\r\n]/);
       for (const body of bodies) {

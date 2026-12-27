@@ -112,9 +112,21 @@ for (const cleanup of ['certain deletion', 'unclear deletion'] as const) {
       fixtureFile(t, 'moderate.pdf', Buffer.alloc(2_000_000, 0x11)),
     ]);
     await r.engine.runOnce({ force: true });
-    assert.equal(r.services.drafts.get(draft.id).saveState, cleanup === 'certain deletion' ? 'failed' : 'unknown');
-    await r.engine.runOnce({ force: true });
-    assert.equal(api.drafts.length, 1);
+    if (cleanup === 'unclear deletion') {
+      assert.equal(r.services.drafts.get(draft.id).saveState, 'unknown');
+      await r.engine.runOnce({ force: true });
+      assert.equal(api.drafts.length, 1);
+    } else {
+      // Nothing is left behind, so the daemon tries a save that failed again as before, up to its limit.
+      for (let pass = 0; pass < 10 && r.services.drafts.get(draft.id).saveState === 'pending'; pass += 1) {
+        assert.deepEqual(api.drafts.filter(({ id }) => api.messages.has(id)), []);
+        await r.clock.jump(3600_000);
+        await r.engine.runOnce({ force: true });
+      }
+      assert.equal(r.services.drafts.get(draft.id).saveState, 'failed');
+      assert.ok(api.drafts.length >= 1);
+      assert.deepEqual(api.drafts.filter(({ id }) => api.messages.has(id)), []);
+    }
     assert.deepEqual(api.sent, []);
   });
 }

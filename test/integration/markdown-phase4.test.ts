@@ -40,7 +40,7 @@ test('HTML-02 hostile Markdown is inert and survives stored-request validation',
   const { approvalId } = r.services.drafts.send(draft.id);
   const html = r.services.approvals.show(approvalId).html ?? '';
   assert.match(html, /&lt;script&gt;/);
-  assert.doesNotMatch(html, /<script|<img|<iframe|<form|<[^>]+\sonclick=|href="(?:javascript:|data:|https:\/\/user@)/i);
+  assert.doesNotMatch(html, /<script|<img|<iframe|<form|<[^<>&]+\sonclick=|<[^<>&]+\shref="(?:javascript:|data:|https:\/\/user@)/i);
   assert.match(html, /<a href="https:\/\/tracker\.example\.test\/pixel">pixel<\/a>/);
   assert.equal((await r.approve(approvalId)).state, 'done');
   assert.equal((await simpleParser(r.smtp.deliveries[0]!.data)).html, html);

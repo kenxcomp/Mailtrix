@@ -148,7 +148,6 @@ test('INST-01 default template and empty instructions yield byte-identical draft
   const { model } = await import('./schedule-harness.ts');
   const r = await hub(t);
   const http = await model(t, r);
-  r.services.preferences.add('Keep drafts brief.');
   const source = await r.receive({ subject: 'Source for the same draft question' });
   http.reply = () => ({ body: answer({ body: 'Rendered reply' }) });
   const compose = () => r.services.drafts.create({
@@ -162,7 +161,6 @@ test('INST-01 default template and empty instructions yield byte-identical draft
   assert.deepEqual([first.engine, second.engine], ['llm', 'llm']);
   const [before, after] = http.requests.slice(1).map(({ body }) => body);
   assert.ok(before);
-  assert.match(before, /Keep drafts brief/);
   assert.doesNotMatch(before, /<user_instructions>/);
   assert.equal(after, before);
 });

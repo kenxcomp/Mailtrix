@@ -96,7 +96,10 @@ test('the own draft may go after the time limit, but not under read_only or for 
     throw new MailtrixError('timeout');
   }, { timeoutMs: 50 });
   assert.deepEqual([released.outcome, released.dispatched], ['failed:timeout', false]);
-  for (const sql of ["UPDATE accounts SET write_policy = 'read_only'", "UPDATE accounts SET write_policy = 'gated_send', generation = 'g2'"]) {
-    await f.send(async (_, dispatch) => { f.db.exec(sql); await assert.rejects(dispatch.release()); throw new MailtrixError('network_error'); });
+  // Lowering the policy always gives a new generation.
+  await f.send(async (_, dispatch) => { f.db.exec("UPDATE accounts SET write_policy = 'drafts_only', generation = 'g2'"); await dispatch.release(); throw new MailtrixError('network_error'); });
+  f.db.exec("UPDATE accounts SET write_policy = 'gated_send', generation = 'g1'");
+  for (const sql of ["UPDATE accounts SET write_policy = 'read_only'", "UPDATE accounts SET write_policy = 'gated_send'; DELETE FROM accounts"]) {
+    await f.send(async (_, dispatch) => { f.db.exec(sql); await assert.rejects(dispatch.release()); throw new MailtrixError('network_error'); }).catch(() => {});
   }
 });

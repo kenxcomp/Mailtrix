@@ -116,9 +116,8 @@ test('ATT-04 a failed collection transaction leaves durable rows and bytes for t
     BEGIN SELECT RAISE(ABORT, 'injected collection rollback'); END`);
   try {
     const runner = await createEngine({ ...r, zone: r.zone.read, http: r.net.transport });
-    try { await runner.start(); }
-    catch (error) { assert.match(String(error), /injected collection rollback/); }
-    finally { await runner.stop(); }
+    // Mail goes on although the clean-up fails.
+    try { assert.equal((await runner.runOnce({ force: true })).accounts[0]?.ok, true); } finally { await runner.stop(); }
     assert.equal(existsSync(path), true);
     assert.equal(r.rows('SELECT id FROM attachment_files WHERE sha256=?', sha).length, 1);
   } finally {

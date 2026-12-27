@@ -59,6 +59,8 @@ test('SCHED-05 followups omit both a Mailtrix reply and a separately synced answ
   const r = await smtpHub(t);
   r.services.accounts.addMailbox(r.account.id, r.folders.sent);
   await r.run();
+  // Without this rule they would also be listed as important and unread.
+  r.services.rules.add({ name: 'Ordinary', match: { subject_contains: 'marker' }, action: { severity: 'normal' } });
   const inputs = ['Still unanswered marker', 'Answered by Mailtrix marker', 'Answered in Sent marker'];
   const original = [];
   for (const [index, subject] of inputs.entries()) {

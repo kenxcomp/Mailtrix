@@ -107,7 +107,8 @@ for (const format of ['plain', 'markdown'] as const) {
     const request = await invoke(['draft', 'send', created.id]);
     const preview = CLI_RESULT_SCHEMAS['approval show'].parse(await invoke(['approval', 'show', request.id, '--html']));
     if (format === 'plain') assert.equal(preview.html, null);
-    else assert.match(JSON.stringify(preview.html), /<strong>Bold text<\/strong>/);
+    // Wrapped like all text that can come from others.
+    else assert.match(preview.html ?? '', /^<untrusted_email>[^]*&lt;strong&gt;Bold text&lt;\/strong&gt;[^]*<\/untrusted_email>$/);
   });
 }
 

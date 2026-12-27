@@ -73,8 +73,8 @@ test('ATT-04 the collector keeps bytes held by a pending approval after its draf
   t.after(() => restarted.stop());
   await restarted.runOnce({ force: true });
   assert.ok(existsSync(stored));
-  await r.clock.jump(24 * 3600_000 + 1000);
   await restarted.start();
+  await r.clock.jump(24 * 3600_000 + 1000);
   const { eventually } = await import('../support/system.ts');
   await eventually(() => !existsSync(stored), 5000, 'expired attachment removal');
   assert.notEqual(r.services.approvals.show(approvalId).state, 'pending');

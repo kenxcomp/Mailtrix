@@ -2,7 +2,8 @@ import { z } from 'zod';
 import { LIMITS } from '../../domain/contracts/limits.ts';
 import type { WritePolicy } from '../../domain/contracts/writes.ts';
 import { MailtrixError } from '../../domain/errors.ts';
-import type { Dispatch, HttpResponse, MessageDispatch, OutgoingMessage } from '../../domain/ports.ts';
+import type { AccessTokens, Dispatch, HttpResponse, MessageDispatch, OutgoingMessage } from '../../domain/ports.ts';
+import type { Secret } from '../../domain/secret.ts';
 import { ApiRefusal, createApiClient, type ApiDeps } from '../api-client.ts';
 import { createWriteClient, isRefused } from '../write-client.ts';
 import { assertUnchanged, DraftChanged, draftMessage, type OwnDraft } from './draft-check.ts';
@@ -26,8 +27,9 @@ export interface LargeMessages {
 export function createLargeMessages(deps: ApiDeps, policy: WritePolicy): LargeMessages {
   /** Ids from the answers to this writer's own `POST /messages`. */
   const own = new Set<string>();
-  const connect = (signal: AbortSignal) => ({ read: createApiClient(GRAPH, { ...deps, signal }), write: createWriteClient(GRAPH, policy, { ...deps, signal }, own) });
-  const { read, write } = connect(deps.signal);
+  const tokens = remembering(deps.tokens);
+  const connect = (signal: AbortSignal, from: AccessTokens) => ({ read: createApiClient(GRAPH, { ...deps, signal, tokens: from }), write: createWriteClient(GRAPH, policy, { ...deps, signal, tokens: from }, own) });
+  const { read, write } = connect(deps.signal, tokens);
   const pathOf = (draft: OwnDraft) => `${API}/messages/${encodeURIComponent(draft.made.id)}`;
 
   const create = async ({ parts }: OutgoingMessage, gate: Dispatch, unclear: 'network_error' | 'outcome_unknown'): Promise<OwnDraft> => {
@@ -63,8 +65,10 @@ export function createLargeMessages(deps: ApiDeps, policy: WritePolicy): LargeMe
   /** Deletes the draft if it is still as the writer has left it. Whether it is gone for certain. */
   const discard = async (draft: OwnDraft, message: OutgoingMessage, dispatch: MessageDispatch): Promise<boolean> => {
     const { signal, end } = lastWord(deps.signal);
-    const late = connect(signal);
+    const late = connect(signal, tokens.last);
     try {
+      // Also before anything is read: the account may be gone.
+      await dispatch.release();
       await late.write({ method: 'DELETE', url: pathOf(draft), unclear: 'network_error' }, async () => {
         await assertUnchanged(late.read, draft, message);
         await dispatch.release();
@@ -106,6 +110,18 @@ export function createLargeMessages(deps: ApiDeps, policy: WritePolicy): LargeMe
       }
     },
   };
+}
+
+/**
+ * A lowered policy ends the operation and gives the account a new generation, for which the token source gives this writer
+ * nothing any more. Its last token is still good for the clean-up, which asks `release()` whether it may happen at all.
+ */
+function remembering(source: AccessTokens): AccessTokens & { last: AccessTokens } {
+  let token: Secret | null = null;
+  const keep = async (next: Promise<Secret>) => (token = await next);
+  const replace: AccessTokens['replace'] = (rejected, signal) => keep(source.replace(rejected, signal));
+  const get: AccessTokens['get'] = (signal) => keep(source.get(signal));
+  return { get, replace, last: { get: async (signal) => token ?? get(signal), replace } };
 }
 
 const unclearSave = () => new MailtrixError('outcome_unknown', 'an incomplete draft may be in the mailbox');

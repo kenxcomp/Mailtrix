@@ -48,7 +48,8 @@ test('BIND-02 preview contains the format, whole digests, types and sizes and di
   const blocks = a.text.split('=== CHECK BEFORE YOU APPROVE ===');
   assert.equal(blocks.length, 2);
   for (const block of blocks) {
-    for (const value of ['markdown', 'preview.txt', 'text/plain', String(Buffer.byteLength(payload)), digest(payload),
+    assert.match(block, /^Format: .*markdown/im);
+    for (const value of ['preview.txt', 'text/plain', String(Buffer.byteLength(payload)), digest(payload),
       String(Buffer.byteLength(a.html)), digest(a.html)]) assert.ok(block.includes(value), value);
   }
   const second = await r.services.drafts.create({ ...outgoing, body: '**Approved**', bodyFormat: 'plain' }, [file]);

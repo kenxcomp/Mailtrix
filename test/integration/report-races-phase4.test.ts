@@ -7,7 +7,7 @@ import { hourly } from './schedule-harness.ts';
 import { bounded } from './write-harness.ts';
 
 for (const change of ['disable', 'remove and recreate', 'account generation', 'remove and re-add account'] as const) {
-  test(`REPORT-03 ${change} after claim cannot send the old report`, bounded, async (t) => {
+  test(`REPORT-03 ${change} after claim ${change === 'account generation' ? 'makes the report again and sends it once' : 'cannot send the old report'}`, bounded, async (t) => {
     let alter: (() => Promise<void>) | undefined;
     const r = await hub(t, { engine: { async checkpoint(name, { channelId }) {
       if (name === 'report.before_authorize' && channelId === 'hook' && alter) {
@@ -37,7 +37,8 @@ for (const change of ['disable', 'remove and recreate', 'account generation', 'r
     if (change === 'disable') r.services.channels.setEnabled('hook', true);
     await r.run();
     assert.equal(alter, undefined);
-    assert.ok(!fake.webhook.requests.slice(before).some(({ body }) => body.includes('Before change private marker')));
+    // It is still the same account and channel, so the row is claimed again.
+    assert.equal(fake.webhook.requests.slice(before).filter(({ body }) => body.includes('Before change private marker')).length, change === 'account generation' ? 1 : 0);
   });
 }
 

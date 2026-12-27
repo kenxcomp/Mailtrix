@@ -120,7 +120,8 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
   try {
     await immediateWithRetry(db, () => { recoverJobs(db); recoverNotifications(db); recoverReports(db); recoverDrafts(db); takeBack(db, clock.now().getTime()); deleteOldDrafts(db, clock.now().getTime()); deleteOldRuns(db, clock.now().getTime()); });
     ensureInstructions(db, home, 'daemon', () => clock.now().getTime());
-    await cleanAttachments(db, home, () => clock.now().getTime());
+    // Mail does not wait for housekeeping. The next day or start tries again.
+    await cleanAttachments(db, home, () => clock.now().getTime()).catch((error: unknown) => { logger.log('error', 'attachments.failed', { code: error instanceof MailtrixError ? error.code : 'unknown' }); });
     await new CredentialLifecycle({ home, db, clock, credentials, logger, actor: 'daemon' }).cleanupIfIdle();
   } catch (error) {
     db.close();
