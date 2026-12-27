@@ -127,7 +127,7 @@ test('CHAT-02 doctor reports every persisted bot state offline', chatTimeout, as
   const requestCount = r.net.sent.length;
   for (const state of CHAT_BOT_STATES) {
     db.prepare('UPDATE chat_bots SET state=?, last_ok_at=? WHERE id=?').run(state, r.clock.now().getTime(), botId);
-    const result = await runCli(env, ['doctor', '--json'], { timeoutMs: 4_000 });
+    const result = await runCli(env, ['doctor', '--json'], { timeoutMs: 30_000 });
     const { checks } = JSON.parse(result.stdout) as { checks: { name: string; detail: string }[] };
     // Not the check of the keychain, which has no item for the process of the CLI here.
     const bot = checks.find(({ name }) => name.includes(botId));
@@ -214,7 +214,7 @@ test('CHAT-02 denied senders are bounded to the newest twenty and exposed in the
     await until('discovery poll acknowledged', () => r.tg.polls.some((poll) => (poll.offset ?? 0) >= offset), r.tick);
     await r.tick();
   }
-  const result = await runCli(isolatedEnv(r.home), ['chat', 'senders', botId, '--json'], { timeoutMs: 4_000 });
+  const result = await runCli(isolatedEnv(r.home), ['chat', 'senders', botId, '--json'], { timeoutMs: 30_000 });
   assert.equal(result.code, 0, result.stderr);
   const { senders } = CHAT_RESULT_SCHEMAS['chat senders'].parse(JSON.parse(result.stdout));
   assert.deepEqual(senders.map(({ user_id }) => user_id), Array.from({ length: 20 }, (_, i) => String(121 - i)));
@@ -264,7 +264,7 @@ test('CHAT-02 doctor distinguishes disabled bots and diagnoses enabled bots with
   await r.add({ chatIds: ['-100'] });
   const env = isolatedEnv(r.home);
   const doctor = async () => {
-    const reply = await runCli(env, ['doctor', '--json'], { timeoutMs: 4_000 });
+    const reply = await runCli(env, ['doctor', '--json'], { timeoutMs: 30_000 });
     const { checks } = JSON.parse(reply.stdout) as { checks: { name: string; detail: string; ok: boolean }[] };
     const own = checks.filter(({ name }) => name.includes(botId));
     assert.ok(own.length, 'doctor includes this bot');

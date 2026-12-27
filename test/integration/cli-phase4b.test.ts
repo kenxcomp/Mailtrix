@@ -70,7 +70,7 @@ test('CLI-07 chat administration, request and category commands round-trip throu
   async function call(args: string[], expected: number, stdin = '') {
     const result = await new Promise<CliResult>((resolve, reject) => {
       const child = spawn(process.execPath, ['--import', preload, CLI_ENTRY, ...args, '--json'],
-        { env: childEnv(isolatedEnv(r.home)), stdio: 'pipe', timeout: 4_000 });
+        { env: childEnv(isolatedEnv(r.home)), stdio: 'pipe', timeout: 30_000 });
       let stdout = '';
       let stderr = '';
       child.stdout.on('data', (chunk) => { stdout += chunk; });

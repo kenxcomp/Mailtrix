@@ -1,11 +1,11 @@
-import { ACTIONS, count, ORIGINS, QUOTE_MARK, quotedLine, time, WARNINGS } from '../approval/preview.ts';
+import { ACTIONS, count, exactLine, ORIGINS, quotedLine, time, WARNINGS } from '../approval/preview.ts';
 import type { RequestContent } from '../approval/content.ts';
 import type { SourceMessage } from '../compose/source.ts';
 import { CHAT_TEXT } from '../domain/contracts/chat-names.ts';
 import type { AttachedFile, MessageContent, RemoteTarget, Warning } from '../domain/contracts/write-schemas.ts';
 import type { RuleAction, RuleMatch } from '../domain/contracts/schemas.ts';
 import { MailtrixError } from '../domain/errors.ts';
-import { revealed, revealedLine } from '../content/boundary.ts';
+import { revealed } from '../content/boundary.ts';
 import { activeSpans } from './active.ts';
 import { compareLines, shortDiff } from './diff.ts';
 import type { Span } from './styled-body.ts';
@@ -21,8 +21,6 @@ export interface MessageBody { own: { text: string; spans: readonly Span[] }; re
 export interface MailFacts { request: RequestContent; source: SourceMessage | null; warnings: readonly Warning[]; /** Null for all but a message that is sent. */ body: MessageBody | null }
 
 const accountLine = ({ id, address }: AccountName): string => `Account: ${id} (${address})`;
-/** What will be stored or written as it stands, so nothing in it may stay unseen. */
-const exactLine = (text: string): string => `${QUOTE_MARK}${revealedLine(text)}`;
 const code = (lines: readonly string[]): Block => ({ kind: 'code', text: lines.join('\n') });
 
 /** One request, or several of the same kind. */
@@ -85,7 +83,7 @@ function messagePreview(account: AccountName, { action, content, recipients, sub
       `${ACTIONS[action].what}. ${ACTIONS[action].undo}`, accountLine(account), `From: ${content.from}`,
       `Recipients: ${recipients.length}`,
       ...recipients.flatMap(({ address, field, origin }) => [`${quotedLine(`${field === 'to' ? 'To' : 'Cc'}: ${address}`)} (${ORIGINS[origin]})`, ...marks(address)]),
-      'Subject:', quotedLine(subject ?? ''),
+      'Subject:', exactLine(subject ?? ''),
       ...(source === null ? [] : [`${action === 'forward' ? 'Forwards' : 'Answers'} this message:`, ...mailLines(source)]),
       `Format: ${content.body_format === 'markdown' ? 'Markdown, sent as HTML and as plain text' : 'plain text'}`,
       ...filesOf(content.attachments ?? [], marks), ...sentCopy(content), ...(warnings.length === 0 ? ['Warnings: none'] : warningLines(warnings)),
@@ -109,7 +107,7 @@ function bodyBlocks({ text, spans }: MessageBody['own'], rest: string): Block[] 
 function filesOf(files: readonly AttachedFile[], marks: (value: string) => string[]): string[] {
   if (files.length === 0) return ['Attachments: none'];
   return [`Attachments: ${files.length}`, ...files.flatMap(({ filename, mime_type, size, sha256, origin }, index) => [
-    `${index + 1}. ${origin === 'original' ? 'from the original' : 'from you'}`, quotedLine(filename), `  ${mime_type}, ${count(size, 'byte')}, SHA-256 ${sha256.slice(0, 12)}`, ...marks(filename),
+    `${index + 1}. ${origin === 'original' ? 'from the original' : 'from you'}`, exactLine(filename), `  ${mime_type}, ${count(size, 'byte')}, SHA-256 ${sha256.slice(0, 12)}`, ...marks(filename),
   ])];
 }
 

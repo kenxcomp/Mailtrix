@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { quotedLine } from '../approval/preview.ts';
+import { exactLine } from '../approval/preview.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
 import { MailtrixError } from '../domain/errors.ts';
 import type { StoredRule } from '../storage/rulebook.ts';
@@ -75,7 +75,7 @@ const needsTerminal = () => new MailtrixError('invalid_input', 'a rule that acts
 /** The rule as it is stored. A rule can come from an agent or a file, so its text cannot shape the question. */
 function question({ name, match, action }: Pick<ValidRule, 'name' | 'match' | 'action'>): string {
   return [
-    ACTS_BY_ITSELF, 'Name:', quotedLine(name), 'For mail with:', quotedLine(JSON.stringify(match)), 'It will do:', quotedLine(JSON.stringify(action)),
+    ACTS_BY_ITSELF, 'Name:', exactLine(name), 'For mail with:', exactLine(JSON.stringify(match)), 'It will do:', exactLine(JSON.stringify(action)),
     'Type the name of the rule to confirm: ',
   ].join('\n');
 }
