@@ -8,7 +8,8 @@ import { refuseNewer, schemaVersion } from './upgrade.ts';
 
 /** What each table takes from this connection. `IS NOT` so that a null is refused too. */
 const REFUSED: Record<string, string> = {
-  drafts: "NEW.created_by IS NOT 'mcp' OR NEW.state NOT IN ('generating','ready') OR NEW.revision IS NOT 1",
+  drafts: `NEW.created_by IS NOT 'mcp' OR NEW.state NOT IN ('generating','ready') OR NEW.revision IS NOT 1 OR NEW.attachments_state NOT IN ('none','wanted')
+    OR (NEW.kind IS NOT 'forward' AND NEW.attach_original IS NOT 'none') OR NEW.attachments_error IS NOT NULL OR NEW.attachments_attempts IS NOT 0`,
   approval_requests: "NEW.actor IS NOT 'mcp'",
   audit_log: "NEW.actor IS NOT 'mcp' OR NEW.event NOT IN ('draft.created','approval.requested','request.refused')",
 };

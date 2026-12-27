@@ -1,5 +1,7 @@
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
-import type { DraftEngine, DraftFallbackReason, DraftKind, DraftOrigin, DraftState, DraftTarget, OperationState } from '../domain/contracts/writes.ts';
+import type { ErrorCode } from '../domain/contracts/enums.ts';
+import type { AttachedFile } from '../domain/contracts/write-schemas.ts';
+import type { AttachmentState, BodyFormat, DraftEngine, DraftFallbackReason, DraftKind, DraftOrigin, DraftState, DraftTarget, OperationState } from '../domain/contracts/writes.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
 import { writeAudit, type AuditActor, type AuditDetail } from './audit.ts';
 import { RULE_STANDS, type RuleRef } from './operations.ts';
@@ -15,9 +17,16 @@ export interface StoredDraft {
   createdBy: DraftOrigin; rule: RuleRef | null; saveQueued: boolean; claim: string | null; starts: number; createdAt: number; updatedAt: number;
   /** Of the newest save at the provider. */
   saveState: OperationState | null;
+  bodyFormat: BodyFormat;
+  /** What was asked for, as places in `attachments.position`. */
+  attachOriginal: 'none' | 'all' | number[]; attachmentsState: AttachmentState; attachmentsError: ErrorCode | null;
+  /** The stored files, in the order in which they are sent. */
+  attachments: AttachedFile[];
 }
 
-const COLUMNS = `d.*, (SELECT o.state FROM operations o WHERE o.account_id = d.account_id AND o.draft_id = d.id AND o.kind = 'save_draft' ORDER BY o.id DESC LIMIT 1) AS save_state`;
+const COLUMNS = `d.*, (SELECT o.state FROM operations o WHERE o.account_id = d.account_id AND o.draft_id = d.id AND o.kind = 'save_draft' ORDER BY o.id DESC LIMIT 1) AS save_state,
+  (SELECT json_group_array(json_object('sha256', f.sha256, 'filename', f.filename, 'mime_type', f.mime_type, 'size', f.size, 'origin', f.origin, 'source_position', a.source_position) ORDER BY a.position)
+    FROM draft_attachments a JOIN attachment_files f ON f.id = a.file_id WHERE a.draft_id = d.id) AS attachments_json`;
 
 function toDraft(row: Row): StoredDraft {
   return {
@@ -27,9 +36,12 @@ function toDraft(row: Row): StoredDraft {
     includeQuote: row['include_quote'] === 1, intent: row['intent'] as string | null, engine: row['engine'] as DraftEngine | null, fallbackReason: row['fallback_reason'] as DraftFallbackReason | null,
     createdBy: row['created_by'] as DraftOrigin, rule: row['rule_id'] === null ? null : { id: Number(row['rule_id']), authorization: String(row['rule_authorization']) },
     saveQueued: row['save_queued'] === 1, claim: row['claim'] as string | null, starts: Number(row['starts']), createdAt: Number(row['created_at']), updatedAt: Number(row['updated_at']),
-    saveState: row['save_state'] as OperationState | null,
+    saveState: row['save_state'] as OperationState | null, bodyFormat: row['body_format'] as BodyFormat, attachOriginal: toSelection(String(row['attach_original'])),
+    attachmentsState: row['attachments_state'] as AttachmentState, attachmentsError: row['attachments_error'] as ErrorCode | null, attachments: JSON.parse(String(row['attachments_json'])) as AttachedFile[],
   };
 }
+
+const toSelection = (stored: string): StoredDraft['attachOriginal'] => (stored === 'none' || stored === 'all' ? stored : JSON.parse(stored) as number[]);
 
 export function getDraft(db: DatabaseSync, id: string): StoredDraft | null {
   const row = db.prepare(`SELECT ${COLUMNS} FROM drafts d WHERE d.id = ?`).get(id);

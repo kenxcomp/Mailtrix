@@ -1,4 +1,4 @@
-import { matchVendorWrite } from '../domain/contracts/vendor-requests.ts';
+import { matchVendorWrite, OWN_DRAFT_WRITES } from '../domain/contracts/vendor-requests.ts';
 import { CERTAIN_REFUSALS, type WritePolicy } from '../domain/contracts/writes.ts';
 import { MailtrixError } from '../domain/errors.ts';
 import type { Dispatch, HttpResponse } from '../domain/ports.ts';
@@ -35,7 +35,8 @@ export function createWriteClient(vendor: ApiVendor, policy: WritePolicy, { http
     }
   };
   return async (request, dispatch) => {
-    if (matchVendorWrite(vendor.provider, request.method, request.url, policy) === null) throw new MailtrixError('write_not_allowed', 'the write policy of the account does not allow this request');
+    const match = matchVendorWrite(vendor.provider, request.method, request.url, policy);
+    if (match === null || OWN_DRAFT_WRITES.has(match.kind)) throw new MailtrixError('write_not_allowed', 'the write policy of the account does not allow this request');
     const token = await tokens.get(signal);
     let response = await send(request, token, dispatch);
     if (response.status === 401) response = await send(request, await tokens.replace(token, signal), dispatch);

@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { SourceMessage } from '../compose/source.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
 import { WRITE_TOOL_SCHEMAS, type WriteToolInput, type WriteToolName, type WriteToolResult } from '../domain/contracts/write-schemas.ts';
-import { MailtrixError } from '../domain/errors.ts';
+import { MailtrixError, notImplemented } from '../domain/errors.ts';
 import type { Clock } from '../domain/ports.ts';
 import { givenItem } from '../kenotex/item.ts';
 import { getAccount } from '../storage/accounts.ts';
@@ -52,7 +52,8 @@ export function createRequestTools(db: DatabaseSync, options: { accounts?: strin
   const show = (id: string) => readTransaction(db, () => toDraftResult(viewDraft(db, seen(getDraft(db, id), 'draft'))));
 
   const tools: RequestTools = {
-    create_draft({ account_id, message_id, include_quote, save_to, ...rest }) {
+    create_draft({ account_id, message_id, include_quote, save_to, body_format, attach_original, ...rest }) {
+      if (body_format === 'markdown' || attach_original !== undefined) notImplemented('create_draft with Markdown or attachments');
       const input = given({ ...rest, accountId: account_id, messageId: message_id, includeQuote: include_quote, saveTo: save_to }) as NewDraft;
       account(account_id);
       const made = immediateBlocking(db, () => refusable(db, aboutNew('mcp', input, now()), () => {

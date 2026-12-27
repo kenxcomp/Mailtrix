@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { OperationOutcome, OperationState } from '../domain/contracts/writes.ts';
-import { MailtrixError } from '../domain/errors.ts';
-import type { ActionResult, Dispatch, MailWriter, MailWriterFactory, SendResult } from '../domain/ports.ts';
+import { MailtrixError, notImplemented } from '../domain/errors.ts';
+import type { ActionResult, Dispatch, MailWriter, MailWriterFactory, MessageDispatch, SendResult } from '../domain/ports.ts';
 import type { AccountConfig, WriteSettings } from '../domain/types.ts';
 import { buildMime } from '../mime/build.ts';
 import type { AuditActor, AuditDetail } from '../storage/audit.ts';
@@ -119,8 +119,10 @@ function change(writer: MailWriter, work: Extract<Work, { target: unknown }>, di
 
 async function deliver(writer: MailWriter, { content, recipients, subject, folder }: MessageWork, kind: 'send' | 'forward' | 'save_draft', account: AccountConfig, dispatchWith: (detail: AuditDetail) => Dispatch): Promise<End> {
   const mime = await buildMime(content, subject, recipients);
-  const message = { mime, from: content.from, recipients: recipients.map(({ address }) => address), thread: account.provider === 'gmail' ? content.thread : null, folder, sentCopy: content.sent_copy };
-  const dispatch = dispatchWith({ mime_sha256: createHash('sha256').update(mime).digest('hex'), recipients: recipients.length });
+  const message = { mime, parts: { mime, files: [] }, subject, from: content.from, recipients: recipients.map(({ address }) => address), thread: account.provider === 'gmail' ? content.thread : null, folder, sentCopy: content.sent_copy };
+  const dispatch: MessageDispatch = Object.assign(dispatchWith({ mime_sha256: createHash('sha256').update(mime).digest('hex'), recipients: recipients.length }), {
+    prepare: async () => notImplemented('sending in several requests'), release: async () => notImplemented('sending in several requests'),
+  });
   if (kind === 'save_draft') { await writer.saveDraft(message, dispatch); return { outcome: 'done', detail: {} }; }
   const sent = await writer.send(message, dispatch);
   return { outcome: 'done', detail: { refused_recipients: sent.refusedRecipients.length, sent_copy: sent.sentCopy }, sent };

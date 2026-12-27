@@ -97,6 +97,8 @@ export class FakeImapServer {
   password: string;
   /** A test may change them; they count from the next answer on. */
   readonly extensions: Set<string>;
+  /** Announced as `APPENDLIMIT` and enforced. Null: neither. */
+  appendLimit: number | null = null;
   port = 0;
   connections = 0;
   readonly host = '127.0.0.1';
@@ -153,15 +155,24 @@ export class FakeImapServer {
     let selected: string | null = null;
     let writable = false;
     let buffer = Buffer.alloc(0);
+    // The chunks of a large literal are joined only when all of it has come.
+    let waiting: Buffer[] = [];
+    let missing = 0;
     let queue = Promise.resolve();
     const startTls = this.#options.security === 'starttls' && !this.#options.hideStarttls;
-    const capabilities = () => `IMAP4rev1${startTls && !isTls ? ' STARTTLS LOGINDISABLED' : ''}${[...this.extensions].map((name) => ` ${name}`).join('')}`;
+    const capabilities = () => `IMAP4rev1${startTls && !isTls ? ' STARTTLS LOGINDISABLED' : ''}${[...this.extensions].map((name) => ` ${name}`).join('')}${this.appendLimit === null ? '' : ` APPENDLIMIT=${this.appendLimit}`}`;
     const send = (data: string | Buffer) => { if (!socket.destroyed) socket.write(data); };
 
     const onData = (chunk: Buffer) => {
-      buffer = Buffer.concat([buffer, chunk]);
-      let end = 0;
-      while ((end = nextCommandEnd(buffer, send)) > 0) {
+      waiting.push(chunk);
+      missing -= chunk.length;
+      if (missing > 0) return;
+      buffer = Buffer.concat([buffer, ...waiting]);
+      waiting = [];
+      missing = 0;
+      for (;;) {
+        const end = nextCommandEnd(buffer, send);
+        if (end <= 0) { missing = -end; break; }
         const bytes = buffer.subarray(0, end);
         const raw = bytes.toString('utf8').replace(/\r\n$/, '');
         buffer = buffer.subarray(end);
@@ -358,6 +369,7 @@ export class FakeImapServer {
           const path = readStrings(head[1]!.slice('APPEND '.length))[0] ?? '';
           const target = this.mailboxes.get(path.toUpperCase() === 'INBOX' ? 'INBOX' : path);
           if (!target) return finish('NO [TRYCREATE] no such mailbox');
+          if (this.appendLimit !== null && Number(head[2]) > this.appendLimit) return finish('NO [TOOBIG] the message is too large');
           const start = space + 1 + head[0].length;
           const message = target.append(Buffer.from(bytes.subarray(start, start + Number(head[2]))));
           for (const flag of /\(([^()]*)\)/.exec(head[1]!)?.[1]?.split(' ').filter(Boolean) ?? []) message.flags.add(flag);
@@ -372,7 +384,7 @@ export class FakeImapServer {
   }
 }
 
-/** End offset of the first complete command, 0 when more data is needed. Handles `{n}` literals. */
+/** End offset of the first complete command. When more data is needed 0, or the number of bytes that a literal misses as a negative number. */
 function nextCommandEnd(buffer: Buffer, send: (s: string) => void): number {
   let from = 0;
   for (;;) {
@@ -381,7 +393,7 @@ function nextCommandEnd(buffer: Buffer, send: (s: string) => void): number {
     const literal = /\{(\d+)(\+?)\}$/.exec(buffer.subarray(from, eol).toString('latin1'));
     if (!literal) return eol + 2;
     from = eol + 2 + Number(literal[1]);
-    if (buffer.length < from) { if (!literal[2] && buffer.length === eol + 2) send('+ go\r\n'); return 0; }
+    if (buffer.length < from) { if (!literal[2] && buffer.length === eol + 2) send('+ go\r\n'); return buffer.length - from; }
   }
 }
 

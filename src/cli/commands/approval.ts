@@ -4,7 +4,7 @@ import type { OperationResult } from '../../app/write-services.ts';
 import { wrapUntrusted } from '../../content/boundary.ts';
 import { EXIT_CODES, type ErrorCode } from '../../domain/contracts/enums.ts';
 import type { CliResultOf } from '../../domain/contracts/write-schemas.ts';
-import { MailtrixError } from '../../domain/errors.ts';
+import { MailtrixError, notImplemented } from '../../domain/errors.ts';
 import { given } from '../args.ts';
 import type { Command } from '../context.ts';
 import { approvalsText, auditText, resultText, UNCLEAR_ADVICE, verifiedText } from '../format-writes.ts';
@@ -24,8 +24,9 @@ export const approvalCommands: Record<string, Command> = {
     },
   },
   'approval show': {
-    positionals: ['<id>'],
+    positionals: ['<id>'], options: { html: { type: 'boolean' } },
     async run(context, args) {
+      if (args.flag('html')) notImplemented('approval show --html');
       const preview = await context.withServices((services) => services.approvals.show(args.positional(0)));
       const result: CliResultOf<'approval show'> = { ...toApprovalRow(preview), payload_sha256: preview.payloadSha256, preview: wrapUntrusted(preview.text) };
       context.print(result, fitToWidth(preview.text, process.stdout.columns));

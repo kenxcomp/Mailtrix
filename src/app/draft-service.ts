@@ -6,7 +6,8 @@ import { readSource } from '../storage/source-messages.ts';
 import { immediateBlocking, immediateWithRetry, readTransaction } from '../storage/transaction.ts';
 import { Writer } from '../storage/writer.ts';
 import { finishedBody } from '../compose/body.ts';
-import { MailtrixError } from '../domain/errors.ts';
+import { MailtrixError, notImplemented } from '../domain/errors.ts';
+import { attachmentService } from './attachment-service.ts';
 import { queueSave, writeOut } from './draft-worker.ts';
 import { aboutNew, prepareDraft, refusable, viewDraft, written } from './drafts.ts';
 import { commandRunner } from './model-runner.ts';
@@ -22,7 +23,9 @@ export function draftService(context: ServiceContext): WriteServices['drafts'] {
   const accepted = <T>(answer: { value: T } | { refused: MailtrixError }): T => { if ('refused' in answer) throw answer.refused; return answer.value; };
 
   return {
-    async create(input) {
+    ...attachmentService(context),
+    async create(input, files = []) {
+      if (files.length > 0 || input.attachOriginal !== undefined || input.bodyFormat === 'markdown') notImplemented('draft create with attachments or Markdown');
       const about = aboutNew('cli', input, now());
       const { draft, owner, source } = accepted(await immediateWithRetry(db, () => {
         const account = required(getAccount(db, input.accountId), 'account');

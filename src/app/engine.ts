@@ -1,6 +1,6 @@
 import { LIMITS } from '../domain/contracts/limits.ts';
 import { MailtrixError } from '../domain/errors.ts';
-import type { Clock, CredentialStore, HttpTransport, Logger, NotifierChannel, SecurityAnalyzer } from '../domain/ports.ts';
+import type { Clock, CredentialStore, HttpTransport, LocalZone, Logger, NotifierChannel, SecurityAnalyzer } from '../domain/ports.ts';
 import { createRedactor, type Redactor } from '../credentials/redactor.ts';
 import type { AccountCycleReport, EngineTimings } from '../domain/types.ts';
 import { GmailPacers } from '../providers/gmail/pacing.ts';
@@ -47,6 +47,12 @@ export type EngineCheckpoint =
   | 'llm.before_authorize' | 'llm.after_authorize'
   /** The `authorize` pair only for outbound channels, before and after the transaction directly before the request. */
   | 'notify.claimed' | 'notify.before_authorize' | 'notify.after_authorize' | 'notify.delivered' | 'notify.suppressed'
+  /** A run was taken; the section of one account is stored; before and after the transaction that ends the run. */
+  | 'schedule.claimed' | 'schedule.section_done' | 'schedule.before_commit' | 'schedule.after_commit'
+  /** The `authorize` pair for every channel, also `native`. */
+  | 'report.claimed' | 'report.before_authorize' | 'report.after_authorize' | 'report.delivered'
+  /** For a draft: the attachments of the original have a temporary name; their rows are committed. */
+  | 'attachments.fetched' | 'attachments.stored'
   | OperationCheckpoint
   | TokenCheckpoint;
 
@@ -67,6 +73,8 @@ export interface EngineDeps {
   /** The caller holds the daemon lock of this home, so an upgrade of the database does not take it. */
   holdsDaemonLock?: boolean;
   timings?: EngineTimings;
+  /** The zone of this computer, asked at each tick. Defaults to what macOS says at that moment. */
+  zone?: LocalZone;
   /** Backoff jitter in [0, 1). Defaults to Math.random. */
   random?: () => number;
   /**
@@ -74,7 +82,7 @@ export interface EngineDeps {
    * If it throws, the engine is dead: the pending call rejects with that error, no later step runs and
    * nothing more is written, as if the process had been killed. Open a new engine on the same home to recover.
    */
-  checkpoint?: (name: EngineCheckpoint, context: { accountId: string; channelId?: string }) => void | Promise<void>;
+  checkpoint?: (name: EngineCheckpoint, context: { /** Empty where a run or report belongs to no single account. */ accountId: string; channelId?: string; scheduleId?: string }) => void | Promise<void>;
 }
 
 export interface RunReport { accounts: AccountCycleReport[] }
@@ -83,7 +91,7 @@ export interface Engine {
   /**
    * One pass, then resolves: for every account that is due at `clock.now()`, sync until caught up, triage
    * every pending job, write waiting drafts, run waiting operations, look for notices and deliver notifications that
-   * are due. Accounts run independently.
+   * are due. Accounts run independently. Then the schedules that are due and the runs by hand, and their reports.
    * `force` ignores the poll interval and backoff, but never `auth_failed` or `credential_missing`, nor a time
    * until which the server asked to wait: such an account is reported with its stored error.
    */

@@ -32,13 +32,13 @@ const answer = (status: number, body: unknown = '', headers: Record<string, stri
 
 test('what each service gets', () => {
   const hook = webhook.request(message, { url: WEBHOOK_URL, secret: 's' }, {}, at);
-  assert.deepEqual(JSON.parse(hook.body!), { version: 1, id: message.id, kind: 'message', severity: 'important', account_id: 'a', account_label: 'Work', title: message.title, body: message.body, created_at: 5 });
+  assert.deepEqual(JSON.parse(String(hook.body)), { version: 1, id: message.id, kind: 'message', severity: 'important', account_id: 'a', account_label: 'Work', title: message.title, body: message.body, created_at: 5 });
   assert.equal(hook.headers['x-mailtrix-signature'], `v1=${createHmac('sha256', 's').update(`1700000000.${hook.body}`).digest('hex')}`);
   assert.deepEqual([hook.guard, hook.direct, webhook.request(message, { url: WEBHOOK_URL }, { allowLocalNetwork: true }, at).guard], ['public', true, undefined]);
-  assert.deepEqual(JSON.parse(telegram.request(message, { token: TELEGRAM_TOKEN }, { chatId: '-1', topicId: 7 }, at).body!), {
+  assert.deepEqual(JSON.parse(String(telegram.request(message, { token: TELEGRAM_TOKEN }, { chatId: '-1', topicId: 7 }, at).body)), {
     chat_id: '-1', text: 'Bob <b>\nHi ＠all ／start', link_preview_options: { is_disabled: true }, disable_notification: true, message_thread_id: 7,
   });
-  const signed = JSON.parse(feishu.request(message, { url: FEISHU_URL, secret: 's' }, {}, at).body!);
+  const signed = JSON.parse(String(feishu.request(message, { url: FEISHU_URL, secret: 's' }, {}, at).body));
   assert.deepEqual(signed, { msg_type: 'text', content: { text: 'Bob ＜b＞\nHi @all /start' }, timestamp: '1700000000', sign: createHmac('sha256', '1700000000\ns').update('').digest('base64') });
 });
 

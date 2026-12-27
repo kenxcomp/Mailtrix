@@ -39,6 +39,10 @@ const WARNINGS: Record<WarningCode, string> = {
   raw_notes: 'The text is the notes themselves, because no model wrote them out.',
   new_links: 'The text has links that are not in the original:',
   attachments_omitted: 'The attachments of the original are not included.',
+  misleading_link: 'These links show another address than the one that they open:',
+  attachment_dangerous: 'These files can run as a program:',
+  attachment_disguised: 'The names of these files hide what they are:',
+  attachment_macro: 'These documents can contain macros:',
 };
 
 export interface PreviewFacts {

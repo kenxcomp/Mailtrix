@@ -184,7 +184,7 @@ test('FIXTURE-14 the list of writes depends on the policy and holds the document
   for (const [provider, method, url, policy] of [
     ['gmail', 'POST', `${gmail}/drafts`, 'read_only'], ['gmail', 'POST', `${gmail}/messages/send`, 'triage_actions'], ['gmail', 'POST', `${gmail}/messages/18ab/trash`, 'triage_actions'],
     ['gmail', 'POST', `${gmail}/messages/batchDelete`, 'gated_send'], ['gmail', 'POST', `${gmail}/drafts/send`, 'gated_send'], ['gmail', 'POST', `${gmail}/messages/send?x=1`, 'gated_send'], ['gmail', 'GET', `${gmail}/drafts`, 'gated_send'],
-    ['outlook', 'POST', `${graph}/sendMail`, 'triage_actions'], ['outlook', 'POST', `${graph}/messages/a/send`, 'gated_send'], ['outlook', 'POST', `${graph}/messages/a/permanentDelete`, 'triage_actions'],
+    ['outlook', 'POST', `${graph}/sendMail`, 'triage_actions'], ['outlook', 'POST', `${graph}/messages/a/reply`, 'gated_send'], ['outlook', 'POST', `${graph}/messages/a/permanentDelete`, 'triage_actions'],
     ['outlook', 'PATCH', `${graph}/messages/a`, 'drafts_only'], ['outlook', 'POST', 'https://graph.microsoft.com/v1.0/users/a/sendMail', 'gated_send'], ['outlook', 'POST', 'http://graph.microsoft.com/v1.0/me/sendMail', 'gated_send'],
   ] as const) assert.equal(matchVendorWrite(provider, method, url, policy), null, `${method} ${url} ${policy}`);
 });

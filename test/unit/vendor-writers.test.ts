@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import type { WritePolicy } from '../../src/domain/contracts/writes.ts';
 import { MailtrixError } from '../../src/domain/errors.ts';
-import type { AccessTokens, MailWriter } from '../../src/domain/ports.ts';
+import type { AccessTokens, MailWriter, MessageDispatch } from '../../src/domain/ports.ts';
 import { Secret } from '../../src/domain/secret.ts';
 import type { ApiDeps } from '../../src/providers/api-client.ts';
 import { createGmailWriter } from '../../src/providers/gmail/writer.ts';
 import { createGraphWriter } from '../../src/providers/graph/writer.ts';
 import { VendorHost, VendorNet, type VendorReply, type VendorRequest } from '../support/vendor-net.ts';
-import { FakeClock } from '../support/fakes.ts';
+import { FakeClock, messageDispatch } from '../support/fakes.ts';
 
 type Answers = Record<string, VendorReply | ((request: VendorRequest) => VendorReply)>;
 
@@ -28,14 +28,15 @@ async function vendor(t: TestContext, provider: 'gmail' | 'outlook', answers: An
   const tokens: AccessTokens = { get: async () => new Secret(`token-${token}`), replace: async () => new Secret(`token-${token += 1}`) };
   const deps: ApiDeps = { http: net.transport, clock, tokens, signal: new AbortController().signal, timeoutMs: 200 };
   const writer = provider === 'gmail' ? createGmailWriter(deps, policy) : createGraphWriter(deps, policy);
-  const run = async <T>(use: (w: MailWriter, dispatch: () => Promise<void>) => Promise<T>): Promise<T | string> => {
+  const run = async <T>(use: (w: MailWriter, dispatch: MessageDispatch) => Promise<T>): Promise<T | string> => {
     log.length = 0;
-    try { return await use(writer, async () => { log.push('!'); }); } catch (error) { return error instanceof MailtrixError ? error.code : String(error); }
+    try { return await use(writer, messageDispatch(async () => { log.push('!'); })); } catch (error) { return error instanceof MailtrixError ? error.code : String(error); }
   };
   return { host, log, run, answers, net };
 }
 const target = (provider: 'gmail' | 'outlook') => (provider === 'gmail' ? { provider, id: 'm1', places: ['INBOX'], inbox: true } : { provider, id: 'm1', places: ['in'] });
-const outgoing = { mime: Buffer.from('Subject: x\r\n\r\nhi\r\n'), from: 'a@x.test', recipients: ['b@x.test'], thread: 't1', folder: null, sentCopy: 'provider' as const };
+const bytes = Buffer.from('Subject: x\r\n\r\nhi\r\n');
+const outgoing = { mime: bytes, parts: { mime: bytes, files: [] }, subject: 'x', from: 'a@x.test', recipients: ['b@x.test'], thread: 't1', folder: null, sentCopy: 'provider' as const };
 
 test('Gmail: one exact request for each action, none for what is as wanted already', async (t) => {
   let labels = ['INBOX'];
@@ -45,7 +46,7 @@ test('Gmail: one exact request for each action, none for what is as wanted alrea
     'POST messages/m1/modify': ok, 'POST messages/m1/trash': ok, 'POST messages/send': ok, 'POST drafts': ok,
   });
   const mail = target('gmail');
-  const cases: [(w: MailWriter, d: () => Promise<void>) => Promise<unknown>, string][] = [
+  const cases: [Use, string][] = [
     [(w, d) => w.applyLabel(mail, 'Later', d), 'POST messages/m1/modify 1 {"addLabelIds":["Label_1"]}'],
     [(w, d) => w.archive(mail, d), 'POST messages/m1/modify 1 {"removeLabelIds":["INBOX"]}'],
     [(w, d) => w.quarantine(mail, d), 'POST messages/m1/modify 1 {"addLabelIds":["SPAM"],"removeLabelIds":["INBOX"]}'],
@@ -105,7 +106,7 @@ test('Graph: categories are kept, a concurrent change is read once more, and a f
   assert.ok(f.host.requests.every(({ headers }) => String(headers.prefer).includes('ImmutableId')));
 });
 
-type Use = (w: MailWriter, d: () => Promise<void>) => Promise<unknown>;
+type Use = (w: MailWriter, d: MessageDispatch) => Promise<unknown>;
 
 test('Gmail: what each action does to mail that was moved since the decision, or was not', async (t) => {
   let labels: string[] = [];

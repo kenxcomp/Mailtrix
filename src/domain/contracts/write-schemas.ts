@@ -1,9 +1,10 @@
 import { z } from 'zod';
-import { AUDIT_EVENTS } from './enums.ts';
+import { AUDIT_EVENTS, ERROR_CODES } from './enums.ts';
+import { HUB_RESULT_SCHEMAS } from './hub-schemas.ts';
 import { LIMITS } from './limits.ts';
 import { wrappedSchema } from './schemas.ts';
 import {
-  APPROVAL_ACTIONS, APPROVAL_STATES, DRAFT_ENGINES, DRAFT_KINDS, DRAFT_ORIGINS, DRAFT_STATES, DRAFT_TARGETS, OPERATION_STATES,
+  APPROVAL_ACTIONS, APPROVAL_STATES, ATTACHMENT_ORIGINS, ATTACHMENT_STATES, BODY_FORMATS, DRAFT_ENGINES, DRAFT_KINDS, DRAFT_ORIGINS, DRAFT_STATES, DRAFT_TARGETS, OPERATION_STATES,
   RECIPIENT_ORIGINS, REQUEST_ACTORS, SENT_COPY_MODES, WARNING_CODES,
 } from './writes.ts';
 
@@ -41,11 +42,25 @@ export type RemoteTarget = z.infer<typeof remoteTargetSchema>;
 export const KENOTEX_DATE = /^\d{4}-\d{2}-\d{2}( \d{2}:\d{2})?$/;
 const kenotexDate = z.string().regex(KENOTEX_DATE);
 
-/** The finished message is a pure function of this, the account's address, the recipients and the subject. */
+/** One file of a message. The bytes are those with this digest. */
+export const attachedFileSchema = z.strictObject({
+  sha256: z.string().regex(/^[0-9a-f]{64}$/), filename: z.string().min(1).max(LIMITS.attachmentNameMaxChars), mime_type: z.string().min(3).max(255),
+  size: z.number().int().min(0).max(LIMITS.attachmentsMaxBytes), origin: z.enum(ATTACHMENT_ORIGINS),
+  /** The place in the stored list of the original, as in `attachments.position`. Null exactly for a local file. */
+  source_position: z.number().int().min(0).nullable(),
+});
+export type AttachedFile = z.infer<typeof attachedFileSchema>;
+
+/** The finished message is a pure function of this, the account's address, the recipients, the subject and the files it names. */
 export const messageContentSchema = z.strictObject({
   from: z.string(),
-  /** Complete, with a quote or the forwarded original. */
+  /** Complete, with a quote or the forwarded original. For `markdown` it is `plainOf(html)`. */
   text: z.string(),
+  /** These three are missing in requests and queued saves of Phase 3, and always written since. Missing means plain and without files. */
+  body_format: z.enum(BODY_FORMATS).optional(),
+  /** Sent as it is here. Null exactly for `plain`. */
+  html: z.string().nullable().optional(),
+  attachments: z.array(attachedFileSchema).max(LIMITS.attachmentsMax).optional(),
   message_id: z.string(), date: epochMs,
   in_reply_to: z.string().nullable(), references: z.array(z.string()),
   /** Gmail only. */
@@ -112,6 +127,11 @@ export const draftRowSchema = z.strictObject({
   save_to: z.enum(DRAFT_TARGETS),
   /** State of the newest save at the provider, null if there was none. */
   save_state: z.enum(OPERATION_STATES).nullable(),
+  body_format: z.enum(BODY_FORMATS), attachments_state: z.enum(ATTACHMENT_STATES),
+  /** Why the attachments of the original could not be fetched. Null unless the state is `failed`. */
+  attachments_error: z.enum(ERROR_CODES).nullable(),
+  /** In the order in which they are sent. */
+  attachments: z.array(z.strictObject({ name: wrappedSchema, type: wrappedSchema, size: z.number().int(), sha256: z.string() })),
   warnings: wrappedWarnings, created_at: epochMs, updated_at: epochMs,
 });
 export const draftSchema = draftRowSchema.extend({
@@ -142,6 +162,9 @@ export const WRITE_TOOL_SCHEMAS = {
       /** Notes to be written out. */
       intent: z.string().optional(),
       include_quote: z.boolean().optional(), save_to: z.enum(DRAFT_TARGETS).optional(),
+      body_format: z.enum(BODY_FORMATS).optional(),
+      /** Only for a forward: attachments of the original, all or by their place in it, counted from 1. Mailtrix fetches them later. */
+      attach_original: z.union([z.literal('all'), z.array(z.number().int().min(1).max(1000)).min(1).max(LIMITS.attachmentsMax)]).optional(),
     }),
     result: draftSchema,
   },
@@ -179,7 +202,11 @@ export type WriteToolResult<T extends WriteToolName> = z.output<(typeof WRITE_TO
 /** `--json` of commands that have no tool. */
 export const CLI_RESULT_SCHEMAS = {
   /** `preview` is the text of the human output. The first characters of `payload_sha256` are what the user types. */
-  'approval show': approvalRowSchema.extend({ payload_sha256: z.string(), preview: wrappedSchema }),
+  'approval show': approvalRowSchema.extend({
+    payload_sha256: z.string(), preview: wrappedSchema,
+    /** Only with `--html`. Null for a message without an HTML part and for every other request. */
+    html: wrappedSchema.nullable().optional(),
+  }),
   /** Only for an operation that is `done`. Any other end is an error with its code, or `outcome_unknown`. */
   'approval approve': z.strictObject({ ok: z.literal(true), id, outcome: z.string(), refused_recipients: z.array(wrappedSchema), sent_copy: z.enum(['provider', 'stored', 'failed']).nullable() }),
   /** Newest first. */
@@ -203,6 +230,7 @@ export const CLI_RESULT_SCHEMAS = {
     enabled: z.boolean(), identity: z.string().nullable(), category: z.strictObject({ id: z.string(), name: z.string() }).nullable(), accounts: z.array(id),
   }),
   'kenotex categories': z.strictObject({ categories: z.array(z.strictObject({ id: z.string(), name: z.string() })) }),
+  ...HUB_RESULT_SCHEMAS,
 } as const;
 export type CliResultName = keyof typeof CLI_RESULT_SCHEMAS;
 export type CliResultOf<T extends CliResultName> = z.output<(typeof CLI_RESULT_SCHEMAS)[T]>;

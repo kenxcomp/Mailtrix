@@ -42,6 +42,16 @@ export type DraftTarget = (typeof DRAFT_TARGETS)[number];
 export const DRAFT_ENGINES = ['given', 'llm', 'template'] as const;
 export type DraftEngine = (typeof DRAFT_ENGINES)[number];
 
+/** `markdown`: the own text of the draft is Markdown, and the message gets an HTML part. */
+export const BODY_FORMATS = ['plain', 'markdown'] as const;
+export type BodyFormat = (typeof BODY_FORMATS)[number];
+/** `wanted`: the daemon still has to fetch the attachments of the original. `ready`: every one of the draft is stored. */
+export const ATTACHMENT_STATES = ['none', 'wanted', 'ready', 'failed'] as const;
+export type AttachmentState = (typeof ATTACHMENT_STATES)[number];
+/** `file`: a local file that the user named. `original`: part of the message that is forwarded. */
+export const ATTACHMENT_ORIGINS = ['file', 'original'] as const;
+export type AttachmentOrigin = (typeof ATTACHMENT_ORIGINS)[number];
+
 export const OPERATION_STATES = ['pending', 'running', 'done', 'failed', 'unknown'] as const;
 export type OperationState = (typeof OPERATION_STATES)[number];
 /** What `approval list` and `list_approvals` show: the operation's state once there is one. */
@@ -55,17 +65,22 @@ export const OPERATION_OUTCOMES = {
 export type OperationOutcome = keyof typeof OPERATION_OUTCOMES | `failed:${string}`;
 
 /** Why a request cannot be approved: the `refusal` of an `approval_invalid` error, and the outcome of `approval.refused`. */
-export const APPROVAL_REFUSALS = ['not_pending', 'expired', 'altered', 'policy', 'settings', 'wrong_code'] as const;
+export const APPROVAL_REFUSALS = [
+  'not_pending', 'expired', 'altered', 'policy', 'settings', 'wrong_code',
+  /** A stored file is missing or not the one that was named. */
+  'attachment',
+] as const;
 export type ApprovalRefusal = (typeof APPROVAL_REFUSALS)[number];
 
 /** Who chose a recipient. `sender`: of the original. `original`: in its To or Cc. */
 export const RECIPIENT_ORIGINS = ['sender', 'original', 'user', 'agent', 'rule'] as const;
 export type RecipientOrigin = (typeof RECIPIENT_ORIGINS)[number];
 
-/** In the order in which a preview shows them. `values` of a warning are named in plan 3, section 8.1. */
+/** In the order in which a preview shows them. `values` of a warning are named in plan 3, section 8.1, and plan 4A, section 8.1. */
 export const WARNING_CODES = [
   'reply_to_mismatch', 'reply_to_unknown', 'address_skipped', 'new_recipient', 'external_domain', 'lookalike_address',
   'risky_source', 'agent_text', 'model_text', 'raw_notes', 'new_links', 'attachments_omitted',
+  'misleading_link', 'attachment_dangerous', 'attachment_disguised', 'attachment_macro',
 ] as const;
 export type WarningCode = (typeof WARNING_CODES)[number];
 
@@ -87,7 +102,7 @@ export const DEFAULT_SMTP_PORTS = { tls: 465, starttls: 587 } as const;
 /** An IMAP label is a keyword. */
 export const KEYWORD = /^[A-Za-z0-9_.-]{1,64}$/;
 
-export const LLM_PURPOSES = ['triage', 'draft', 'kenotex'] as const;
+export const LLM_PURPOSES = ['triage', 'draft', 'kenotex', 'schedule'] as const;
 export type LlmPurpose = (typeof LLM_PURPOSES)[number];
 
 /** Why the notes of a draft were not written out by a model. */

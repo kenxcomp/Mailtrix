@@ -1,6 +1,6 @@
 import { Worker } from 'node:worker_threads';
 import { LIMITS } from '../domain/contracts/limits.ts';
-import { MailtrixError } from '../domain/errors.ts';
+import { MailtrixError, notImplemented } from '../domain/errors.ts';
 import { unreadableMessage, type ParsedMail } from './message.ts';
 import type { ParseJob, ParseReply } from './parse-worker.ts';
 
@@ -10,8 +10,15 @@ export interface ContentParser {
    * with whatever headers could be read safely. `complete` is false when the source was cut.
    */
   parse(source: Uint8Array, options: { complete: boolean }): Promise<ParsedMail>;
+  /**
+   * The bytes of these attachments, by their place in the list that `parse` makes of the same source, or of all. In the
+   * worker as well. Rejects if a place does not exist or the source cannot be read.
+   */
+  extract(source: Uint8Array, positions: readonly number[] | 'all', limits: { files: number; bytes: number }): Promise<ExtractedFile[]>;
   close(): Promise<void>;
 }
+/** `filename` and `mimeType` as `parse` stores them. */
+export interface ExtractedFile { position: number; filename: string | null; mimeType: string; bytes: Uint8Array }
 
 const START_TIMEOUT_MS = 30_000;
 const HEAP_LIMIT_MB = 256;
@@ -51,6 +58,7 @@ export function createContentParser(options: { timeoutMs?: number } = {}): Conte
       queue = result.catch(() => {});
       return result;
     },
+    extract: async () => notImplemented('attachments of an original'),
     async close() {
       closing.abort();
       const current = await worker?.catch(() => null);

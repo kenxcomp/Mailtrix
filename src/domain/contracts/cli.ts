@@ -49,13 +49,21 @@ channel list | test <id> | enable <id> | disable <id> | remove <id>
 
 draft create --account <id> --kind reply|reply_all|forward|new [--message <id>] [--to <address>...] [--cc <address>...]
         [--subject <text>] [--body-stdin | --intent <text>] [--no-quote] [--save local|provider]
+        [--format plain|markdown] [--attach <file>...] [--attach-original all|<n,...>]
 draft list [--account <id>] | show <id> | update <id> --body-stdin | save <id> | send <id> | discard <id>
+draft attach <id> <file>... | detach <id> <n> | attach-original <id> [all|<n,...>]
 mail label <message-id> <label> | archive <message-id> | quarantine <message-id> | delete <message-id> [--permanent]
-approval list [--all] | show <id> | approve <id> | reject <id>
+approval list [--all] | show <id> [--html] | approve <id> | reject <id>
 audit list [--account <id>] [--limit <n>] [--cursor <c>] | verify
 
 kenotex enable --category <id> --account <id>... | disable | status | categories
 kenotex propose <message-id> [--kind todo|event] [--title <text>] [--deadline <date>] [--start <date>] [--end <date>]
+
+instructions show [--revision <n>] | set-stdin | edit | history | rollback <rev>
+
+schedule add --id <id> --kind briefing|followups|digest|custom --cron <expression> [--title <text>] [--prompt <text> | --prompt-stdin]
+             [--timezone <zone>] [--account <id>...] [--channel <id>...] [--catch-up latest|skip] [--unanswered-days <n>] [--always]
+schedule list | show <id> | enable <id> | disable <id> | run <id> [--preview] | remove <id>
 
 section add --id <id> --title <text> [--position <n>]
 section list | rename <id> <title> | remove <id> | assign <subscription-id> <section-id|none>

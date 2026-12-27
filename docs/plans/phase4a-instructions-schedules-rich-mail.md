@@ -336,6 +336,40 @@ approval show <id> [--html]
 
 The contract commit fixes the remaining names in code and adds them here as section 8.1.
 
+### 8.1 Notes to the contract commit
+
+**Where the names are.** Instructions and schedules: `src/domain/contracts/hub-names.ts` (vocabularies, and the state that each reason of a run belongs to) and `hub-schemas.ts` (stored options, model answer, `--json` shapes). Messages, drafts and files: `write-schemas.ts` and `writes.ts`. Limits: `limits.ts`. Vendor requests: `vendor-requests.ts`. Service signatures: `src/app/hub-services.ts` and `write-services.ts`. SQL guards: migration `0004`. `services.ts` and `engine.ts` name the checkpoints and the injected zone.
+
+**Ports**
+- `prepare()` and `release()` are not on every `Dispatch` but on `MessageDispatch`, which only `saveDraft` and `send` get. No other change is made in several requests, so nothing else can reach them.
+- `OutgoingMessage` has the complete bytes and, for providers that take a large message in several requests, `parts`: the MIME without attachments and each file with the bytes whose digest was checked.
+- `ContentParser.extract(source, positions | 'all', limits)` also returns name and type as `parse` stores them, for the comparison of 6.7.
+- `graph.attachments` is one more read request (`GET /v1.0/me/messages/{id}/attachments`). The comparison before `/send` needs it.
+- `OWN_DRAFT_WRITES` names the requests that are allowed only for the writer's own draft. The write client refuses them until it tracks these drafts.
+
+**Columns in addition to section 5:** `drafts.attachments_attempts` and `drafts.attachments_not_before`, for the backoff of 6.7. `drafts.starts` belongs to the text. Because every new table refuses an insert that meets a row, `ON CONFLICT` cannot be used on them: look first, then insert or update.
+
+**Numbers.** Places that a person or an agent names count from 1: `--attach-original`, `draft detach`, `attach_original`, and the services behind them. `source_position`, `drafts.attach_original` and `attachments.position` in the database count from 0.
+
+**Drafts**
+- `drafts.create(input, files)` stores local files and fetches originals before it resolves. `files` is a second parameter and not a part of `NewDraft`, so that the shape that MCP uses cannot name a file.
+- `get_draft`, `list_drafts` and `draft show` also have `attachments_error`: why the state is `failed`. An attachment is `{name, type, size, sha256}`, with name and type wrapped.
+- `approval show --json --html` adds `html`, wrapped.
+
+**Instructions and schedules**
+- `instructions.set(text, {origin, basedOn})` is the service behind `set-stdin` and `edit`; the editor belongs to the command line. `basedOn` is the SHA-256 of the text that was edited, and `conflict` says that another one is in force.
+- The checkpoint `instructions.replaced` is called inside the open transaction and synchronously. `instructions.written` comes before it.
+- Instructions, titles and prompts are the user's own text and are not wrapped in `--json`. The text of a section is.
+- `schedule run` prints `{"ok": true, "id": <run>}` with `--json`; only with `--preview` does it have the shape of `CLI_RESULT_SCHEMAS`. `instructions set-stdin`, `edit` and `rollback` print the id of the revision in the same way, `schedule add` that of the schedule.
+- The checkpoints of the engine for runs and reports have an empty `accountId` where none belongs to them, and `scheduleId`.
+- In `FileNotificationLine` and `NotificationPayload` a report has the kind `report`.
+
+**Tests**
+- `zone` is injected in services and engine like `clock`. A test that does not set it depends on the zone of the computer.
+- `test/support/phase3-home.ts` holds the SHA-256 of the bytes that Phase 3 makes of a waiting request and a queued save.
+- The Graph stand-in refuses bodies above 4 MiB, not 4,000,000 bytes: a file just below 3,000,000 bytes needs a little more than that as base64 in JSON. Which of both Graph means is not documented; a certain refusal makes the writer take the other way (6.9), and the smoke tests have to show it.
+- The guards of section 5 are part of the migration and so of this commit. `MIG-07` therefore passes from the start; its proof is that it fails when a guard is removed.
+
 ## 9. Acceptance tests
 
 Rules of P1, P2 and P3 section 9 apply. All servers are local fakes; time, zone and sleep are injected. All earlier IDs stay and must pass. Earlier tests may change only where they name the newest schema version, the frozen usage text or a closed list of names, require every audit event (`STORE-03`, which then covers those of Phases 1 and 2), or compare the complete stored content of a request, complete draft rows of the CLI and MCP, or the complete schema of `create_draft`. `expectedTestIds` holds the 40 new IDs below, which must go from red to green; the earlier tests are the regression baseline.

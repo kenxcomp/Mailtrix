@@ -130,11 +130,12 @@ export function insertRuleDraft(db: DatabaseSync, source: SourceMessage, rule: S
 export function viewDraft(db: DatabaseSync, draft: StoredDraft): Draft {
   const account = required(getAccount(db, draft.accountId), 'account');
   const source = draft.messageId === null ? null : readSource(db, draft.messageId);
-  const { id, accountId, kind, messageId, state, revision, to, cc, subject, engine, fallbackReason, createdBy, intent, saveTo, saveState } = draft;
+  const { id, accountId, kind, messageId, state, revision, to, cc, subject, engine, fallbackReason, createdBy, intent, saveTo, saveState, bodyFormat, attachmentsState, attachmentsError } = draft;
   const text = finishedBody(kind, draft.text, draft.includeQuote, source);
   const warnings = messageWarnings({ kind, from: senderOf(account), recipients: withOrigins(kind, draft, source, createdBy), text, engine, author: createdBy, source, intent });
   return {
     id, accountId, kind, messageId: messageId === null ? null : String(messageId), state, revision, to, cc, subject, body: state === 'generating' ? null : text, engine, fallbackReason, createdBy,
     saveTo, saveState, warnings, createdAt: new Date(draft.createdAt), updatedAt: new Date(draft.updatedAt),
+    bodyFormat, attachmentsState, attachmentsError, attachments: draft.attachments.map(({ filename, mime_type, size, sha256, origin }) => ({ filename, mimeType: mime_type, size, sha256, origin })),
   };
 }

@@ -29,7 +29,7 @@ export function toPreview(db: DatabaseSync, found: RequestWithStatus, content: R
   const account = required(getAccount(db, request.account_id), 'account');
   const warnings = mergeWarnings(content.content.warnings, currentWarnings(db, content, source));
   return {
-    ...toApproval(found), warnings, payloadSha256: request.payload_sha256,
+    ...toApproval(found), warnings, payloadSha256: request.payload_sha256, html: 'text' in content.content ? content.content.html ?? null : null,
     text: previewText({
       request: content, id: request.id, account, actor: request.actor, state: status.state, createdAt: request.created_at, expiresAt: request.expires_at, source, warnings, payloadSha256: request.payload_sha256,
     }),

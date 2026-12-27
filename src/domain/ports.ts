@@ -3,7 +3,7 @@ import type {
   OAuthAccountConfig, ParsedMessage, SecurityContext, SecuritySignals, WriteSettings,
 } from './types.ts';
 import type { OAuthProviderKind } from './contracts/enums.ts';
-import type { MessageContent, RemoteTarget } from './contracts/write-schemas.ts';
+import type { AttachedFile, MessageContent, RemoteTarget } from './contracts/write-schemas.ts';
 import type { Secret } from './secret.ts';
 
 export interface MailProviderAdapter {
@@ -18,8 +18,8 @@ export interface MailSession {
   searchUids(query: { fromUid: number; toUid?: number; since?: Date }): Promise<number[]>;
   /** May omit rows even on success. */
   fetchMetadata(uids: number[]): Promise<Map<number, MessageMeta>>;
-  /** Null when the server answers without the row. */
-  fetchSource(uid: number, maxBytes: number): Promise<Uint8Array | null>;
+  /** At most `maxBytes` from `offset` (0 if missing). Null when the server answers without the row. */
+  fetchSource(uid: number, maxBytes: number, offset?: number): Promise<Uint8Array | null>;
   close(): Promise<void>;
   destroy(): void;
 }
@@ -57,10 +57,27 @@ export interface FeedSession {
  * if the operation may no longer run. Then the method ends with this error and sends no further changing command.
  */
 export type Dispatch = () => Promise<void>;
+/** For a whole message, which some providers take in several requests (plan 4A, section 6.9). The call itself stays the last step before it can be sent or saved. */
+export interface MessageDispatch {
+  (): Promise<void>;
+  /**
+   * The same checks before a request that prepares the change and still sends nothing: a draft of the writer's own, its
+   * attachments. Leaves the operation marked as not dispatched. Rejects like the call itself.
+   */
+  prepare(): Promise<void>;
+  /** Before the writer deletes the draft that it made itself, also when the operation may no longer run (plan 4A, section 6.9). Rejects if the draft has to stay. */
+  release(): Promise<void>;
+}
 export type ActionResult = 'done' | 'already_done' | 'gone';
 /** The bytes, sender and recipients come from one request whose hash was checked. */
 export interface OutgoingMessage {
   mime: Uint8Array;
+  /**
+   * The same message in parts, for a provider that takes a large one in several requests: the MIME without attachments,
+   * and each file with exactly the bytes whose digest was checked, in order.
+   */
+  parts: { mime: Uint8Array; files: readonly { file: AttachedFile; bytes: Uint8Array }[] };
+  subject: string;
   from: string;
   recipients: string[];
   /** Gmail only: the thread to join. */
@@ -80,14 +97,14 @@ export interface SendResult {
  * named message. `outcome_unknown` means that the server may have acted; after every other error nothing has changed.
  */
 export interface MailWriter {
-  saveDraft(message: OutgoingMessage, dispatch: Dispatch): Promise<void>;
+  saveDraft(message: OutgoingMessage, dispatch: MessageDispatch): Promise<void>;
   applyLabel(target: RemoteTarget, label: string, dispatch: Dispatch): Promise<ActionResult>;
   archive(target: RemoteTarget, dispatch: Dispatch): Promise<ActionResult>;
   quarantine(target: RemoteTarget, dispatch: Dispatch): Promise<ActionResult>;
   trash(target: RemoteTarget, dispatch: Dispatch): Promise<ActionResult>;
   /** Fails with `unsupported` where the provider or its scope does not offer it. */
   erase(target: RemoteTarget, dispatch: Dispatch): Promise<ActionResult>;
-  send(message: OutgoingMessage, dispatch: Dispatch): Promise<SendResult>;
+  send(message: OutgoingMessage, dispatch: MessageDispatch): Promise<SendResult>;
   close(): Promise<void>;
 }
 export interface MailWriterFactory {
@@ -123,9 +140,9 @@ export type LlmClientFactory = (profile: LlmProfile, apiKey: Secret | null, http
 
 export interface HttpRequest {
   url: string;
-  method: 'GET' | 'POST' | 'PATCH';
+  method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
   headers: Record<string, string>;
-  body?: string;
+  body?: string | Uint8Array;
   maxResponseBytes: number;
   /** Connect directly and ignore proxy settings. Set for every loopback destination. */
   direct: boolean;
@@ -161,6 +178,9 @@ export interface Clock {
   /** Resolves after `ms` of this clock's time. Rejects when the signal aborts. */
   sleep(ms: number, signal?: AbortSignal): Promise<void>;
 }
+
+/** The IANA name of the zone that the computer is in now. It can change while the process runs. */
+export type LocalZone = () => string;
 
 /** Allowlisted fields only. Never subjects, addresses, bodies, server text or secrets. */
 export interface LogFields {

@@ -175,13 +175,14 @@ export interface LlmRequest {
 
 export interface NotificationPayload {
   id: string;
-  kind: 'message' | 'storm' | 'system';
+  kind: 'message' | 'storm' | 'system' | 'report';
   severity: Severity;
   /** Sanitized, single line, length-limited. */
   title: string;
+  /** The same, except that a `report` for an outbound channel has several lines. */
   body: string;
   sound: boolean;
-  /** Null only for `channel test`. */
+  /** Null only for `channel test` and for a `report`. */
   accountId: string | null;
   accountLabel: string | null;
   /** When the notification was created, not when it is sent. */

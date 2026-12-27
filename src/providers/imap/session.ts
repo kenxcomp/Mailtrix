@@ -77,8 +77,8 @@ export class ImapSession implements MailSession {
     return complete;
   }
 
-  async fetchSource(uid: number, maxBytes: number): Promise<Uint8Array | null> {
-    const row = await this.#call(() => this.#client.fetchOne(String(uid), { uid: true, source: { start: 0, maxLength: maxBytes } }, { uid: true }));
+  async fetchSource(uid: number, maxBytes: number, offset = 0): Promise<Uint8Array | null> {
+    const row = await this.#call(() => this.#client.fetchOne(String(uid), { uid: true, source: { start: offset, maxLength: maxBytes } }, { uid: true }));
     if (!row || row.uid !== uid || !row.source) return null;
     if (row.source.length > maxBytes) throw new MailtrixError('protocol_error', 'the server sent more of the message than requested');
     return row.source;

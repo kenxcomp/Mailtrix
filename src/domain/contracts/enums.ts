@@ -44,6 +44,8 @@ export const ERROR_CODES = [
   /** `cursor_expired` is internal: it never becomes the error of an account. */
   'rate_limited', 'cursor_expired', 'oauth_failed', 'oauth_scope_missing', 'channel_rejected',
   'write_not_allowed', 'approval_invalid', 'unsupported', 'outcome_unknown', 'send_rejected', 'kenotex_unavailable',
+  /** The message is larger than the provider or Mailtrix allows. A stored file or the attachment of an original is missing or not what it was. */
+  'message_too_large', 'attachment_unavailable',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
@@ -83,6 +85,8 @@ export type ParseStatus = (typeof PARSE_STATUSES)[number];
 
 export const SUPPRESSION_REASONS = [
   'muted', 'already_read', 'not_visible', 'thread_cooldown', 'storm', 'obsolete',
+  /** The user's standing instructions, as a model applied them. */
+  'instructions',
 ] as const;
 export type SuppressionReason = (typeof SUPPRESSION_REASONS)[number];
 
@@ -105,6 +109,12 @@ export const WRITE_AUDIT_EVENTS = [
   'operation.queued', 'operation.started', 'operation.finished', 'operation.refused',
   'kenotex.changed',
 ] as const;
+/** Events of plan 4A. No text, name of a file or prompt is in them. */
+export const HUB_AUDIT_EVENTS = [
+  'instructions.changed', 'schedule.changed', 'schedule.finished', 'draft.attached',
+  /** As `operation.started`, before the first request of an upload that still sends nothing. */
+  'operation.prepared',
+] as const;
 export const AUDIT_EVENTS = [
   'account.added', 'account.removed', 'account.resumed', 'account.egress_changed',
   'credential.stored', 'credential.deleted',
@@ -112,7 +122,7 @@ export const AUDIT_EVENTS = [
   'llm.request',
   'account.reauthorized', 'credential.refreshed',
   'channel.added', 'channel.changed', 'channel.removed', 'channel.request', 'digest.changed',
-  ...WRITE_AUDIT_EVENTS,
+  ...WRITE_AUDIT_EVENTS, ...HUB_AUDIT_EVENTS,
 ] as const;
 export type AuditEvent = (typeof AUDIT_EVENTS)[number];
 

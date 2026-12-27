@@ -9,17 +9,19 @@ import { channelCommands } from './commands/channel.ts';
 import { daemonCommands } from './commands/daemon.ts';
 import { doctorCommand } from './commands/doctor.ts';
 import { draftCommands } from './commands/draft.ts';
+import { instructionCommands } from './commands/instructions.ts';
 import { kenotexCommands } from './commands/kenotex.ts';
 import { llmCommands } from './commands/llm.ts';
 import { readCommands } from './commands/read.ts';
 import { rulebookCommands } from './commands/rulebook.ts';
+import { scheduleCommands } from './commands/schedule.ts';
 import { sectionCommands } from './commands/section.ts';
 import { CommandContext, type Command } from './context.ts';
 import { exitCodeOf } from './exit-code.ts';
 
 const COMMANDS: Readonly<Record<string, Command>> = {
   ...accountCommands, ...llmCommands, ...rulebookCommands, ...channelCommands, ...sectionCommands, ...readCommands, ...daemonCommands,
-  ...accountWriteCommands, ...draftCommands, ...approvalCommands, ...kenotexCommands, doctor: doctorCommand,
+  ...accountWriteCommands, ...draftCommands, ...approvalCommands, ...kenotexCommands, ...instructionCommands, ...scheduleCommands, doctor: doctorCommand,
 };
 const LONGEST_NAME = 3;
 

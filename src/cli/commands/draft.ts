@@ -3,6 +3,7 @@ import type { Services } from '../../app/services.ts';
 import type { NewDraft, RequestReceipt } from '../../app/write-services.ts';
 import { LIMITS } from '../../domain/contracts/limits.ts';
 import type { DraftKind, DraftTarget } from '../../domain/contracts/writes.ts';
+import { notImplemented } from '../../domain/errors.ts';
 import { given, usage, type Args } from '../args.ts';
 import type { Command, CommandContext } from '../context.ts';
 import { draftsText, draftText, requestText } from '../format-writes.ts';
@@ -17,8 +18,9 @@ const bodyFromStdin = () => readStdin('the text', LIMITS.draftTextMaxBytes + 2);
 
 export const draftCommands: Record<string, Command> = {
   'draft create': {
-    options: { account: text, kind: text, message: text, to: many, cc: many, subject: text, 'body-stdin': flag, intent: text, 'no-quote': flag, save: text },
+    options: { account: text, kind: text, message: text, to: many, cc: many, subject: text, 'body-stdin': flag, intent: text, 'no-quote': flag, save: text, format: text, attach: many, 'attach-original': text },
     async run(context, args) {
+      if (args.has('format') || args.has('attach') || args.has('attach-original')) notImplemented('draft create with a format or attachments');
       if (args.flag('body-stdin') && args.has('intent')) throw usage('use either --body-stdin or --intent');
       const input: NewDraft = {
         accountId: args.required('account'), kind: oneOf('kind', ['reply', 'reply_all', 'forward', 'new'] satisfies DraftKind[], args.required('kind')),
@@ -57,6 +59,9 @@ export const draftCommands: Record<string, Command> = {
       context.done('Draft changed. Requests that exist already keep the earlier text.');
     },
   },
+  'draft attach': { positionals: ['<id>', '<file>'], run: async () => notImplemented('draft attach') },
+  'draft detach': { positionals: ['<id>', '<n>'], run: async () => notImplemented('draft detach') },
+  'draft attach-original': { positionals: ['<id>'], run: async () => notImplemented('draft attach-original') },
   'draft save': change((services, args) => services.drafts.save(args.positional(0)), ['<id>'], 'The daemon, or the next mailtrix sync --once, saves the draft at the mail provider.'),
   'draft discard': change((services, args) => services.drafts.discard(args.positional(0)), ['<id>'], 'Draft discarded.'),
   'draft send': request((services, args) => services.drafts.send(args.positional(0)), ['<id>']),

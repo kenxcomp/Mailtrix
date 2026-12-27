@@ -2,7 +2,7 @@ import { once } from 'node:events';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { MailtrixError } from '../../src/domain/errors.ts';
-import type { Clock, CredentialStore, NotifierChannel } from '../../src/domain/ports.ts';
+import type { Clock, CredentialStore, LocalZone, MessageDispatch, NotifierChannel } from '../../src/domain/ports.ts';
 import { Secret } from '../../src/domain/secret.ts';
 import type { NotificationPayload } from '../../src/domain/types.ts';
 
@@ -43,6 +43,18 @@ export class FakeClock implements Clock {
     for (const s of due) s.wake();
     await new Promise((r) => setImmediate(r));
   }
+}
+
+/** The zone of the computer, which a test can change while the product runs. Pass `zone.read` as `zone`. */
+export class FakeZone {
+  name: string;
+  constructor(name = 'UTC') { this.name = name; }
+  readonly read: LocalZone = () => this.name;
+}
+
+/** The last step before a whole message can be sent, with its two companions, for a test of a writer alone. */
+export function messageDispatch(dispatch: () => void | Promise<void>, { prepare = () => {}, release = () => {} }: { prepare?: () => void | Promise<void>; release?: () => void | Promise<void> } = {}): MessageDispatch {
+  return Object.assign(async () => { await dispatch(); }, { prepare: async () => { await prepare(); }, release: async () => { await release(); } });
 }
 
 /** In-memory credential store. Set `unavailable` to simulate a locked keychain, `failAfterParts` for a write of a bundle that ends in the middle. */
