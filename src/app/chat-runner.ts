@@ -6,6 +6,7 @@ import { Lanes } from '../chat/lanes.ts';
 import { deliverLines } from '../chat/outbox.ts';
 import type { Slots } from '../chat/slots.ts';
 import { createSpeaker } from '../chat/speaker.ts';
+import { assertCurrent } from '../chat/standing.ts';
 import { TelegramTransport } from '../chat/telegram/transport.ts';
 import type { ChatSink, ChatTransport } from '../chat/transport.ts';
 import type { Redactor } from '../credentials/redactor.ts';
@@ -102,8 +103,9 @@ export class ChatRunner {
     const { db, writer, clock, vitals } = this.#deps;
     const { id, kind, name, content, accountIds, revision, createdAt } = this.bot;
     const audited = (what: 'message' | 'file', result: Parameters<typeof auditRequest>[4]) => writer.runShared(() => { auditRequest(db, 'daemon', this.bot, what, result, this.#now()); });
+    const bot = { id, kind, name, content, accountIds, revision, createdAt };
     const context: ChatContext = {
-      bot: { id, kind, name, content, accountIds, revision, createdAt }, home: this.#deps.home, db, writer, now: () => this.#now(), stop: this.#stop, ports: this.#deps.ports, showing: new Map(),
+      bot, home: this.#deps.home, db, writer: writer.guardedBy(() => { assertCurrent({ db, bot }); }), plainWriter: writer, now: () => this.#now(), stop: this.#stop, ports: this.#deps.ports, showing: new Map(),
       reach: (point) => this.#deps.reach(point, id),
       speaker: createSpeaker({ kind, clock, send: (chat, message, key, signal) => transport.send(chat, message, key, signal), audit: (outcome) => audited('message', outcome) }),
       sleep: (ms) => clock.sleep(ms, this.#stop), onLine: () => { this.#lines.ring(); },

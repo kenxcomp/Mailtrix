@@ -45,15 +45,18 @@ export type Decision = { accepted: string } | null;
 /**
  * The deciding transaction (plan 4B, section 6.8, step 4): every check, the answer to the user, and the end of the message with
  * the code. `areFilesIntact` was asked right before it, because reading files takes time. Call it with `write`, which runs its
- * argument in one transaction: a second one is needed where a local change cannot be made.
+ * argument in one transaction: a second one is needed where a local change cannot be made. `about` is asked in each of them,
+ * and gives null if the message with the code does not count and is dealt with.
  */
-export async function decideWith(write: <T>(fn: () => T) => Promise<T>, about: () => Deciding, filesOf: string | null): Promise<Decision> {
+export async function decideWith(write: <T>(fn: () => T) => Promise<T>, about: () => Deciding | null, filesOf: string | null): Promise<Decision> {
   try {
-    return await write(() => decide(about(), filesOf));
+    return await write(() => { const deciding = about(); return deciding && decide(deciding, filesOf); });
   } catch (error) {
     if (!(error instanceof NotApplied)) throw error;
     return write(() => {
-      const { db, conversation, inboxId, now } = about();
+      const deciding = about();
+      if (!deciding) return null;
+      const { db, conversation, inboxId, now } = deciding;
       const open = openConfirmation(db, conversation.id);
       finishMessage(db, inboxId);
       if (open) endWith(db, open, 'changed', now);

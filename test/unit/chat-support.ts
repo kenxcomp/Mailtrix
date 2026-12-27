@@ -14,6 +14,7 @@ import { immediate } from '../../src/storage/transaction.ts';
 import type { ChatCheckpoint, ChatContext } from '../../src/chat/context.ts';
 import type { ChatMessage, SendOutcome } from '../../src/chat/transport.ts';
 import { getBot } from '../../src/storage/chat-bots.ts';
+import { assertCurrent } from '../../src/chat/standing.ts';
 import { Writer } from '../../src/storage/writer.ts';
 import { recoverBot } from '../../src/app/chat-recovery.ts';
 import { carryOutConfirmed } from '../../src/app/confirmed.ts';
@@ -85,14 +86,18 @@ export function approving(f: Pick<ReturnType<typeof testHome>, 'home' | 'db' | '
 
 /** The text of a message as a service would show it. */
 export const shown = (message: ChatMessage): string => message.map(({ text }) => text).join('\n');
+/** What the policy of the accounts allows. A function is asked again for each question. */
+export type Egress = 'full' | 'metadata' | (() => 'full' | 'metadata');
 /** A running bot without a transport. `said` holds what it wrote; `answer` decides how each message ends. */
-export function chatContext(f: { home: string; db: DatabaseSync; clock: FakeClock }, { bot = 'bot', reach = async () => {}, model = null, egress = 'full' }: { bot?: string; reach?: (name: ChatCheckpoint) => Promise<void>; /** No model if missing. */ model?: FakeModel | null; egress?: 'full' | 'metadata' } = {}) {
+export function chatContext(f: { home: string; db: DatabaseSync; clock: FakeClock }, { bot = 'bot', reach = async () => {}, model = null, egress = 'full' }: { bot?: string; reach?: (name: ChatCheckpoint) => Promise<void>; /** No model if missing. */ model?: FakeModel | null; egress?: Egress } = {}) {
   const said: { text: string; id: string; message: ChatMessage }[] = [];
   const state = { answer: async (_text: string): Promise<SendOutcome> => ({ kind: 'sent' }), lines: 0, work: 0, folder: async (name: string): Promise<string> => name, files: new Map<string, Uint8Array>() };
   const stop = new AbortController();
   const { id, kind, name, content, accountIds, revision, createdAt } = getBot(f.db, bot)!;
+  const running = { id, kind, name, content, accountIds, revision, createdAt };
+  const plainWriter = new Writer(f.db, () => {});
   const context: ChatContext = {
-    bot: { id, kind, name, content, accountIds, revision, createdAt }, home: f.home, db: f.db, writer: new Writer(f.db, () => {}), now: () => f.clock.now().getTime(), stop: stop.signal, reach,
+    bot: running, home: f.home, db: f.db, writer: plainWriter.guardedBy(() => { assertCurrent({ db: f.db, bot: running }); }), plainWriter, now: () => f.clock.now().getTime(), stop: stop.signal, reach,
     speaker: { async say(_chat, message, messageId) { const outcome = await state.answer(shown(message)); if (outcome.kind === 'sent') said.push({ text: shown(message), id: messageId, message }); return outcome; } },
     sleep: async () => {}, onLine: () => { state.lines += 1; }, showing: new Map(),
     load: async ({ id: file }) => { const bytes = state.files.get(file); if (!bytes) throw new MailtrixError('network_error', 'no such file at the fake'); return bytes; },
@@ -102,12 +107,12 @@ export function chatContext(f: { home: string; db: DatabaseSync; clock: FakeCloc
 }
 
 /** Asks `model` as the real runner would, without its limits and its log. */
-function runnerOf(accountId: string, model: FakeModel | null, egress: 'full' | 'metadata'): LlmRunner {
+function runnerOf(accountId: string, model: FakeModel | null, egress: Egress): LlmRunner {
   return {
     hasModel: () => model !== null,
     async ask<T>(_owner: unknown, question: Question<T>) {
       if (!model) return { answer: null, reason: null };
-      try { return await askFake(question, accountId, model, egress); } catch (error) {
+      try { return await askFake(question, accountId, model, typeof egress === 'function' ? egress() : egress); } catch (error) {
         if (error instanceof MailtrixError && error.code === 'llm_invalid_output') return { answer: null, reason: error.code };
         throw error;
       }
@@ -129,7 +134,7 @@ export function talk(f: Parameters<typeof chatContext>[0] & Parameters<typeof ap
     const reading = codeIn(context, row);
     if (reading) {
       const decided = await takeCode(context, row, reading);
-      if (decided) await carryOutConfirmed({ approving: approving(f), writer: context.writer, checkpointNow: () => {}, stop: chat.stop.signal, abort: chat.stop.signal, assertAlive: () => {}, reach: async () => {} }, decided.accepted);
+      if (decided) await carryOutConfirmed({ approving: approving(f), writer: context.plainWriter, checkpointNow: () => {}, stop: chat.stop.signal, abort: chat.stop.signal, assertAlive: () => {}, reach: async () => {} }, decided.accepted);
     } else if (isCancel(context, row)) await takeCancel(context, row);
     else await dealWith(context, row, 180_000);
     return [...said.slice(before.said).map(({ text }) => text), ...chat.lines().slice(before.lines)].join('\n');

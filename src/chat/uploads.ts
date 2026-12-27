@@ -42,8 +42,6 @@ async function keepFile(c: ChatContext, t: Turn, file: ChatFile): Promise<{ plac
   const staged: StagedAttachment = { ...await stageFile(home, [bytes], maxBytes), filename, mime_type: typeOfFile(filename), origin: 'file', source_position: null };
   return orDiscard([staged], () => c.writer.run(required(getAccount(db, t.accountId), 'account'), () => {
     const now = c.now();
-    // Loading takes time too.
-    assertCurrent(c);
     conversationOf(db, t);
     if (listUploads(db, t, now).length >= LIMITS.chatUploadsMax) throw new MailtrixError('conflict', `${LIMITS.chatUploadsMax} files wait already; put them into a draft first`);
     if (namedBytes(db) + (isNamed(db, staged.sha256) ? 0 : staged.size) > LIMITS.attachmentStoreMaxBytes) throw new MailtrixError('conflict', 'the store for attachments is full; discard drafts with attachments first');

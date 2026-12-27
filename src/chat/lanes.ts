@@ -79,12 +79,12 @@ export class Lanes {
 
   /** Nobody is left without an answer, and no message is tried again for ever. */
   async #broken({ id, conversationId }: Row, error: unknown): Promise<void> {
-    const { db, stop, writer } = this.#c;
+    const { db, stop, plainWriter } = this.#c;
     if (stop.aborted) return;
     if (error instanceof BotChanged) { this.#deps.fail(error); return; }
     this.#deps.log('chat.message_failed', error instanceof MailtrixError ? error.code : error instanceof Error ? error.name : 'unknown');
     try {
-      await writer.runShared(() => { finishMessage(db, id); queueLine(db, conversationId, BROKEN, this.#c.now()); });
+      await plainWriter.runShared(() => { finishMessage(db, id); queueLine(db, conversationId, BROKEN, this.#c.now()); });
       this.#c.onLine();
     } catch (again) { this.#deps.fail(again); }
   }

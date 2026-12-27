@@ -25,7 +25,11 @@ export interface ChatPorts {
 
 /** What every part of a running bot works with. Nothing here gives a way to a login, a policy or another secret. */
 export interface ChatContext {
-  bot: RunningBot; home: string; db: DatabaseSync; writer: Writer; now: () => number;
+  bot: RunningBot; home: string; db: DatabaseSync; now: () => number;
+  /** For everything that a message asks for. A transaction may have waited long for its turn, so each one throws `BotChanged` first if the settings are not those of `bot` any more. */
+  writer: Writer;
+  /** Without that look: only to end or book what has begun already, and to decide a code, which has a check of its own. */
+  plainWriter: Writer;
   /** Aborts when this worker has to end. */
   stop: AbortSignal;
   reach: (name: ChatCheckpoint) => Promise<void>;

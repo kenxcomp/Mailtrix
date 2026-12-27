@@ -63,6 +63,23 @@ test('somebody who was taken off the list hears nothing more', async (t) => {
   assert.deepEqual([f.said.length, f.states()], [0, ['failed 1']]);
 });
 
+test('a line, or the rest of one, that waited for its turn is not sent to somebody who was taken off meanwhile', async (t) => {
+  for (const [text, before] of [['report', 1], ['long '.repeat(1_000), 0]] as const) {
+    const f = setup(t);
+    const sent: string[] = [];
+    f.context.speaker = createSpeaker({ kind: 'telegram', clock: f.clock, audit: async () => {}, send: async (_chat, _message, id) => { sent.push(id); return { kind: 'sent' }; } });
+    if (before === 1) await f.context.speaker.say({ id: '7001', type: 'private' }, plainMessage('x'), 'earlier', f.context.stop);
+    f.line(text);
+    const delivered = deliverLines(f.context);
+    await f.clock.advance(0);
+    assert.deepEqual([sent.length, f.states()], [1, ['sending 1']]);
+    f.db.exec("DELETE FROM chat_allowed WHERE kind = 'user'");
+    await f.clock.advance(5_000);
+    await delivered;
+    assert.deepEqual([sent.length, f.states()], [1, ['failed 1']]);
+  }
+});
+
 test('what a dead worker of one bot has left is given back, not that of another', (t) => {
   const f = setup(t);
   seedBot(f.db, { id: 'other' });

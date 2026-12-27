@@ -19,8 +19,9 @@ export async function deliverLines(c: ChatContext): Promise<void> {
 }
 
 async function deliver(c: ChatContext, line: OutboxRow): Promise<void> {
-  const { db, writer } = c;
-  const isMine = await writer.runShared(() => {
+  // Also under changed settings: a line is booked whatever becomes of it, and the lists are asked by itself.
+  const { db, plainWriter } = c;
+  const isMine = await plainWriter.runShared(() => {
     if (!claimLine(db, line.id)) return false;
     if (isListed(c, line.conversationId) && c.now() - line.createdAt < LIMITS.chatOutboxKeepMs) return true;
     endLine(db, line.id, 'failed');
@@ -30,21 +31,22 @@ async function deliver(c: ChatContext, line: OutboxRow): Promise<void> {
   const outcome = await send(c, line);
   if (outcome.kind === 'sent') {
     if (line.confirmationId !== null && getConfirmation(db, line.confirmationId)?.state === 'finished') await c.reach('chat.reported');
-    await writer.runShared(() => { endLine(db, line.id, 'sent'); });
+    await plainWriter.runShared(() => { endLine(db, line.id, 'sent'); });
     return;
   }
   const attempts = line.attempts + 1;
   // Without a clear answer it may arrive twice at Telegram. That is better than a report that never comes.
   const isOver = outcome.kind === 'rejected' || attempts >= LIMITS.chatOutboxAttempts;
   const waitMs = Math.max(RETRY_MS * 2 ** (attempts - 1), outcome.kind === 'retry' ? outcome.retryAfterMs ?? 0 : 0);
-  await writer.runShared(() => { if (isOver) endLine(db, line.id, 'failed'); else postponeLine(db, line.id, c.now() + waitMs); });
+  await plainWriter.runShared(() => { if (isOver) endLine(db, line.id, 'failed'); else postponeLine(db, line.id, c.now() + waitMs); });
 }
 
-async function send(c: ChatContext, { id, createdAt, chatId, chatType, text }: OutboxRow): Promise<SendOutcome> {
+/** Before each part leaves the lists are asked again, because it may have waited for its turn. */
+async function send(c: ChatContext, { id, conversationId, createdAt, chatId, chatType, text }: OutboxRow): Promise<SendOutcome> {
   let outcome: SendOutcome = { kind: 'rejected', code: 'message_too_large' };
   for (const [index, part] of (answerParts([own(text)], c.bot.kind) ?? []).entries()) {
     // Names the line for good, also after a new start.
-    outcome = await c.speaker.say({ id: chatId, type: chatType }, part, `o-${c.bot.createdAt}-${createdAt}-${id}-${index}`, c.stop);
+    outcome = await c.speaker.say({ id: chatId, type: chatType }, part, `o-${c.bot.createdAt}-${createdAt}-${id}-${index}`, c.stop, () => isListed(c, conversationId));
     if (outcome.kind !== 'sent') return outcome;
   }
   return outcome;

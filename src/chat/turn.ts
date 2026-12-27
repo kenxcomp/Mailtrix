@@ -107,7 +107,6 @@ async function take(c: ChatContext, t: Turn, step: Exclude<ChatStep, { step: 're
 
 /** Text of the program and of a model, for the next question. `isLast`: the message is dealt with, unless the next worker has to do it again. */
 const remember = (c: ChatContext, t: Turn, entry: Parameters<typeof addEntry>[2], isLast = false): Promise<void> => c.writer.runShared(() => {
-  assertCurrent(c);
   addEntry(c.db, t, entry, c.now());
   if (isLast) finishMessage(c.db, t.inboxId);
 });

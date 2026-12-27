@@ -60,12 +60,13 @@ export async function startDraft(c: ChatContext, t: Turn, wish: DraftWish): Prom
   if ('refused' in made) throw made.refused;
   const { value: draft, source } = made;
   const owner = ownerOf(db, t);
-  const out = draft.intent === null ? null : await writeOut(modelOf(c, t.accountId), owner, draft.messageId, { kind, author: 'chat', intent: draft.intent, source, bodyFormat: format }, t.signal, c.bot.content);
+  const hasMail = t.usedMail ?? false;
+  const out = draft.intent === null ? null : await writeOut(modelOf(c, t.accountId), owner, draft.messageId, { kind, author: 'chat', intent: draft.intent, source, bodyFormat: format, hasMail }, t.signal, c.bot.content);
   await c.writer.run(owner, () => {
     conversationOf(db, t);
     const now = c.now();
     insertDraft(db, { ...draft, state: 'ready', ...out?.written, typed: typedAmong(typedAddresses(db, t), draft) }, now);
-    setConversationDraft(db, t.conversationId, { id: draft.id, hasMail: Boolean(out?.usedMail || t.usedMail) });
+    setConversationDraft(db, t.conversationId, { id: draft.id, hasMail: hasMail || (out?.usedMail ?? false) });
     // The code of the draft before this one would send what nobody sees here any more.
     endSending(c, t, now);
     finishMessage(db, t.inboxId);
@@ -111,13 +112,14 @@ export async function reviseDraft(c: ChatContext, t: Turn, revision: Revision): 
   }, usedMail);
 }
 
-/** A draft without a text takes the wish as notes for one. */
+/** A draft without a text takes the wish as notes for one. A wish that can repeat a body is kept from a model just like such a text. */
 async function textFor(c: ChatContext, t: Turn, draft: StoredDraft & { hasMail: boolean }, wish: string): Promise<{ text: string; usedMail: boolean }> {
   const runner = modelOf(c, t.accountId);
   const owner = ownerOf(c.db, t);
-  if (draft.text.trim() !== '') return { text: await revisedText(runner, owner, draft, revisable(draft, wish), t.signal), usedMail: false };
+  const hasMail = t.usedMail ?? false;
+  if (draft.text.trim() !== '') return { text: await revisedText(runner, owner, { ...draft, hasMail: draft.hasMail || hasMail }, revisable(draft, wish), t.signal), usedMail: false };
   const source = draft.messageId === null ? null : readSource(c.db, draft.messageId);
-  const { written: { text, fallbackReason }, usedMail } = await writeOut(runner, owner, draft.messageId, { kind: draft.kind, author: 'chat', intent: wish, source, bodyFormat: draft.bodyFormat }, t.signal, c.bot.content);
+  const { written: { text, fallbackReason }, usedMail } = await writeOut(runner, owner, draft.messageId, { kind: draft.kind, author: 'chat', intent: wish, source, bodyFormat: draft.bodyFormat, hasMail }, t.signal, c.bot.content);
   // The wish is an instruction, and nobody may take it for the text of the mail.
   if (fallbackReason !== null) throw unanswered(fallbackReason === 'no_model' ? null : fallbackReason);
   return { text, usedMail };

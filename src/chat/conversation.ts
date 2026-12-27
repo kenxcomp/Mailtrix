@@ -14,7 +14,7 @@ import { readCode, type CodeReading } from './gate.ts';
 import { passedOn, withoutCodes } from './history.ts';
 import { BotChanged, type Payload } from './inbound.ts';
 import { say } from './say.ts';
-import { isAdmitted } from './standing.ts';
+import { isAdmitted, isCodeAdmitted } from './standing.ts';
 import { runTurn } from './turn.ts';
 import type { ChatMessage } from './transport.ts';
 import { takeFiles } from './uploads.ts';
@@ -40,8 +40,9 @@ const isCommand = (reading: CommandReading): reading is Exclude<CommandReading, 
 
 /** Deals with a code. Returns the confirmation whose work has to be carried out now. */
 export async function takeCode(c: ChatContext, row: Row, reading: Exclude<CodeReading, null>): Promise<Decision> {
-  if (reading !== 'foreign') return answerCode(c, row.conversationId, row.id, reading.code);
-  await c.writer.runShared(() => { finishMessage(c.db, row.id); });
+  if (reading !== 'foreign') return answerCode(c, row, reading.code);
+  await c.plainWriter.runShared(() => { if (isCodeAdmitted(c, row)) finishMessage(c.db, row.id); });
+  c.onLine();
   return null;
 }
 export async function takeCancel(c: ChatContext, row: Row): Promise<void> {
@@ -93,7 +94,8 @@ export async function dealWith(c: ChatContext, row: Row, turnMs: number): Promis
   }
   // An answer that a stop has cut off is given after the next start.
   c.stop.throwIfAborted();
-  await c.writer.runShared(() => { finishMessage(db, row.id); });
+  // The answer is out, so the next worker must not give it again.
+  await c.plainWriter.runShared(() => { finishMessage(db, row.id); });
 }
 
 /** Null if the answer was given already. */

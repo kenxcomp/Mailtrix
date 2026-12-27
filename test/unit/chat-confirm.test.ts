@@ -34,7 +34,7 @@ function local(t: TestContext) {
   const code = () => CODE_LINE.exec(chat.said.at(-1)!.text)![1]!;
   const wrong = () => (code() === '000000' ? '000001' : '000000');
   return {
-    ...f, ...chat, conversation, message, inbox, category, code, wrong, die: (name: ChatCheckpoint | null) => { died = name; }, answer: (text: string) => answerCode(chat.context, conversation, inbox(), text),
+    ...f, ...chat, conversation, message, inbox, category, code, wrong, die: (name: ChatCheckpoint | null) => { died = name; }, answer: (text: string) => answerCode(chat.context, { id: inbox(), conversationId: conversation, sentAt: f.now() }, text),
     confirmations: () => f.rows('SELECT kind, state, reason, attempts FROM chat_confirmations ORDER BY created_at, id'),
     own: () => f.rows('SELECT user_category FROM triage_results').join(),
     events: () => f.rows("SELECT actor, event, coalesce(outcome, '-') FROM audit_log WHERE event LIKE 'confirmation.%' OR event = 'message.categorized' ORDER BY id"),
@@ -210,7 +210,7 @@ test('a batch runs in order, goes on after a failure, and stops for a revoked us
     }
     return { accountId: 'a', requests };
   });
-  const answer = async () => { const code = CODE_LINE.exec(chat.said.at(-1)!.text)![1]!; return answerCode(chat.context, conversation, seedInbox(f.db, conversation, now()), code); };
+  const answer = async () => { const code = CODE_LINE.exec(chat.said.at(-1)!.text)![1]!; return answerCode(chat.context, { id: seedInbox(f.db, conversation, now()), conversationId: conversation, sentAt: now() }, code); };
   const states = () => f.rows("SELECT coalesce(d.decision, 'open') FROM approval_requests r LEFT JOIN approval_decisions d ON d.request_id = r.id ORDER BY r.target_message_id").join(' ');
 
   assert.equal(await archive(1, 2, 3), null);

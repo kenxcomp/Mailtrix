@@ -14,11 +14,17 @@ import { BotChanged } from './inbound.ts';
  */
 type Standing = Pick<ChatContext, 'db' | 'bot'>;
 
-/** Throws once the settings are not those of this worker any more. The next one deals with the message under the new ones. */
-export function assertCurrent({ db, bot }: Standing): BotRow {
+/** Null once the settings are not those of this worker any more. */
+function currentBot({ db, bot }: Standing): BotRow | null {
   const current = getBot(db, bot.id);
   // One that was removed and set up again can have the same revision.
-  if (current?.revision !== bot.revision || current.createdAt !== bot.createdAt) throw new BotChanged();
+  return current?.revision === bot.revision && current.createdAt === bot.createdAt ? current : null;
+}
+
+/** Throws under other settings than those of this worker. The next one deals with the message under the new ones. */
+export function assertCurrent(standing: Standing): BotRow {
+  const current = currentBot(standing);
+  if (!current) throw new BotChanged();
   return current;
 }
 
@@ -29,7 +35,7 @@ export function isListed({ db, bot }: Standing, conversationId: number): boolean
   return current !== null && conversation !== null && current.userIds.includes(conversation.userId) && current.chatIds.includes(conversation.chatId);
 }
 
-/** The rule for a message that came in, once more in the transaction that starts it. If it is not admitted now, it is dealt with. */
+/** The rule for a message that came in, once more in the transaction that deals with it. If it is not admitted now, it is over. */
 export function isAdmitted(c: ChatContext, { id, conversationId, sentAt }: Pick<InboxRow, 'id' | 'conversationId' | 'sentAt'>): boolean {
   const { db } = c;
   const bot = assertCurrent(c);
@@ -42,6 +48,12 @@ export function isAdmitted(c: ChatContext, { id, conversationId, sentAt }: Pick<
   if (admission === 'old') queueLine(db, conversationId, CHAT_TEXT.oldMessages(1), now);
   return false;
 }
+
+/**
+ * The same for a code, in the transaction that decides it. Under other settings the decision goes on: it finds that the
+ * confirmation does not stand any more, and ends it as revoked.
+ */
+export const isCodeAdmitted = (c: ChatContext, row: Parameters<typeof isAdmitted>[1]): boolean => currentBot(c) === null || isAdmitted(c, row);
 
 /** The models of an account. Nothing goes to them under settings that have changed, also not when a question is repeated. */
 export function modelOf(c: ChatContext, accountId: string): Pick<LlmRunner, 'ask'> {

@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
+import { runCommand } from '../../src/chat/commands.ts';
+import type { ChatContext, Turn } from '../../src/chat/context.ts';
+import { reviseDraft, startDraft } from '../../src/chat/drafting.ts';
 import { BotChanged } from '../../src/chat/inbound.ts';
 import type { ChatFile } from '../../src/chat/transport.ts';
+import { listMail } from '../../src/chat/views.ts';
 import { CHAT_TEXT } from '../../src/domain/contracts/chat-names.ts';
 import { disableBot, enableBot, removeAllowed, setBotContent } from '../../src/storage/chat-bots.ts';
+import { openDatabase } from '../../src/storage/database.ts';
 import { eventually } from '../support/system.ts';
-import { seedBot, seedConfirmation, seedConversation, workers } from './chat-support.ts';
+import { chatContext, seedBot, seedConfirmation, seedConversation, seedInbox, workers } from './chat-support.ts';
 import { DAY, hubHome } from './hub-support.ts';
 
 const LISTS = ['user', 'chat'] as const;
@@ -163,4 +168,70 @@ test('/cancel of somebody who was taken off ends nothing and gets no answer', as
   f.put('/cancel');
   await f.start().end();
   assert.deepEqual([f.said, f.rows('SELECT state, reason FROM chat_confirmations')], [[CHAT_TEXT.ended.rejected], ['ended rejected']]);
+});
+
+test('a code that a disabled bot left behind says nothing and costs nothing after the bot is enabled again', async (t) => {
+  for (const typed of ['000000', 'confirm 000000', '/confirm@other_bot 000000']) for (const isOpen of [true, false]) {
+    const f = setup(t);
+    f.put(typed);
+    disableBot(f.db, 'bot');
+    f.clock.jump(60_000);
+    enableBot(f.db, 'bot', false, f.now());
+    if (isOpen) seedConfirmation(f.db, { conversation: f.conversation, now: f.now(), kind: 'category' });
+    const worker = f.start();
+    await worker.end();
+    assert.deepEqual([f.said, f.inbox(), worker.failures], [[CHAT_TEXT.oldMessages(1)], ['done'], []], typed);
+    assert.deepEqual(f.rows('SELECT state, attempts FROM chat_confirmations'), isOpen ? ['waiting 0'] : []);
+    assert.deepEqual(f.rows("SELECT id FROM audit_log WHERE event = 'confirmation.refused'"), []);
+  }
+});
+
+test('a code of somebody who was taken off is only put away', async (t) => {
+  for (const kind of LISTS) {
+    const f = setup(t);
+    seedConfirmation(f.db, { conversation: f.conversation, now: f.now(), kind: 'category' });
+    f.put('000000');
+    f.revoke(kind);
+    await f.start().end();
+    assert.deepEqual([f.said, f.inbox(), f.rows('SELECT text FROM chat_outbox')], [[], ['done'], []]);
+    assert.deepEqual(f.rows('SELECT state, attempts FROM chat_confirmations'), ['waiting 0']);
+    assert.deepEqual(f.rows("SELECT id FROM audit_log WHERE event = 'confirmation.refused'"), []);
+  }
+});
+
+test('nothing is committed for somebody who is taken off while it waits for the lock', async (t) => {
+  const cases: [name: string, run: (c: ChatContext, turn: Turn) => Promise<unknown>][] = [
+    ['a new draft', (c, turn) => startDraft(c, turn, { kind: 'new', to: ['x@typed.test'] })],
+    ['a new draft that a model has written', (c, turn) => startDraft(c, turn, { kind: 'new', to: ['x@typed.test'], intent: 'hello' })],
+    ['a change of the draft', (c, turn) => reviseDraft(c, turn, { subject: 'Other' })],
+    ['another account', (c, turn) => runCommand(c, turn, { does: 'account', id: 'b' })],
+    ['/cancel', (c, turn) => runCommand(c, turn, { does: 'cancel' })],
+    ['names of mail', (c, turn) => listMail(c, turn, {})],
+  ];
+  for (const [name, run] of cases) {
+    const f = hubHome(t);
+    seedBot(f.db, { accounts: ['a', 'b'] });
+    const conversation = seedConversation(f.db);
+    f.mail();
+    const other = openDatabase(f.home, 'readwrite');
+    t.after(() => { other.close(); });
+    // The lock is held by somebody else, who takes the user off the list before it is free.
+    const hold = () => {
+      other.exec('BEGIN IMMEDIATE');
+      removeAllowed(other, 'bot', 'user', '7001');
+      setTimeout(() => { other.exec('COMMIT'); }, 20);
+    };
+    const isWritten = name.includes('model');
+    const { context } = chatContext(f, { model: () => { hold(); return JSON.stringify({ body: 'Written.' }); } });
+    const turn = { conversationId: conversation, accountId: 'a', inboxId: seedInbox(f.db, conversation, f.now()), signal: context.stop };
+    await startDraft(context, { ...turn, inboxId: seedInbox(f.db, conversation, f.now()) }, { kind: 'new', to: ['y@typed.test'] });
+    seedConfirmation(f.db, { conversation, now: f.now(), kind: 'category' });
+    const stored = () => ['chat_conversations', 'chat_confirmations', 'chat_inbox', 'chat_outbox', 'drafts', 'audit_log'].flatMap((table) => f.rows(`SELECT * FROM ${table}`));
+    const before = stored();
+    // Waiting for the lock is a pause here, and does not block the one who has it.
+    f.db.exec('PRAGMA busy_timeout = 0');
+    if (!isWritten) hold();
+    await assert.rejects(run(context, turn), BotChanged, name);
+    assert.deepEqual(stored(), before, name);
+  }
 });

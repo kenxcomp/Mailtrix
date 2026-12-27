@@ -7,15 +7,15 @@ import { LIMITS } from '../domain/contracts/limits.ts';
 import { MailtrixError } from '../domain/errors.ts';
 import { rejectRequest, type StoredRequest } from '../storage/approvals.ts';
 import { endConfirmation, getConfirmation, insertConfirmation, openConfirmation, requestsOf, showConfirmation, stands, type Confirmation } from '../storage/chat-confirmations.ts';
-import { getBot } from '../storage/chat-bots.ts';
 import { getConversation, type Conversation } from '../storage/chat-conversations.ts';
-import { finishMessage } from '../storage/chat-inbox.ts';
+import { finishMessage, type InboxRow } from '../storage/chat-inbox.ts';
 import { queueLine } from '../storage/chat-outbox.ts';
 import { arrives } from './arrives.ts';
 import type { ChatContext, Showing } from './context.ts';
 import { codeOf, contentHash, decideWith, filesIn, previewHash, type Decision } from './decide.ts';
 import { renderPreview, type Asked } from './preview-facts.ts';
 import { BotChanged } from './inbound.ts';
+import { isCodeAdmitted } from './standing.ts';
 import type { ChatMessage } from './transport.ts';
 
 /** A user who answers at once can be faster than the answer of the service to the last part. Real time, so it ends for sure. */
@@ -45,7 +45,7 @@ function prepare(c: ChatContext, conversationId: number, inboxId: number, make: 
   const { db, bot } = c;
   const now = c.now();
   const conversation = getConversation(db, conversationId);
-  if (!conversation || getBot(db, bot.id)?.revision !== bot.revision) throw new BotChanged();
+  if (!conversation) throw new BotChanged();
   const made = make(conversation, now);
   if ('refused' in made) {
     for (const request of made.filed) rejectRequest(db, 'chat', request, now, 'changed');
@@ -73,7 +73,8 @@ function prepare(c: ChatContext, conversationId: number, inboxId: number, make: 
 const COMMANDS = { instructions: 'This one is not in that list. Change the text with: mailtrix instructions edit', other: 'This one is not in that list. Make the change with a command of mailtrix.' };
 
 async function show(c: ChatContext, confirmation: Confirmation, parts: readonly ChatMessage[], showing: Showing): Promise<void> {
-  const { db, writer } = c;
+  // Also under changed settings: what was being shown has to end.
+  const { db, plainWriter } = c;
   const isWanted = () => getConfirmation(db, confirmation.id)?.state === 'preparing' && stands(db, confirmation.id);
   const chat = { id: confirmation.chatId, type: confirmation.chatType };
   await c.reach('chat.proposed');
@@ -82,7 +83,7 @@ async function show(c: ChatContext, confirmation: Confirmation, parts: readonly 
     showing.isLast = index === parts.length - 1;
     // Without a clear answer nobody knows what the user sees, so the code is worth nothing.
     if (!await arrives(c, chat, part, { id: `${confirmation.id}-${index + 1}`, signal: c.stop, tries: TRIES, isWanted })) {
-      await writer.runShared(() => {
+      await plainWriter.runShared(() => {
         const now = c.now();
         const current = getConfirmation(db, confirmation.id);
         if (current?.state !== 'preparing') return;
@@ -94,7 +95,7 @@ async function show(c: ChatContext, confirmation: Confirmation, parts: readonly 
     }
     await c.reach('chat.part_sent');
   }
-  const isShown = await writer.runShared(() => {
+  const isShown = await plainWriter.runShared(() => {
     const now = c.now();
     const current = getConfirmation(db, confirmation.id);
     if (current?.state !== 'preparing') return false;
@@ -106,14 +107,16 @@ async function show(c: ChatContext, confirmation: Confirmation, parts: readonly 
 }
 
 /** Deals with a message that is a code. Returns the confirmation whose work has to be carried out now. */
-export async function answerCode(c: ChatContext, conversationId: number, inboxId: number, code: string): Promise<Decision> {
+export async function answerCode(c: ChatContext, row: Pick<InboxRow, 'id' | 'conversationId' | 'sentAt'>, code: string): Promise<Decision> {
   const { db } = c;
+  const { id: inboxId, conversationId } = row;
   const showing = c.showing.get(conversationId);
   if (showing?.isLast) await Promise.race([showing.done.catch(() => {}), delay(ANSWER_GRACE_MS)]);
   await c.reach('chat.before_decision');
   const open = openConfirmation(db, conversationId);
   const areIntact = open !== null && open.accountId !== null && requestsOf(db, open.id, c.now()).every(({ request }) => { const content = intactContent(request); return content !== null && areFilesIntact(c.home, filesIn(content)); });
-  const decision = await decideWith((fn) => c.writer.runShared(fn), () => {
+  const decision = await decideWith((fn) => c.plainWriter.runShared(fn), () => {
+    if (!isCodeAdmitted(c, row)) return null;
     const conversation = getConversation(db, conversationId);
     if (!conversation) throw new BotChanged();
     return { db, home: c.home, bot: c.bot, conversation, inboxId, code, now: c.now() };

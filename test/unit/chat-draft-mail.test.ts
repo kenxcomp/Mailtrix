@@ -18,26 +18,34 @@ function setup(t: TestContext, content: ChatContent = 'full', egress: 'full' | '
   const conversation = seedConversation(f.db);
   f.db.exec("UPDATE accounts SET write_policy = 'gated_send', smtp_host = 'h', smtp_port = 1, smtp_tls_mode = 'tls', smtp_username = 'u', smtp_sent_copy = 'server', folders_json = '{\"archive\":{\"path\":\"Archive\",\"source\":\"user\"}}'");
   f.mail({ subject: 'Plan', body: 'BODYTEXT' });
-  const script: object[] = [];
+  /** A function is asked for the step when its turn comes. */
+  const script: (object | (() => object))[] = [];
   const asked: { kind: Kind; user: string }[] = [];
   const texts = { draft: 'You wrote BODYTEXT.', revise: 'You wrote BODYTEXT again.' };
   const model: FakeModel = ({ system, user }) => {
     const first = system.split('\n', 1)[0];
     const kind = first === CHAT_QUESTIONS.step ? 'step' : first === CHAT_QUESTIONS.revise ? 'revise' : 'draft';
     asked.push({ kind, user });
-    return JSON.stringify(kind === 'step' ? script.shift() ?? { step: 'reply', text: 'Nothing to do.' } : { body: texts[kind] });
+    if (kind !== 'step') return JSON.stringify({ body: texts[kind] });
+    const step = script.shift() ?? { step: 'reply', text: 'Nothing to do.' };
+    return JSON.stringify(typeof step === 'function' ? step() : step);
   };
-  let bot = talk(f, { conversation, model, egress });
+  let policy = egress;
+  let bot = talk(f, { conversation, model, egress: () => policy });
   const send = (...about: Parameters<typeof bot.send>) => bot.send(...about);
   /** Another level, with a new worker as in the daemon. What was asked before does not count. */
   const level = (next: { content?: ChatContent; egress?: 'full' | 'metadata' }) => {
     if (next.content !== undefined && getBot(f.db, 'bot')!.content !== next.content) setBotContent(f.db, 'bot', next.content);
-    bot = talk(f, { conversation, model, egress: next.egress ?? egress });
+    policy = next.egress ?? egress;
+    bot = talk(f, { conversation, model, egress: () => policy });
     asked.length = 0;
   };
   const row = () => f.db.prepare('SELECT draft_id, draft_has_mail FROM chat_conversations').get()!;
   return {
-    ...f, conversation, script, asked, texts, send, level, code: () => bot.code(), bot: () => bot, flag: () => row()['draft_has_mail'], draft: () => getDraft(f.db, String(row()['draft_id']))!,
+    ...f, conversation, script, asked, texts, send, level,
+    /** The model takes `step`, and before the program does it the policy of the account is lowered. */
+    lowered: (step: object) => () => { policy = 'metadata'; asked.length = 0; return step; },
+    code: () => bot.code(), bot: () => bot, flag: () => row()['draft_has_mail'], draft: () => getDraft(f.db, String(row()['draft_id']))!,
     questions: () => asked.map(({ user }) => user).join('\n'), kinds: () => asked.map(({ kind }) => kind).join(),
     confirmations: () => f.rows('SELECT kind, state, reason FROM chat_confirmations'),
   };
@@ -123,6 +131,36 @@ test('a text that is written into an empty draft from a body counts too', async 
   assert.deepEqual([f.draft().text, f.flag()], ['You wrote BODYTEXT.', 1]);
   await f.send('/account b');
   assert.equal(f.flag(), 1);
+});
+
+test('what a model writes after it had a body is in no question of a policy that was lowered meanwhile', async (t) => {
+  const intent = 'tell him BODYTEXT';
+  const cases = [
+    { before: ['/new x@typed.test'], step: { step: 'draft_new', to: ['x@typed.test'], subject: 'S', intent } },
+    { before: ['/new x@typed.test'], step: { step: 'draft_reply', mail: 'm1', intent } },
+    { before: ['/new x@typed.test'], step: { step: 'revise_draft', wish: intent } },
+    { before: ['/reply m1'], step: { step: 'revise_draft', wish: intent } },
+    { before: ['/new x@typed.test', '/body Mine.'], step: { step: 'revise_draft', wish: intent } },
+  ];
+  for (const { before, step } of cases) {
+    const f = setup(t);
+    await f.send('/unread');
+    for (const command of before) await f.send(command);
+    const draft = f.draft();
+    f.script.push({ step: 'show_mail', mail: 'm1' }, f.lowered(step), { step: 'reply', text: 'Done.' });
+    assert.match(await f.send('go on'), /Done\./);
+    const about = `${before.join()} ${step.step}`;
+    // Only the question for the next step, which has neither the notes nor the body.
+    assert.equal(f.kinds(), 'step', about);
+    assert.doesNotMatch(f.questions(), /BODYTEXT/, about);
+    if (step.step === 'revise_draft') {
+      assert.match(f.questions(), /Result:\nError: /, about);
+      assert.deepEqual([f.draft(), f.flag()], [draft, 0], about);
+    } else {
+      assert.notEqual(f.draft().id, draft.id, about);
+      assert.deepEqual([f.draft().text, f.draft().fallbackReason, f.flag()], [intent, 'egress_denied', 1], about);
+    }
+  }
 });
 
 test('a draft without text of a mail works as before at the lower level', async (t) => {
