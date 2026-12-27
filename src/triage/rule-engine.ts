@@ -36,16 +36,23 @@ export const isActing = (action: RuleAction): boolean => ACTING_RULE_ACTIONS.som
  * stored since. Rules without a category condition come first and may replace it, and all rules then see the result.
  */
 export function applyRules(rules: readonly Rule[], subject: TriageSubject, category: Category | null): RuleOutcome {
-  const enabled = rules.filter((rule) => rule.enabled);
-  const categoryRule = enabled.find(({ match, action }) => action.category !== undefined && match.category === undefined && matches(match, subject, null));
-  const effective = categoryRule?.action.category ?? category ?? defaultsFor(subject).category;
-  const matching = enabled.filter(({ match }) => matches(match, subject, effective));
+  const categoryRule = categoryRuleFor(rules, subject);
+  const matching = matchingRules(rules, subject, category);
   const severityRule = matching.find(({ action }) => action.severity !== undefined);
   return {
     category: categoryRule?.action.category ?? null, severity: severityRule?.action.severity ?? null, mute: matching.some(({ action }) => action.mute),
     digestSection: matching.find(({ action }) => action.digest_section !== undefined)?.action.digest_section ?? null,
     ruleName: (severityRule ?? categoryRule)?.name ?? null,
   };
+}
+
+const categoryRuleFor = (rules: readonly Rule[], subject: TriageSubject): Rule | undefined =>
+  rules.find(({ enabled, match, action }) => enabled && action.category !== undefined && match.category === undefined && matches(match, subject, null));
+
+/** Every enabled rule that matches, judged by the category that the mail ends up with. */
+export function matchingRules(rules: readonly Rule[], subject: TriageSubject, category: Category | null): Rule[] {
+  const effective = categoryRuleFor(rules, subject)?.action.category ?? category ?? defaultsFor(subject).category;
+  return rules.filter(({ enabled, match }) => enabled && matches(match, subject, effective));
 }
 
 /**

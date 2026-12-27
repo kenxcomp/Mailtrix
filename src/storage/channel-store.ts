@@ -46,8 +46,10 @@ export function deleteChannel(db: DatabaseSync, id: string): void {
   withdraw(db, id);
 }
 
-/** Interrupted deliveries too: a new channel with this id must never get old mail. */
+/** Interrupted deliveries too: a new channel with this id must never get old mail. A report goes if the channel covers none of its accounts any more. */
 function withdraw(db: DatabaseSync, id: string): void {
+  db.prepare(`UPDATE schedule_deliveries SET state = 'suppressed', reason = 'obsolete' WHERE channel = :id AND state IN ('pending', 'sending') AND NOT EXISTS (
+    SELECT 1 FROM notifier_channels c JOIN schedule_sections s ON s.run_id = schedule_deliveries.run_id WHERE c.id = :id AND ${coversAccount('s.account_id')})`).run({ id });
   db.prepare(`UPDATE notifications SET state = 'suppressed', reason = 'obsolete' WHERE channel = :id AND state IN ('pending', 'sending') AND NOT EXISTS (
     SELECT 1 FROM notifier_channels c WHERE c.id = :id AND ${coversAccount('notifications.account_id')}
       AND (notifications.kind <> 'message' OR ${acceptsSeverity('notifications.severity')}))`).run({ id });

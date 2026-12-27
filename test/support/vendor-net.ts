@@ -11,7 +11,9 @@ export interface VendorRequest {
   /** With the vendor's real origin, as the product asked for it. */
   url: URL;
   headers: http.IncomingHttpHeaders;
+  /** `bytes` as UTF-8. */
   body: string;
+  bytes: Buffer;
   /** The test clock when the request arrived. */
   at: number;
 }
@@ -39,7 +41,7 @@ export class VendorHost {
     this.#server = http.createServer((req, res) => {
       const chunks: Buffer[] = [];
       req.on('data', (chunk: Buffer) => chunks.push(chunk));
-      req.on('end', () => { void this.#answer(req, res, Buffer.concat(chunks).toString('utf8')); });
+      req.on('end', () => { void this.#answer(req, res, Buffer.concat(chunks)); });
       req.on('error', () => {});
       res.on('error', () => {});
     });
@@ -52,8 +54,8 @@ export class VendorHost {
   get address(): string { return `http://127.0.0.1:${(this.#server.address() as AddressInfo).port}`; }
   count(match: (request: VendorRequest) => boolean): number { return this.requests.filter(match).length; }
 
-  async #answer(req: http.IncomingMessage, res: http.ServerResponse, body: string): Promise<void> {
-    const request: VendorRequest = { method: req.method ?? '', url: new URL(this.origin + (req.url ?? '/')), headers: req.headers, body, at: this.#clock.now().getTime() };
+  async #answer(req: http.IncomingMessage, res: http.ServerResponse, bytes: Buffer): Promise<void> {
+    const request: VendorRequest = { method: req.method ?? '', url: new URL(this.origin + (req.url ?? '/')), headers: req.headers, body: bytes.toString('utf8'), bytes, at: this.#clock.now().getTime() };
     this.requests.push(request);
     let reply: VendorReply;
     try {
@@ -72,13 +74,13 @@ export class VendorHost {
     if (reply === 'drop') { req.socket.destroy(); return; }
     const cut = reply === 'cut';
     const answer: VendorAnswer = reply === 'cut' ? { body: 'x'.repeat(100) } : reply;
-    const bytes = answer.json !== undefined ? Buffer.from(JSON.stringify(answer.json)) : Buffer.from(answer.body ?? '');
-    const headers: Record<string, string> = { 'content-type': 'application/json', date: this.#clock.now().toUTCString(), 'content-length': String(bytes.length), ...answer.headers };
+    const content = answer.json !== undefined ? Buffer.from(JSON.stringify(answer.json)) : Buffer.from(answer.body ?? '');
+    const headers: Record<string, string> = { 'content-type': 'application/json', date: this.#clock.now().toUTCString(), 'content-length': String(content.length), ...answer.headers };
     for (const name of Object.keys(headers)) if (headers[name] === '') delete headers[name];
     res.sendDate = false;
     res.writeHead(answer.status ?? 200, headers);
-    if (cut) { res.write(bytes.subarray(0, 10), () => req.socket.destroy()); return; }
-    res.end(bytes);
+    if (cut) { res.write(content.subarray(0, 10), () => req.socket.destroy()); return; }
+    res.end(content);
   }
 }
 

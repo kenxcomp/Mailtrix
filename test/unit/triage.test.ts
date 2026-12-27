@@ -157,7 +157,7 @@ async function setup(t: test.TestContext, options: Setup = {}) {
   const store = new TriageStorage(db, writer, () => clock.now(), () => false);
   const hook = { at: (_name: TriageCheckpoint): void => {} };
   const checkpoint = async (name: TriageCheckpoint) => hook.at(name);
-  const makeRunner = () => new LlmRunner({ egress: new EgressStorage(db, writer, () => clock.now(), 'daemon'), credentials, createClient: createLlmClient, http: options.http ?? createHttpTransport(), clock, timings: options.timings ?? { attemptMs: 400, totalMs: 5000 }, checkpoint });
+  const makeRunner = () => new LlmRunner({ egress: new EgressStorage(db, writer, () => clock.now(), 'daemon', () => ''), credentials, createClient: createLlmClient, http: options.http ?? createHttpTransport(), clock, timings: options.timings ?? { attemptMs: 400, totalMs: 5000 }, checkpoint });
   const runner = makeRunner();
   const run = (signal = new AbortController().signal) => triagePending({ store, runner, checkpoint }, owner, signal);
   const results = () => db.prepare('SELECT engine, fallback_reason FROM triage_results ORDER BY message_id').all().map((r) => `${r['engine']}:${r['fallback_reason']}`);

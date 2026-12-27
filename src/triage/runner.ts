@@ -91,14 +91,15 @@ export class LlmRunner {
       const key = await this.#key(profile);
       const local = await runsOnThisMachine(profile, key, http, limit);
       signal.throwIfAborted();
-      const result = await egress.authorize(owner, (state) => plan(state, profile, local, question));
+      let authorized = before;
+      const result = await egress.authorize(owner, (state) => { authorized = state; return plan(state, profile, local, question); });
       if (result.kind === 'refuse') {
         if (result.why === 'changed') continue;
         throw new Fallback(result.why === 'limit' ? 'llm_daily_limit' : 'egress_denied');
       }
       await checkpoint('llm.after_authorize');
-      const text = await createClient(profile, key, http, question.schema).complete(result.request, limit);
-      return { answer: question.parse(text, withoutKey(key)), profileId: profile.id };
+      const text = await createClient(profile, key, http, question.schema(authorized)).complete(result.request, limit);
+      return { answer: question.parse(text, withoutKey(key), authorized), profileId: profile.id };
     }
     throw new MailtrixError('llm_unavailable', 'the model profile keeps changing');
   }

@@ -23,6 +23,12 @@ export const HOME_FILES = {
   upgradeBackup: 'mailtrix.v1.backup.db',
   /** The same for a Phase 2 database. Both can exist. */
   upgradeBackupV2: 'mailtrix.v2.backup.db',
+  /** The same for a Phase 3 database. */
+  upgradeBackupV3: 'mailtrix.v3.backup.db',
+  /** The user's standing instructions. */
+  instructions: 'MAILTRIX.md',
+  /** Folder, mode 0700. Each file is named by the SHA-256 of its bytes. */
+  attachments: 'attachments',
 } as const;
 
 export const ICLOUD_PRESET = { host: 'imap.mail.me.com', port: 993, tlsMode: 'tls' } as const;
@@ -41,7 +47,7 @@ export const NO_SECTION = 'none';
 
 /** One line written by the `file:` notifier. */
 export interface FileNotificationLine {
-  kind: 'message' | 'storm' | 'system';
+  kind: 'message' | 'storm' | 'system' | 'report';
   severity: string;
   title: string;
   body: string;

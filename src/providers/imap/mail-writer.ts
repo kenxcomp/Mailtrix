@@ -16,7 +16,7 @@ export interface ImapWriterDeps {
 
 /** The write side of an IMAP account: its mailboxes over IMAP, sending over SMTP with the same password. */
 export function createImapMailWriter({ account, smtp, password, signal, timings }: ImapWriterDeps): MailWriter {
-  const imap = new ImapWriter(async () => openConnection(timings, account, await password(), signal));
+  const imap = new ImapWriter(async (idleMs) => openConnection(idleMs === undefined ? timings : { ...timings, socketIdleTimeoutMs: idleMs }, account, await password(), signal), timings.socketIdleTimeoutMs);
   return {
     saveDraft: ({ folder, mime }, dispatch) => imap.append(folder, mime, '\\Draft', dispatch),
     applyLabel: async (target, label, dispatch) => imap.label(own(target), label, dispatch),
@@ -26,12 +26,12 @@ export function createImapMailWriter({ account, smtp, password, signal, timings 
     erase: async (target, dispatch) => imap.erase(own(target), dispatch),
     async send(message, dispatch) {
       if (!smtp) throw new MailtrixError('unsupported', 'this account has no mail server for sending');
-      const connection = await openSmtp(smtp, await password(), signal, timings);
+      const session = await openSmtp(smtp, await password(), signal, timings);
       let refusedRecipients: string[];
       try {
-        refusedRecipients = await sendMail(connection, message, dispatch, timings);
-      } catch (error) { connection.destroy(); throw error; }
-      connection.quit();
+        refusedRecipients = await sendMail(session, message, dispatch, timings);
+      } catch (error) { session.connection.destroy(); throw error; }
+      session.connection.quit();
       // The mail is out. Whatever happens to the copy, it belongs to the same dispatch and is tried once.
       if (message.sentCopy !== 'append') return { refusedRecipients, sentCopy: 'provider' };
       const stored = await imap.append(message.folder, message.mime, '\\Seen', async () => {}).then(() => true, () => false);

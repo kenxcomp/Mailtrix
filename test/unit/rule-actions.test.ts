@@ -577,7 +577,7 @@ test('the next time to look is never one that has passed without a look, whateve
   f.db.exec("CREATE TRIGGER hold AFTER INSERT ON operations BEGIN UPDATE account_status SET state = 'auth_failed', error_code = 'auth_failed'; END");
   await f.pass({ subject: 'x 1' }, { subject: 'x 2' });
   const context = {
-    db: f.db, writer, clock: f.clock, random: () => 0.5, vitals: new Vitals(), reach: async () => {}, actionTimings: { operationMs: 1_000, quarantineMs: 1_000 },
+    home: f.home, db: f.db, writer, clock: f.clock, random: () => 0.5, vitals: new Vitals(), reach: async () => {}, actionTimings: { operationMs: 1_000, quarantineMs: 1_000 },
     writers: { connect: () => ({ archive: async () => { throw new MailtrixError('rate_limited', 'later', { retryAfterMs: 3_600_000 }); }, close: async () => {} }) },
   } as unknown as ActionContext;
   const actions = new ActionWorker(context, getAccount(f.db, 'a')!, () => false);

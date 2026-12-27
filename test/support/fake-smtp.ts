@@ -31,6 +31,10 @@ export interface FakeSmtpOptions {
   hideStarttls?: boolean;
 }
 
+/** Ends the text. The line break before it belongs to the text. */
+const END_OF_TEXT = Buffer.from('\r\n.\r\n');
+const LINE_BREAK = Buffer.from('\r\n');
+
 export class FakeSmtpServer {
   readonly commands: SmtpCommand[] = [];
   readonly deliveries: SmtpDelivery[] = [];
@@ -38,6 +42,10 @@ export class FakeSmtpServer {
   fault: (command: SmtpCommand) => SmtpFault | undefined = () => undefined;
   /** Runs when a message was taken over, before its answer: for example to put it into a fake mailbox. */
   onDelivery: (delivery: SmtpDelivery) => void | Promise<void> = () => {};
+  /** Announced as `SIZE` after `EHLO` and enforced with `552`, at `MAIL FROM` and after the text. Null: not announced and not enforced. */
+  sizeLimit: number | null = null;
+  /** Runs with the number of bytes of the text that have come. The server reads nothing more until it resolves, as a slow one does. */
+  onText: ((bytes: number) => void | Promise<void>) | null = null;
   /** Recipients that get `550`. */
   readonly refused = new Set<string>();
   user: string;
@@ -85,7 +93,8 @@ class Conversation {
   #login: string[] | null = null;
   #from: string | null = null;
   #recipients: string[] = [];
-  #inText = false;
+  /** The text so far, behind the line break that it begins after. Joined only at its end, because 20 MiB come in small pieces. */
+  #text: { chunks: Buffer[]; bytes: number; tail: Buffer } | null = null;
   #cutAfter: number | null = null;
   readonly #server: FakeSmtpServer;
   readonly #options: FakeSmtpOptions;
@@ -104,22 +113,34 @@ class Conversation {
   #attach(socket: net.Socket): void { socket.on('data', this.#onData); socket.on('error', () => {}); }
   #send(bytes: string): void { if (!this.#socket.destroyed) this.#socket.write(bytes); }
   readonly #onData = (chunk: Buffer): void => {
+    const socket = this.#socket;
+    const slow = this.#text !== null && this.#server.onText !== null;
+    if (slow) socket.pause();
     this.#queue = this.#queue.then(async () => {
       this.#buffer = Buffer.concat([this.#buffer, chunk]);
       await this.#read();
+      if (this.#text) await this.#server.onText?.(this.#text.bytes - LINE_BREAK.length);
+      if (slow) socket.resume();
     }).catch(() => { this.#socket.destroy(); });
   };
 
   async #read(): Promise<void> {
     for (;;) {
-      if (this.#inText) {
-        if (this.#cutAfter !== null && this.#buffer.length >= this.#cutAfter) { this.#socket.destroy(); return; }
-        const start = this.#buffer.subarray(0, 3).equals(Buffer.from('.\r\n')) ? 0 : this.#buffer.indexOf('\r\n.\r\n');
-        if (start < 0) return;
-        const atOnce = start === 0 && this.#buffer[0] === 0x2e;
-        const data = this.#buffer.subarray(0, atOnce ? 0 : start + 2);
-        this.#buffer = this.#buffer.subarray(atOnce ? 3 : start + 5);
-        this.#inText = false;
+      const text = this.#text;
+      if (text) {
+        const window = Buffer.concat([text.tail, this.#buffer]);
+        const end = window.indexOf(END_OF_TEXT);
+        const start = text.bytes - text.tail.length;
+        text.chunks.push(this.#buffer);
+        text.bytes += this.#buffer.length;
+        text.tail = Buffer.from(window.subarray(1 - END_OF_TEXT.length));
+        this.#buffer = Buffer.alloc(0);
+        if (this.#cutAfter !== null && text.bytes - LINE_BREAK.length >= this.#cutAfter) { this.#socket.destroy(); return; }
+        if (end < 0) return;
+        const all = Buffer.concat(text.chunks);
+        const data = all.subarray(LINE_BREAK.length, start + end + LINE_BREAK.length);
+        this.#buffer = all.subarray(start + end + END_OF_TEXT.length);
+        this.#text = null;
         await this.#message(Buffer.from(data.toString('latin1').replace(/^\./gm, ''), 'latin1'));
         continue;
       }
@@ -147,6 +168,7 @@ class Conversation {
     const [from, recipients] = [this.#from ?? '', this.#recipients];
     [this.#from, this.#recipients] = [null, []];
     if (fault && fault.kind !== 'accepted') return;
+    if (this.#server.sizeLimit !== null && data.length > this.#server.sizeLimit) { this.#send('552 5.3.4 message too big\r\n'); return; }
     const delivery = { from, recipients, data, connection: this.#connection };
     this.#server.deliveries.push(delivery);
     await this.#server.onDelivery(delivery);
@@ -162,7 +184,7 @@ class Conversation {
     if (this.#login) { this.#continueLogin(line); return; }
     const offersTls = this.#options.security === 'starttls' && !this.#options.hideStarttls && !this.#tls;
     switch (name) {
-      case 'EHLO': this.#send(`250-mail.example.test\r\n${offersTls ? '250-STARTTLS\r\n' : this.#tls ? '250-AUTH PLAIN LOGIN\r\n' : ''}250 8BITMIME\r\n`); return;
+      case 'EHLO': this.#send(`250-mail.example.test\r\n${offersTls ? '250-STARTTLS\r\n' : this.#tls ? '250-AUTH PLAIN LOGIN\r\n' : ''}${this.#server.sizeLimit === null ? '' : `250-SIZE ${this.#server.sizeLimit}\r\n`}250 8BITMIME\r\n`); return;
       case 'NOOP': case 'RSET': if (name === 'RSET') [this.#from, this.#recipients] = [null, []]; this.#send('250 ok\r\n'); return;
       case 'QUIT': this.#send('221 bye\r\n'); this.#socket.end(); return;
       case 'STARTTLS': {
@@ -178,7 +200,13 @@ class Conversation {
     }
     if (!this.#authenticated) { this.#send('530 5.7.0 authentication required\r\n'); return; }
     const address = /^(?:MAIL FROM|RCPT TO):<([^<>]*)>/i.exec(line)?.[1];
-    if (name === 'MAIL' && address !== undefined) { [this.#from, this.#recipients] = [address, []]; this.#send('250 ok\r\n'); return; }
+    if (name === 'MAIL' && address !== undefined) {
+      const size = Number(/\sSIZE=(\d+)/i.exec(line)?.[1] ?? 0);
+      if (this.#server.sizeLimit !== null && size > this.#server.sizeLimit) { this.#send('552 5.3.4 message too big\r\n'); return; }
+      [this.#from, this.#recipients] = [address, []];
+      this.#send('250 ok\r\n');
+      return;
+    }
     if (name === 'RCPT' && address !== undefined && this.#from !== null) {
       if (this.#server.refused.has(address)) { this.#send('550 5.1.1 no such user\r\n'); return; }
       this.#recipients.push(address);
@@ -188,7 +216,7 @@ class Conversation {
     if (name === 'DATA') {
       if (this.#recipients.length === 0) { this.#send('554 no valid recipients\r\n'); return; }
       this.#cutAfter = fault?.kind === 'cut-text' ? fault.after : null;
-      this.#inText = true;
+      this.#text = { chunks: [LINE_BREAK], bytes: LINE_BREAK.length, tail: LINE_BREAK };
       this.#send('354 go\r\n');
       return;
     }

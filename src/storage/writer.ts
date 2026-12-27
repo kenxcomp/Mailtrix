@@ -21,9 +21,15 @@ export class Writer {
     this.#db = db;
     this.#assertAlive = assertAlive;
   }
-  run<T>(owner: Owner, fn: () => T): Promise<T> {
+  /** For what belongs to no account, such as schedules. */
+  runShared<T>(fn: () => T): Promise<T> {
     return immediateWithRetry(this.#db, () => {
       this.#assertAlive();
+      return fn();
+    });
+  }
+  run<T>(owner: Owner, fn: () => T): Promise<T> {
+    return this.runShared(() => {
       const row = this.#db.prepare('SELECT generation FROM accounts WHERE id = ?').get(owner.id);
       if (row?.['generation'] !== owner.generation) throw new StaleAccountError();
       return fn();

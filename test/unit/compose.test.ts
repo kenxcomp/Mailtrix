@@ -7,13 +7,14 @@ import { subjectFor, threadingFor } from '../../src/compose/headers.ts';
 import { answerRecipients, checked, namedRecipients } from '../../src/compose/recipients.ts';
 import type { SourceMessage } from '../../src/compose/source.ts';
 import { cleanText, cutBytes, givenText } from '../../src/compose/text.ts';
+import type { DraftKind } from '../../src/domain/contracts/writes.ts';
 import { LIMITS } from '../../src/domain/contracts/limits.ts';
 import { buildMime } from '../../src/mime/build.ts';
 
 const OWN = 'me@corp.test';
 const mail = (over: Partial<SourceMessage> = {}): SourceMessage => ({
   id: 1, accountId: 'a', contentKey: 'k', fromName: 'Ann', fromAddress: 'ann@shop.test', replyTo: null, to: [OWN], cc: [], subject: 'Offer',
-  sentAt: Date.UTC(2026, 5, 15, 12), receivedAt: 0, bodyText: 'Full text', bodyMain: 'Main', attachments: [], messageIdHeader: '<m@shop.test>', references: [], providerThread: 't1',
+  sentAt: Date.UTC(2026, 5, 15, 12), receivedAt: 0, bodyText: 'Full text', bodyMain: 'Main', attachments: [], attachmentsCut: false, messageIdHeader: '<m@shop.test>', references: [], providerThread: 't1',
   security: { level: 'none', codes: [], verifiedAuthentication: [] }, ...over,
 });
 
@@ -56,11 +57,12 @@ test('subject and thread headers follow the original and hold nothing that is no
 });
 
 test('the body names what is missing and stays within its limit', () => {
-  assert.equal(finishedBody('reply', 'Hi', true, mail({ bodyMain: 'a\n\nb' })), 'Hi\n\nOn 2026-06-15 12:00 UTC, Ann <ann@shop.test> wrote:\n> a\n>\n> b');
-  assert.equal(finishedBody('reply', 'Hi', false, mail()), 'Hi');
-  const long = finishedBody('reply', 'Hi', true, mail({ bodyMain: '€'.repeat(3000) }));
+  const finished = (kind: DraftKind, text: string, includeQuote: boolean, source: SourceMessage) => finishedBody({ kind, text, includeQuote, bodyFormat: 'plain', attachments: [] }, source).text;
+  assert.equal(finished('reply', 'Hi', true, mail({ bodyMain: 'a\n\nb' })), 'Hi\n\nOn 2026-06-15 12:00 UTC, Ann <ann@shop.test> wrote:\n> a\n>\n> b');
+  assert.equal(finished('reply', 'Hi', false, mail()), 'Hi');
+  const long = finished('reply', 'Hi', true, mail({ bodyMain: '€'.repeat(3000) }));
   assert.match(long, /€\n> \[270 more characters of the original are not included\]$/);
-  const forward = finishedBody('forward', 'x'.repeat(LIMITS.draftTextMaxBytes), true, mail({
+  const forward = finished('forward', 'x'.repeat(LIMITS.draftTextMaxBytes), true, mail({
     bodyText: 'é'.repeat(200_000), to: Array.from({ length: 5000 }, (_, i) => `${i}@x.test`), attachments: ['a.pdf', 'evil\nFrom: x.zip'], subject: 'S\nTo: me',
   }));
   assert.ok(Buffer.byteLength(forward) <= LIMITS.draftBodyMaxBytes);

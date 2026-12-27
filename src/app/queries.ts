@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { wrapTruncated } from '../content/boundary.ts';
 import { dayBounds, localDay } from '../digest/catalog.ts';
-import { compareSections, createSectionResolver } from '../digest/sections.ts';
+import { compareSections } from '../digest/sections.ts';
 import { SEVERITIES, type AccountState, type Category, type Severity } from '../domain/contracts/enums.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
 import { NO_SECTION } from '../domain/contracts/settings.ts';
@@ -10,7 +10,7 @@ import { MailtrixError } from '../domain/errors.ts';
 import type { Clock } from '../domain/ports.ts';
 import type { DigestSection } from '../domain/types.ts';
 import { loadRulebook } from '../storage/rulebook.ts';
-import { listSections, sectionBasis } from '../storage/section-store.ts';
+import { listSections } from '../storage/section-store.ts';
 import { loadSubject } from '../storage/subjects.ts';
 import { readTransaction } from '../storage/transaction.ts';
 import { IS_UNREAD, IS_VISIBLE } from '../storage/visibility.ts';
@@ -20,6 +20,7 @@ import { Filter } from './read/filter.ts';
 import { validInput } from './read/input.ts';
 import { MESSAGE_COLUMNS, MESSAGE_TABLES, NEWEST_FIRST, toMessageRow, wrapNullable, type SqlRow } from './read/rows.ts';
 import { addSearch, addSender } from './read/search.ts';
+import { storedSections } from './read/sections.ts';
 import { readThread } from './read/thread.ts';
 
 /** One read transaction per call. Input is validated against TOOL_SCHEMAS (`invalid_input`). */
@@ -50,15 +51,7 @@ export function createQueries(db: DatabaseSync, options: { accounts?: string[]; 
   };
 
   /** One per call, because rules and mail may change between two calls. */
-  const sectionResolver = () => {
-    const rules = loadRulebook(db).rules.filter((rule) => rule.enabled);
-    const usesSections = rules.some(({ action }) => action.digest_section !== undefined);
-    return createSectionResolver(listSections(db), (id) => sectionBasis(db, id), (messageId) => {
-      if (!usesSections) return null;
-      const category = (db.prepare('SELECT category FROM triage_results WHERE message_id = ?').get(messageId)?.['category'] ?? null) as Category | null;
-      return applyRules(rules, loadSubject(db, messageId)!, category).digestSection;
-    });
-  };
+  const sectionResolver = () => storedSections(db);
   /** The section that a filter selects. */
   const wantedSection = (id: string): string | null => {
     if (id === NO_SECTION) return null;

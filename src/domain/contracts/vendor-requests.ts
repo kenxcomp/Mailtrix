@@ -8,7 +8,7 @@ import { policyCovers, type WritePolicy } from './writes.ts';
  */
 export type VendorRequestKind =
   | 'gmail.profile' | 'gmail.labels' | 'gmail.history' | 'gmail.messages' | 'gmail.message'
-  | 'graph.folders' | 'graph.folder' | 'graph.child_folders' | 'graph.delta' | 'graph.message' | 'graph.source';
+  | 'graph.folders' | 'graph.folder' | 'graph.child_folders' | 'graph.delta' | 'graph.message' | 'graph.source' | 'graph.attachments';
 
 export interface VendorRequestMatch { kind: VendorRequestKind; /** Decoded message or folder id, where the path has one. */ id: string | null }
 
@@ -29,6 +29,7 @@ const PATHS: Record<OAuthProviderKind, readonly (readonly [VendorRequestKind, Re
     ['graph.child_folders', new RegExp(`^/v1\\.0/me/mailFolders/${ID}/childFolders$`, 'i')],
     ['graph.folder', new RegExp(`^/v1\\.0/me/mailFolders/${ID}$`, 'i')],
     ['graph.source', new RegExp(`^/v1\\.0/me/messages/${ID}/\\$value$`, 'i')],
+    ['graph.attachments', new RegExp(`^/v1\\.0/me/messages/${ID}/attachments$`, 'i')],
     ['graph.message', new RegExp(`^/v1\\.0/me/messages/${ID}$`, 'i')],
   ],
 };
@@ -43,12 +44,21 @@ export function matchVendorRequest(provider: OAuthProviderKind, method: string, 
 
 export type VendorWriteKind =
   | 'gmail.modify' | 'gmail.trash' | 'gmail.send' | 'gmail.draft'
-  | 'graph.send' | 'graph.draft' | 'graph.move' | 'graph.erase' | 'graph.categories';
+  | 'graph.send' | 'graph.draft' | 'graph.move' | 'graph.erase' | 'graph.categories'
+  | 'gmail.upload_send' | 'gmail.upload_draft'
+  | 'graph.attach' | 'graph.upload_session' | 'graph.send_draft' | 'graph.delete_draft';
+/** Allowed only for a message that the writer has made itself, with an id from the answer to its own `graph.draft`. The caller checks that. */
+export const OWN_DRAFT_WRITES: ReadonlySet<VendorWriteKind> = new Set(['graph.attach', 'graph.upload_session', 'graph.send_draft', 'graph.delete_draft']);
+/** The only query that a write may have, and exactly this one. */
+const UPLOAD_QUERY = '?uploadType=multipart';
+const UPLOADS: ReadonlySet<VendorWriteKind> = new Set(['gmail.upload_send', 'gmail.upload_draft']);
 
-const WRITES: Record<OAuthProviderKind, readonly (readonly [VendorWriteKind, RegExp, 'POST' | 'PATCH', WritePolicy])[]> = {
+const WRITES: Record<OAuthProviderKind, readonly (readonly [VendorWriteKind, RegExp, 'POST' | 'PATCH' | 'DELETE', WritePolicy])[]> = {
   gmail: [
     ['gmail.send', /^\/gmail\/v1\/users\/me\/messages\/send$/, 'POST', 'gated_send'],
     ['gmail.draft', /^\/gmail\/v1\/users\/me\/drafts$/, 'POST', 'drafts_only'],
+    ['gmail.upload_send', /^\/upload\/gmail\/v1\/users\/me\/messages\/send$/, 'POST', 'gated_send'],
+    ['gmail.upload_draft', /^\/upload\/gmail\/v1\/users\/me\/drafts$/, 'POST', 'drafts_only'],
     ['gmail.modify', new RegExp(`^/gmail/v1/users/me/messages/${ID}/modify$`), 'POST', 'triage_actions'],
     ['gmail.trash', new RegExp(`^/gmail/v1/users/me/messages/${ID}/trash$`), 'POST', 'gated_send'],
   ],
@@ -58,16 +68,34 @@ const WRITES: Record<OAuthProviderKind, readonly (readonly [VendorWriteKind, Reg
     ['graph.move', new RegExp(`^/v1\\.0/me/messages/${ID}/move$`), 'POST', 'triage_actions'],
     ['graph.erase', new RegExp(`^/v1\\.0/me/messages/${ID}/permanentDelete$`), 'POST', 'gated_send'],
     ['graph.categories', new RegExp(`^/v1\\.0/me/messages/${ID}$`), 'PATCH', 'triage_actions'],
+    ['graph.attach', new RegExp(`^/v1\\.0/me/messages/${ID}/attachments$`), 'POST', 'drafts_only'],
+    ['graph.upload_session', new RegExp(`^/v1\\.0/me/messages/${ID}/attachments/createUploadSession$`), 'POST', 'drafts_only'],
+    ['graph.send_draft', new RegExp(`^/v1\\.0/me/messages/${ID}/send$`), 'POST', 'gated_send'],
+    ['graph.delete_draft', new RegExp(`^/v1\\.0/me/messages/${ID}$`), 'DELETE', 'drafts_only'],
   ],
 };
 
 /**
- * The frozen list of requests that change something at a provider (plan 3, section 8). Null when the request is not on
- * it, has a query, or needs a higher policy. A Graph move to the trash is a deletion: the caller checks the destination.
+ * The frozen list of requests that change something at a provider (plan 3 and plan 4A, section 8). Null when the request
+ * is not on it, has another query than its own, or needs a higher policy. A Graph move to the trash is a deletion: the
+ * caller checks the destination. The caller also keeps `OWN_DRAFT_WRITES` to its own drafts.
  */
 export function matchVendorWrite(provider: OAuthProviderKind, method: string, address: string, policy: WritePolicy): { kind: VendorWriteKind; id: string | null } | null {
   const allowed = WRITES[provider].filter(([, , verb, needed]) => verb === method && policyCovers(policy, needed));
-  return URL.canParse(address) && new URL(address).search === '' ? find(allowed.map(([kind, pattern]) => [kind, pattern] as const), provider, address) : null;
+  if (!URL.canParse(address)) return null;
+  const match = find(allowed.map(([kind, pattern]) => [kind, pattern] as const), provider, address);
+  return match && new URL(address).search === (UPLOADS.has(match.kind) ? UPLOAD_QUERY : '') ? match : null;
+}
+
+const UPLOAD_ORIGINS: ReadonlySet<string> = new Set(['https://outlook.office.com', 'https://outlook.office365.com']);
+/**
+ * Whether Graph may be asked to take the pieces of a file at this address, which came from `graph.upload_session`. Its
+ * query holds the permission: the address is a secret, is used exactly as given and gets no `Authorization` header.
+ */
+export function isGraphUploadAddress(address: string): boolean {
+  if (!URL.canParse(address)) return false;
+  const url = new URL(address);
+  return UPLOAD_ORIGINS.has(url.origin) && url.pathname.startsWith('/api/') && url.username === '' && url.password === '' && url.hash === '';
 }
 
 function find<K extends string>(paths: readonly (readonly [K, RegExp])[], provider: OAuthProviderKind, address: string): { kind: K; id: string | null } | null {

@@ -1,7 +1,7 @@
 import type { CliResultOf, Recipient, Warning } from '../domain/contracts/write-schemas.ts';
-import type { TlsMode } from '../domain/contracts/enums.ts';
+import type { ErrorCode, TlsMode } from '../domain/contracts/enums.ts';
 import type {
-  ApprovalAction, ApprovalState, DraftEngine, DraftFallbackReason, DraftKind, DraftOrigin, DraftState, DraftTarget, OperationOutcome, OperationState,
+  ApprovalAction, ApprovalState, AttachmentOrigin, AttachmentState, BodyFormat, DraftEngine, DraftFallbackReason, DraftKind, DraftOrigin, DraftState, DraftTarget, OperationOutcome, OperationState,
   RequestActor, SentCopyMode, SpecialFolder, WritePolicy,
 } from '../domain/contracts/writes.ts';
 import type { SendResult } from '../domain/ports.ts';
@@ -52,7 +52,14 @@ export interface NewDraft {
   includeQuote?: boolean;
   /** `local` if missing. */
   saveTo?: DraftTarget;
+  /** `plain` if missing. */
+  bodyFormat?: BodyFormat;
+  /** Only for a forward. */
+  attachOriginal?: OriginalSelection;
 }
+/** Attachments of the original: all, or by their place in it, counted from 1. */
+export type OriginalSelection = 'all' | number[];
+export interface DraftAttachment { filename: string; mimeType: string; size: number; sha256: string; origin: AttachmentOrigin }
 export interface Draft {
   id: string; accountId: string; kind: DraftKind; messageId: string | null; state: DraftState; revision: number;
   to: string[]; cc: string[]; subject: string;
@@ -60,6 +67,9 @@ export interface Draft {
   body: string | null;
   engine: DraftEngine | null; fallbackReason: DraftFallbackReason | null; createdBy: DraftOrigin;
   saveTo: DraftTarget; saveState: OperationState | null; warnings: Warning[]; createdAt: Date; updatedAt: Date;
+  bodyFormat: BodyFormat; attachmentsState: AttachmentState; attachmentsError: ErrorCode | null;
+  /** In the order in which they are sent. */
+  attachments: DraftAttachment[];
 }
 
 /** What `list_approvals` shows, without its wrapping. */
@@ -75,6 +85,8 @@ export interface ApprovalPreview extends Approval {
   text: string;
   /** Its first `LIMITS.approvalCodeChars` characters are the code. */
   payloadSha256: string;
+  /** The HTML part of a message, as it would be sent. Null if there is none. */
+  html: string | null;
 }
 export interface OperationResult {
   state: 'done' | 'failed' | 'unknown'; outcome: OperationOutcome;
@@ -94,8 +106,8 @@ export interface KenotexItemInput {
 /** The write side of `Services`. Every method acts as `cli`. */
 export interface WriteServices {
   drafts: {
-    /** Writes the notes out before it resolves. */
-    create(input: NewDraft): Promise<Draft>;
+    /** Writes the notes out, and stores the local `files` and the attachments of the original, before it resolves. */
+    create(input: NewDraft, files?: readonly string[]): Promise<Draft>;
     /** Newest first, without discarded ones. */
     list(accountId?: string): Draft[];
     get(id: string): Draft;
@@ -103,6 +115,12 @@ export interface WriteServices {
     update(id: string, body: string): Draft;
     /** Queues the current revision for the daemon or the next `sync --once`. */
     save(id: string): void;
+    /** Copies local files into the store. Each of these three raises the revision; requests that exist keep what they hold. */
+    attach(id: string, files: readonly string[]): Promise<Draft>;
+    /** `place` counts from 1. `not_found` if there is none. */
+    detach(id: string, place: number): Draft;
+    /** Fetches attachments of the original now, in place of those of the original that the draft has. Without a selection the one that the draft was made with. */
+    attachOriginal(id: string, selection?: OriginalSelection): Promise<Draft>;
     discard(id: string): void;
     /** A request to send, or to forward for a forward draft. */
     send(id: string): RequestReceipt;

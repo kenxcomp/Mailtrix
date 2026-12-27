@@ -2,12 +2,14 @@ import { toDraftResult, toDraftRow } from '../../app/read/write-rows.ts';
 import type { Services } from '../../app/services.ts';
 import type { NewDraft, RequestReceipt } from '../../app/write-services.ts';
 import { LIMITS } from '../../domain/contracts/limits.ts';
-import type { DraftKind, DraftTarget } from '../../domain/contracts/writes.ts';
+import type { BodyFormat, DraftKind, DraftTarget } from '../../domain/contracts/writes.ts';
 import { given, usage, type Args } from '../args.ts';
 import type { Command, CommandContext } from '../context.ts';
-import { draftsText, draftText, requestText } from '../format-writes.ts';
+import { attachmentLines, draftsText, draftText, requestText } from '../format-writes.ts';
+import { parsePlaces } from '../positions.ts';
 import { readStdin } from '../secret-input.ts';
 import { change } from './account.ts';
+import { draftFileCommands } from './draft-files.ts';
 
 const text = { type: 'string' } as const;
 const many = { type: 'string', multiple: true } as const;
@@ -17,7 +19,7 @@ const bodyFromStdin = () => readStdin('the text', LIMITS.draftTextMaxBytes + 2);
 
 export const draftCommands: Record<string, Command> = {
   'draft create': {
-    options: { account: text, kind: text, message: text, to: many, cc: many, subject: text, 'body-stdin': flag, intent: text, 'no-quote': flag, save: text },
+    options: { account: text, kind: text, message: text, to: many, cc: many, subject: text, 'body-stdin': flag, intent: text, 'no-quote': flag, save: text, format: text, attach: many, 'attach-original': text },
     async run(context, args) {
       if (args.flag('body-stdin') && args.has('intent')) throw usage('use either --body-stdin or --intent');
       const input: NewDraft = {
@@ -26,11 +28,13 @@ export const draftCommands: Record<string, Command> = {
           messageId: args.text('message'), to: args.list('to'), cc: args.list('cc'), subject: args.text('subject'), intent: args.text('intent'), includeQuote: args.flag('no-quote') ? false : undefined,
           saveTo: args.has('save') ? oneOf('save', ['local', 'provider'] satisfies DraftTarget[], args.required('save')) : undefined,
           body: args.flag('body-stdin') ? await bodyFromStdin() : undefined,
+          bodyFormat: args.has('format') ? oneOf('format', ['plain', 'markdown'] satisfies BodyFormat[], args.required('format')) : undefined,
+          attachOriginal: args.has('attach-original') ? parsePlaces(args.required('attach-original')) : undefined,
         }),
       };
-      const draft = await context.withServices((services) => services.drafts.create(input));
+      const draft = await context.withServices((services) => services.drafts.create(input, args.list('attach')));
       if (draft.fallbackReason !== null) context.note(`No model wrote the notes out (${draft.fallbackReason}). The text of the draft is the notes themselves.`);
-      context.done(`Created draft ${draft.id}. Read it with: mailtrix draft show ${draft.id}`, draft.id);
+      context.done([...(draft.attachments.length === 0 ? [] : ['Attached:', ...attachmentLines(draft.attachments)]), `Created draft ${draft.id}. Read it with: mailtrix draft show ${draft.id}`].join('\n'), draft.id);
     },
   },
   'draft list': {
@@ -57,6 +61,7 @@ export const draftCommands: Record<string, Command> = {
       context.done('Draft changed. Requests that exist already keep the earlier text.');
     },
   },
+  ...draftFileCommands,
   'draft save': change((services, args) => services.drafts.save(args.positional(0)), ['<id>'], 'The daemon, or the next mailtrix sync --once, saves the draft at the mail provider.'),
   'draft discard': change((services, args) => services.drafts.discard(args.positional(0)), ['<id>'], 'Draft discarded.'),
   'draft send': request((services, args) => services.drafts.send(args.positional(0)), ['<id>']),

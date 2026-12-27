@@ -1,5 +1,7 @@
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
-import type { DraftEngine, DraftFallbackReason, DraftKind, DraftOrigin, DraftState, DraftTarget, OperationState } from '../domain/contracts/writes.ts';
+import type { ErrorCode } from '../domain/contracts/enums.ts';
+import type { AttachedFile } from '../domain/contracts/write-schemas.ts';
+import type { AttachmentState, BodyFormat, DraftEngine, DraftFallbackReason, DraftKind, DraftOrigin, DraftState, DraftTarget, OperationState } from '../domain/contracts/writes.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
 import { writeAudit, type AuditActor, type AuditDetail } from './audit.ts';
 import { RULE_STANDS, type RuleRef } from './operations.ts';
@@ -15,9 +17,16 @@ export interface StoredDraft {
   createdBy: DraftOrigin; rule: RuleRef | null; saveQueued: boolean; claim: string | null; starts: number; createdAt: number; updatedAt: number;
   /** Of the newest save at the provider. */
   saveState: OperationState | null;
+  bodyFormat: BodyFormat;
+  /** What was asked for, as places in `attachments.position`. */
+  attachOriginal: 'none' | 'all' | number[]; attachmentsState: AttachmentState; attachmentsError: ErrorCode | null; attachmentsAttempts: number;
+  /** The stored files, in the order in which they are sent. */
+  attachments: AttachedFile[];
 }
 
-const COLUMNS = `d.*, (SELECT o.state FROM operations o WHERE o.account_id = d.account_id AND o.draft_id = d.id AND o.kind = 'save_draft' ORDER BY o.id DESC LIMIT 1) AS save_state`;
+const COLUMNS = `d.*, (SELECT o.state FROM operations o WHERE o.account_id = d.account_id AND o.draft_id = d.id AND o.kind = 'save_draft' ORDER BY o.id DESC LIMIT 1) AS save_state,
+  (SELECT json_group_array(json_object('sha256', f.sha256, 'filename', f.filename, 'mime_type', f.mime_type, 'size', f.size, 'origin', f.origin, 'source_position', a.source_position) ORDER BY a.position)
+    FROM draft_attachments a JOIN attachment_files f ON f.id = a.file_id WHERE a.draft_id = d.id) AS attachments_json`;
 
 function toDraft(row: Row): StoredDraft {
   return {
@@ -27,9 +36,13 @@ function toDraft(row: Row): StoredDraft {
     includeQuote: row['include_quote'] === 1, intent: row['intent'] as string | null, engine: row['engine'] as DraftEngine | null, fallbackReason: row['fallback_reason'] as DraftFallbackReason | null,
     createdBy: row['created_by'] as DraftOrigin, rule: row['rule_id'] === null ? null : { id: Number(row['rule_id']), authorization: String(row['rule_authorization']) },
     saveQueued: row['save_queued'] === 1, claim: row['claim'] as string | null, starts: Number(row['starts']), createdAt: Number(row['created_at']), updatedAt: Number(row['updated_at']),
-    saveState: row['save_state'] as OperationState | null,
+    saveState: row['save_state'] as OperationState | null, bodyFormat: row['body_format'] as BodyFormat, attachOriginal: toSelection(String(row['attach_original'])),
+    attachmentsState: row['attachments_state'] as AttachmentState, attachmentsError: row['attachments_error'] as ErrorCode | null, attachmentsAttempts: Number(row['attachments_attempts']), attachments: JSON.parse(String(row['attachments_json'])) as AttachedFile[],
   };
 }
+
+export const fromSelection = (selection: StoredDraft['attachOriginal']): string => (typeof selection === 'string' ? selection : JSON.stringify(selection));
+const toSelection = (stored: string): StoredDraft['attachOriginal'] => (stored === 'none' || stored === 'all' ? stored : JSON.parse(stored) as number[]);
 
 export function getDraft(db: DatabaseSync, id: string): StoredDraft | null {
   const row = db.prepare(`SELECT ${COLUMNS} FROM drafts d WHERE d.id = ?`).get(id);
@@ -49,14 +62,18 @@ export function countDrafts(db: DatabaseSync, accountId: string, origin: DraftOr
     .get(accountId, origin, since ?? null)!['n']);
 }
 
-export type NewDraftRow = Pick<StoredDraft, 'id' | 'accountId' | 'kind' | 'messageId' | 'saveTo' | 'to' | 'cc' | 'subject' | 'text' | 'includeQuote' | 'intent' | 'engine' | 'createdBy' | 'rule'> & { state: 'generating' | 'ready'; fallbackReason?: DraftFallbackReason | null };
+export type NewDraftRow = Pick<StoredDraft, 'id' | 'accountId' | 'kind' | 'messageId' | 'saveTo' | 'to' | 'cc' | 'subject' | 'text' | 'includeQuote' | 'intent' | 'engine' | 'createdBy' | 'rule' | 'bodyFormat' | 'attachOriginal'> & {
+  /** `wanted`: the daemon fetches the attachments of the original later. */
+  attachmentsState: 'none' | 'wanted';
+  state: 'generating' | 'ready'; fallbackReason?: DraftFallbackReason | null };
 const ACTORS = { cli: 'cli', mcp: 'mcp', rule: 'daemon' } as const satisfies Record<DraftOrigin, AuditActor>;
 
 export function insertDraft(db: DatabaseSync, draft: NewDraftRow, now: number): void {
-  db.prepare(`INSERT INTO drafts (id, account_id, kind, source_message_id, state, revision, save_to, to_json, cc_json, subject, body_text, include_quote, intent, engine, fallback_reason, created_by, rule_id, rule_authorization, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+  db.prepare(`INSERT INTO drafts (id, account_id, kind, source_message_id, state, revision, save_to, to_json, cc_json, subject, body_text, include_quote, intent, engine, fallback_reason, created_by, rule_id, rule_authorization,
+      body_format, attach_original, attachments_state, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
     draft.id, draft.accountId, draft.kind, draft.messageId, draft.state, draft.saveTo, JSON.stringify(draft.to), JSON.stringify(draft.cc), draft.subject, draft.text, draft.includeQuote ? 1 : 0,
-    draft.intent, draft.engine, draft.fallbackReason ?? null, draft.createdBy, draft.rule?.id ?? null, draft.rule?.authorization ?? null, now, now);
+    draft.intent, draft.engine, draft.fallbackReason ?? null, draft.createdBy, draft.rule?.id ?? null, draft.rule?.authorization ?? null, draft.bodyFormat, fromSelection(draft.attachOriginal), draft.attachmentsState, now, now);
   writeAudit(db, {
     at: now, actor: ACTORS[draft.createdBy], event: 'draft.created', accountId: draft.accountId, messageId: draft.messageId,
     detail: { kind: draft.kind, draft: draft.id, recipients: draft.to.length + draft.cc.length, save_to: draft.saveTo, ...(draft.rule ? { rule: draft.rule.id } : {}) },
@@ -107,9 +124,9 @@ export function recoverDrafts(db: DatabaseSync, accountId: string | null = null)
   db.prepare("UPDATE drafts SET claim = NULL, claimed_until = NULL WHERE claim IS NOT NULL AND (?1 IS NULL OR account_id = ?1)").run(accountId);
 }
 
-/** Written drafts for the provider that nobody has saved yet, unless the user withdrew the rule that made them. */
+/** Finished drafts for the provider that nobody has saved yet, unless the user withdrew the rule that made them. */
 export function unsavedDrafts(db: DatabaseSync, accountId: string): StoredDraft[] {
-  return db.prepare(`SELECT ${COLUMNS} FROM drafts d WHERE d.account_id = ? AND d.state = 'ready' AND d.save_to = 'provider' AND d.save_queued = 0
+  return db.prepare(`SELECT ${COLUMNS} FROM drafts d WHERE d.account_id = ? AND d.state = 'ready' AND d.save_to = 'provider' AND d.save_queued = 0 AND d.attachments_state IN ('none','ready')
     AND EXISTS (SELECT 1 FROM drafts o WHERE o.id = d.id AND ${RULE_STANDS}) ORDER BY d.created_at, d.id`).all(accountId).map(toDraft);
 }
 export function markSaveQueued(db: DatabaseSync, id: string): void { db.prepare('UPDATE drafts SET save_queued = 1 WHERE id = ?').run(id); }

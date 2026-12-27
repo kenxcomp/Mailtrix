@@ -16,26 +16,26 @@ import { validLabel } from './requests.ts';
 import type { ChannelChange, NewAccount, NewChannel, NewLlmProfile, NewOAuthAccount } from './services.ts';
 import type { SmtpSettings } from './write-services.ts';
 
-const ID = /^[a-z0-9-]{1,64}$/;
+export const ID = /^[a-z0-9-]{1,64}$/;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 
 /** Messages never repeat the value: a user may have typed a secret in the wrong place. */
-function check(condition: boolean, message: string): asserts condition {
+export function check(condition: boolean, message: string): asserts condition {
   if (!condition) throw new MailtrixError('invalid_input', message);
 }
 
-function text(value: string, what: string, maxChars: number): string {
+export function text(value: string, what: string, maxChars: number): string {
   const trimmed = value.trim();
   check(trimmed !== '' && trimmed.length <= maxChars && !CONTROL.test(trimmed), `${what} must have 1 to ${maxChars} characters and no control characters`);
   return trimmed;
 }
 
-const wholeNumber = (value: number, min: number, max: number, what: string): number => {
+export const wholeNumber = (value: number, min: number, max: number, what: string): number => {
   check(Number.isInteger(value) && value >= min && value <= max, `${what} must be a whole number from ${min} to ${max}`);
   return value;
 };
 
-function oneOf<T extends string>(values: readonly T[], value: T, what: string): T {
+export function oneOf<T extends string>(values: readonly T[], value: T, what: string): T {
   check(values.includes(value), `${what} must be one of: ${values.join(', ')}`);
   return value;
 }

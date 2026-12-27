@@ -8,7 +8,8 @@ import type { Severity } from '../../src/domain/contracts/enums.ts';
 import { untrustedText as u } from '../../src/domain/text.ts';
 import type { NotificationPayload } from '../../src/domain/types.ts';
 import { createMacosNotifier, createNotifierFromEnv } from '../../src/notify/channels.ts';
-import { deliverDue, type NotifyCheckpoint } from '../../src/notify/dispatcher.ts';
+import type { DeliveryPoint, NativeStore } from '../../src/notify/delivery.ts';
+import { deliverDue } from '../../src/notify/dispatcher.ts';
 import { formatNotification } from '../../src/notify/format.ts';
 import { insertAccount, setStatus } from '../../src/storage/accounts.ts';
 import { openDatabase } from '../../src/storage/database.ts';
@@ -40,7 +41,7 @@ async function setup(t: test.TestContext) {
   const epoch = await mail.startEpoch(owner, 1, { uidValidity: '1', lastUid: 0, backfillThrough: 0, since: 0 }, clock.now().getTime());
   const store = new NotificationStorage(db, writer, () => clock.now(), (rules, subject, category) => applyRules(rules, subject, category).mute);
   const channel = new RecordingNotifier();
-  const hook = { at: (_n: NotifyCheckpoint): void => {} };
+  const hook = { at: (_n: DeliveryPoint): void => {} };
   let uid = 0;
   /** `thread` is the Message-ID that the mail answers. */
   const add = async (severity: Severity, options: { thread?: string; exempt?: boolean; seen?: boolean } = {}) => {
@@ -49,10 +50,17 @@ async function setup(t: test.TestContext) {
       contentKey: `k${uid}`, meta: { uid, size: 1, receivedAt: clock.now(), seen: options.seen ?? false, flagged: false }, inReplyTo: null, security: { level: 'none', codes: [], verifiedAuthentication: [] },
       parsed: { ...unreadableMessage(), subject: u(`s${uid}`), messageIdHeader: `<${uid}>`, references: options.thread ? [options.thread] : [] },
     } }]);
-    insertMessageNotifications(db, { messageId: uid, severity, muted: false, stormExempt: options.exempt ?? false, now: clock.now().getTime() });
+    insertMessageNotifications(db, { messageId: uid, severity, suppressed: null, stormExempt: options.exempt ?? false, now: clock.now().getTime() });
     return uid;
   };
-  const deliver = (signal = new AbortController().signal) => deliverDue({ store, channel, timeoutMs: 200, checkpoint: async (n) => hook.at(n) }, owner, signal);
+  const alerts: NativeStore = {
+    async claim() {
+      const found = await store.claim(owner, 'native');
+      return found?.kind === 'claimed' ? { kind: 'claimed', id: found.notification.id, channel: found.channel, payload: formatNotification(found.notification, found.channel.content) } : found;
+    },
+    markSent: (id) => store.markSent(owner, id), markFailed: (id) => store.markFailed(owner, id),
+  };
+  const deliver = (signal = new AbortController().signal) => deliverDue({ store: alerts, channel, timeoutMs: 200, checkpoint: async (n) => hook.at(n) }, signal);
   const rows = () => db.prepare('SELECT state, reason FROM notifications ORDER BY id').all().map((r) => `${r['state']}:${r['reason']}`);
   return { db, clock, owner, mail, epoch, store, channel, hook, add, deliver, rows };
 }
@@ -106,7 +114,7 @@ test('a storm sends one summary with the right count, also after a crash', async
   for (let i = 0; i < 13; i += 1) await add('important');
   await add('urgent', { exempt: true });
   let suppressed = 0;
-  hook.at = (name) => { if (name === 'notify.suppressed' && ++suppressed === 2) throw new Error('crash'); };
+  hook.at = (name) => { if (name === 'suppressed' && ++suppressed === 2) throw new Error('crash'); };
   await assert.rejects(deliver(), /crash/);
   recoverNotifications(db);
   hook.at = () => {};
@@ -131,7 +139,7 @@ test('failures retry, timeouts do not, a crash retries once', async (t) => {
   assert.deepEqual([rows()[1], channel.delivered.length], ['sent:null', 4]);
   await add('important');
   channel.outcome = () => 'sent';
-  hook.at = (name) => { if (name === 'notify.delivered') throw new Error('crash'); };
+  hook.at = (name) => { if (name === 'delivered') throw new Error('crash'); };
   for (let i = 0; i < 2; i += 1) { await assert.rejects(deliver(), /crash/); recoverNotifications(db); }
   assert.deepEqual([rows()[2], channel.delivered.length], ['failed:crash_exhausted', 6]);
   hook.at = () => {};
@@ -142,7 +150,7 @@ test('failures retry, timeouts do not, a crash retries once', async (t) => {
 test('interrupted deliveries of one account can be recovered alone', async (t) => {
   const { add, deliver, rows, hook, db } = await setup(t);
   await add('important');
-  hook.at = (name) => { if (name === 'notify.claimed') throw new Error('crash'); };
+  hook.at = (name) => { if (name === 'claimed') throw new Error('crash'); };
   await assert.rejects(deliver(), /crash/);
   recoverNotifications(db, 'other');
   assert.deepEqual(rows(), ['sending:null']);

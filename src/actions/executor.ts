@@ -1,23 +1,22 @@
-import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { OperationOutcome, OperationState } from '../domain/contracts/writes.ts';
 import { MailtrixError } from '../domain/errors.ts';
-import type { ActionResult, Dispatch, MailWriter, MailWriterFactory, SendResult } from '../domain/ports.ts';
+import type { ActionResult, Dispatch, MailWriter, MailWriterFactory, MessageDispatch, SendResult } from '../domain/ports.ts';
 import type { AccountConfig, WriteSettings } from '../domain/types.ts';
-import { buildMime } from '../mime/build.ts';
 import type { AuditActor, AuditDetail } from '../storage/audit.ts';
 import { audit, endOperation, failOperation, getOperation, isEndLogged, stateOf } from '../storage/operations.ts';
 import { immediateWithRetry } from '../storage/transaction.ts';
-import { DispatchRefused, dispatchNow, type Claimed } from './dispatch.ts';
+import { deliver } from './deliver.ts';
+import { assertMayRelease, DispatchRefused, dispatchNow, prepareNow, type Claimed } from './dispatch.ts';
 import { PartialChange, type KenotexItems } from './ports.ts';
-import type { MessageWork, Work } from './work.ts';
+import type { Work } from './work.ts';
 
 /** After the time limit, how long a writer may take to say what it knows. */
 const LAST_WORD_MS = 2_000;
 
 export interface ExecutorDeps {
-  db: DatabaseSync; actor: AuditActor; now: () => number; writers: MailWriterFactory; kenotex: KenotexItems;
+  home: string; db: DatabaseSync; actor: AuditActor; now: () => number; writers: MailWriterFactory; kenotex: KenotexItems;
   /** Throws when this process may not write any more. */
   assertAlive?: () => void;
   checkpoint: (name: 'operation.before_dispatch' | 'operation.dispatched' | 'operation.answered') => Promise<void>;
@@ -49,18 +48,33 @@ export async function execute(deps: ExecutorDeps, claimed: Claimed, work: Work, 
   const reach = async (name: Parameters<ExecutorDeps['checkpoint']>[0]) => {
     try { await deps.checkpoint(name); } catch (reason) { death = { reason }; throw reason; }
   };
-  const dispatchWith = (detail: AuditDetail): Dispatch => async () => {
-    const assertOpen = () => {
-      if (closed || death || signal.aborted) throw new DispatchRefused('timeout', 'the time for the operation has run out');
-      deps.assertAlive?.();
-    };
+  const assertOpen = () => {
+    if (closed || death || signal.aborted) throw new DispatchRefused('timeout', 'the time for the operation has run out');
+    deps.assertAlive?.();
+  };
+  let prepared = false;
+  const dispatchWith = (detail: AuditDetail): MessageDispatch => Object.assign(async () => {
     await reach('operation.before_dispatch');
     await immediateWithRetry(deps.db, () => { assertOpen(); dispatchNow(deps.db, deps.actor, claimed, deps.now(), { ...about, ...detail }); });
     dispatched = true;
     await reach('operation.dispatched');
     // The commit is the last moment at which another process can object. Only the own time limit can still pass.
     assertOpen();
-  };
+  }, {
+    async prepare() {
+      await immediateWithRetry(deps.db, () => { assertOpen(); prepareNow(deps.db, deps.actor, claimed, deps.now(), !prepared, { ...about, ...detail }); });
+      prepared = true;
+      assertOpen();
+    },
+    async release() {
+      await immediateWithRetry(deps.db, () => {
+        // The time may be over, but not the last word.
+        if (closed || death) throw new DispatchRefused('timeout', 'the time for the operation has run out');
+        deps.assertAlive?.();
+        assertMayRelease(deps.db, claimed);
+      });
+    },
+  });
 
   let end: End;
   const running = perform(deps, work, account, settings, dispatchWith, signal);
@@ -93,14 +107,17 @@ function failure(error: unknown, dispatched: boolean, stopped: boolean): End {
   return { error: stopped ? new MailtrixError('timeout', 'the operation was stopped') : new MailtrixError('protocol_error', 'the operation failed') };
 }
 
-async function perform(deps: ExecutorDeps, work: Work, account: AccountConfig, settings: WriteSettings, dispatchWith: (detail: AuditDetail) => Dispatch, signal: AbortSignal): Promise<End> {
+async function perform(deps: ExecutorDeps, work: Work, account: AccountConfig, settings: WriteSettings, dispatchWith: (detail: AuditDetail) => MessageDispatch, signal: AbortSignal): Promise<End> {
   if (!('target' in work || 'recipients' in work)) {
     await deps.kenotex.create(work.kind, work.content, dispatchWith({}), signal);
     return { outcome: 'done', detail: {} };
   }
   const writer = deps.writers.connect(account, settings, signal);
   try {
-    if ('recipients' in work) return await deliver(writer, work, work.kind, account, dispatchWith);
+    if ('recipients' in work) {
+      const sent = await deliver(deps, writer, work.kind, work, account, dispatchWith);
+      return sent === null ? { outcome: 'done', detail: {} } : { outcome: 'done', detail: { refused_recipients: sent.refusedRecipients.length, sent_copy: sent.sentCopy }, sent };
+    }
     return { outcome: await change(writer, work, dispatchWith({})), detail: {} };
   } finally {
     // The result is known. A connection that does not close cannot change it.
@@ -115,15 +132,6 @@ function change(writer: MailWriter, work: Extract<Work, { target: unknown }>, di
     case 'quarantine': return writer.quarantine(work.target, dispatch);
     case 'delete': return work.permanent ? writer.erase(work.target, dispatch) : writer.trash(work.target, dispatch);
   }
-}
-
-async function deliver(writer: MailWriter, { content, recipients, subject, folder }: MessageWork, kind: 'send' | 'forward' | 'save_draft', account: AccountConfig, dispatchWith: (detail: AuditDetail) => Dispatch): Promise<End> {
-  const mime = await buildMime(content, subject, recipients);
-  const message = { mime, from: content.from, recipients: recipients.map(({ address }) => address), thread: account.provider === 'gmail' ? content.thread : null, folder, sentCopy: content.sent_copy };
-  const dispatch = dispatchWith({ mime_sha256: createHash('sha256').update(mime).digest('hex'), recipients: recipients.length });
-  if (kind === 'save_draft') { await writer.saveDraft(message, dispatch); return { outcome: 'done', detail: {} }; }
-  const sent = await writer.send(message, dispatch);
-  return { outcome: 'done', detail: { refused_recipients: sent.refusedRecipients.length, sent_copy: sent.sentCopy }, sent };
 }
 
 /**

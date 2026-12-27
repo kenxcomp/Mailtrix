@@ -7,7 +7,11 @@ export interface SourceMessage {
   /** Null without one, and for mail from before Phase 3 (`references` is null then), where it is not known. */
   replyTo: string | null;
   to: string[]; cc: string[]; subject: string; sentAt: number | null; receivedAt: number;
-  bodyText: string; bodyMain: string; attachments: string[];
+  bodyText: string; bodyMain: string;
+  /** The names, each at its `attachments.position`. */
+  attachments: string[];
+  /** Only the first part of the mail was read, so it can have more attachments than these. */
+  attachmentsCut: boolean;
   messageIdHeader: string | null; references: string[] | null; providerThread: string | null;
   security: SecuritySignals;
 }

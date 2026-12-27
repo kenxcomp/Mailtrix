@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { SourceMessage } from '../compose/source.ts';
 import { sanitize, singleLine } from '../content/boundary.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
@@ -38,7 +39,11 @@ const WARNINGS: Record<WarningCode, string> = {
   model_text: 'A model wrote this text.',
   raw_notes: 'The text is the notes themselves, because no model wrote them out.',
   new_links: 'The text has links that are not in the original:',
-  attachments_omitted: 'The attachments of the original are not included.',
+  attachments_omitted: 'Attachments of the original are not included.',
+  misleading_link: 'These links show another address than the one that they open:',
+  attachment_dangerous: 'These files can run as a program:',
+  attachment_disguised: 'The names of these files hide what they are:',
+  attachment_macro: 'These documents can contain macros:',
 };
 
 export interface PreviewFacts {
@@ -104,10 +109,23 @@ function messageEffect(content: MessageContent, subject: string, recipients: rea
     lines: [
       `From: ${content.from}`, `Recipients: ${recipients.length}`,
       ...recipients.map(({ address, field, origin }) => `${QUOTE_MARK}${field === 'to' ? 'To' : 'Cc'}: ${address} (${ORIGINS[origin]})`),
-      'Subject:', quotedLine(subject), ...sentCopy(content),
+      'Subject:', quotedLine(subject), ...bodyOf(content), ...filesOf(content), ...sentCopy(content),
     ],
     text: content.text, textName: 'Text',
   };
+}
+
+function bodyOf({ body_format = 'plain', html = null }: MessageContent): string[] {
+  if (body_format === 'plain' || html === null) return ['Format: plain text'];
+  return [
+    'Format: Markdown, sent as HTML and as plain text', `HTML part: ${count(Buffer.byteLength(html), 'byte')}, SHA-256 ${createHash('sha256').update(html).digest('hex')}`,
+    'The text shown is the plain part. "mailtrix approval show <id> --html" prints the HTML part.',
+  ];
+}
+
+function filesOf({ attachments = [] }: MessageContent): string[] {
+  if (attachments.length === 0) return ['Attachments: none'];
+  return [`Attachments: ${attachments.length}`, ...attachments.flatMap(({ filename, mime_type, size, sha256 }) => [quotedLine(filename), `  ${mime_type}, ${count(size, 'byte')}, SHA-256 ${sha256}`])];
 }
 
 function sentCopy({ sent_copy, sent_folder }: MessageContent): string[] {

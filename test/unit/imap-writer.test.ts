@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import type { MailtrixError } from '../../src/domain/errors.ts';
-import type { MailWriter } from '../../src/domain/ports.ts';
+import type { MailWriter, MessageDispatch, OutgoingMessage } from '../../src/domain/ports.ts';
 import { Secret } from '../../src/domain/secret.ts';
 import type { ImapAccountConfig } from '../../src/domain/types.ts';
 import { createImapMailWriter } from '../../src/providers/imap/mail-writer.ts';
 import { selfSignedCert } from '../support/certs.ts';
 import { FakeImapServer, type Fault } from '../support/fake-imap.ts';
+import { messageDispatch } from '../support/fakes.ts';
 import { mail } from '../support/mail.ts';
 
 const cert = selfSignedCert();
@@ -22,12 +23,12 @@ async function mailbox(t: TestContext, extensions: string[] = ['MOVE', 'UIDPLUS'
   const account = { host: server.host, port: server.port, tlsMode: 'tls', username: server.user, trustedCertPem: cert.cert } as ImapAccountConfig;
   let dispatched = 0;
   const at = (mailbox = 'INBOX', uid = message.uid, uidValidity = String(server.mailbox(mailbox).uidValidity)) => ({ mailbox, uid, uidValidity });
-  const run = async <T>(use: (writer: MailWriter, dispatch: () => Promise<void>) => Promise<T>, onDispatch: () => void = () => {}): Promise<T | string> => {
+  const run = async <T>(use: (writer: MailWriter, dispatch: MessageDispatch) => Promise<T>, onDispatch: () => void = () => {}): Promise<T | string> => {
     dispatched = 0;
     server.commands.length = 0;
     const writer = createImapMailWriter({ account, smtp: null, password: async () => new Secret(server.password), signal: new AbortController().signal, timings: { socketIdleTimeoutMs: 1_000 } });
     try {
-      return await use(writer, async () => { onDispatch(); dispatched += 1; });
+      return await use(writer, messageDispatch(async () => { onDispatch(); dispatched += 1; }));
     } catch (error) { return `${(error as Error).name === 'PartialChange' ? 'partial' : (error as MailtrixError).code}`; } finally { await writer.close(); }
   };
   return {
@@ -114,7 +115,7 @@ test('a label is a keyword that the mailbox permits', async (t) => {
 test('a draft is appended once with its flag, and the name of a folder may need encoding', async (t) => {
   const f = await mailbox(t);
   const bytes = Buffer.from(mail({ subject: 'draft' }));
-  const save = (folder: string | null) => f.run((w, d) => w.saveDraft({ mime: bytes, from: 'a@b.test', recipients: [], thread: null, folder, sentCopy: 'provider' }, d));
+  const save = (folder: string | null) => f.run((w, d) => w.saveDraft({ mime: bytes, parts: { mime: bytes, to: ['b@x.test'], cc: [], files: [] }, subject: 'draft', from: 'a@b.test', recipients: [], thread: null, folder, sentCopy: 'provider' }, d));
   f.server.mailbox('Entw&APw-rfe');
   assert.equal(await save('Entwürfe'), undefined);
   const [stored] = f.server.mailbox('Entw&APw-rfe').messages;
@@ -122,4 +123,15 @@ test('a draft is appended once with its flag, and the name of a folder may need 
   assert.deepEqual([await save('Nowhere'), await save(null)], ['mailbox_missing', 'mailbox_missing']);
   f.server.fault = ({ name }) => (name === 'APPEND' ? { kind: 'drop' } : undefined);
   assert.equal(await save('Work'), 'outcome_unknown');
+});
+
+test('a message is stored only if it is within the limit that the server names', async (t) => {
+  const f = await mailbox(t);
+  const save = (bytes: number) => f.run((w, d) => w.saveDraft({ folder: 'Work', mime: Buffer.alloc(bytes, 'x') } as unknown as OutgoingMessage, d));
+  f.server.appendLimit = 100;
+  assert.equal(await save(100), undefined);
+  assert.deepEqual([await save(101), f.dispatched(), f.changes()], ['message_too_large', 0, []]);
+  f.server.appendLimit = null;
+  f.server.fault = ({ name }) => (name === 'APPEND' ? { kind: 'reply', tagged: 'NO [TOOBIG] no' } : undefined);
+  assert.equal(await save(101), 'message_too_large');
 });

@@ -42,7 +42,7 @@ export async function proposeItem(runner: LlmRunner, owner: Owner, source: Sourc
 export const fallbackItem = ({ subject }: Pick<SourceMessage, 'subject'>): Item => ({ kind: 'todo', title: titleFrom(subject), deadline: null, start: null, end: null });
 
 const question = (source: SourceMessage, wish: Item['kind'] | null, now: number): Question<Item> => ({
-  purpose: 'kenotex', messageId: source.id, schema: ITEM_JSON_SCHEMA,
+  purpose: 'kenotex', messageId: source.id, schema: () => ITEM_JSON_SCHEMA,
   prompt: (content) => itemPrompt(source, wish, now, content),
   parse(text, clean) {
     const { kind, title, deadline, start, end } = parseJson(kenotexAnswerSchema, text);

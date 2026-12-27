@@ -34,7 +34,31 @@ export class DispatchRefused extends MailtrixError {
  * The last step before the first command that can change something (plan 3, section 6.5). Runs in one write transaction,
  * so no other process can change what it has checked before `dispatched_at` is stored. Returns whether this was the first time.
  */
-export function dispatchNow(db: DatabaseSync, actor: AuditActor, { op, generation, kenotexRevision, payloadSha256 }: Claimed, now: number, detail: AuditDetail): boolean {
+export function dispatchNow(db: DatabaseSync, actor: AuditActor, claimed: Claimed, now: number, detail: AuditDetail): boolean {
+  const { op } = claimed;
+  if (assertMayRun(db, claimed, now).dispatchedAt !== null) return false;
+  db.prepare('UPDATE operations SET dispatched_at = ? WHERE id = ?').run(now, op.id);
+  audit(db, actor, 'operation.started', op, now, null, detail);
+  return true;
+}
+
+/** The same checks before a request that only prepares the change (plan 4A, section 6.9). The operation stays marked as one that has sent nothing. */
+export function prepareNow(db: DatabaseSync, actor: AuditActor, claimed: Claimed, now: number, isFirst: boolean, detail: AuditDetail): void {
+  assertMayRun(db, claimed, now);
+  if (isFirst) audit(db, actor, 'operation.prepared', claimed.op, now, null, detail);
+}
+
+/**
+ * Before the writer deletes its own draft. The claim, the approval and the time may be gone, but not the right to change drafts of
+ * this account. The generation does not count, because every change of the policy gives a new one, also a change to `drafts_only`.
+ * An operation goes with its account, so as long as its row is there, the account is the same.
+ */
+export function assertMayRelease(db: DatabaseSync, { op }: Claimed): void {
+  if (!getOperation(db, op.id)) throw new DispatchRefused('conflict', 'the account was removed meanwhile');
+  if (!policyCovers(readWriteSettings(db, op.accountId).policy, NEEDED_POLICY.save_draft)) throw new DispatchRefused('write_not_allowed', 'the write policy of the account no longer allows this');
+}
+
+function assertMayRun(db: DatabaseSync, { op, generation, kenotexRevision, payloadSha256 }: Claimed, now: number): Operation {
   const row = getOperation(db, op.id);
   if (row?.state !== 'running' || row.claim !== op.claim) throw new DispatchRefused('conflict', 'the operation was ended meanwhile', { ended: true });
   if (row.claimedUntil! <= now) throw new DispatchRefused('timeout', 'the time for the operation has run out');
@@ -48,10 +72,7 @@ export function dispatchNow(db: DatabaseSync, actor: AuditActor, { op, generatio
     }
   }
   if (op.approvalId !== null) assertApproved(db, op.approvalId, payloadSha256, now);
-  if (row.dispatchedAt !== null) return false;
-  db.prepare('UPDATE operations SET dispatched_at = ? WHERE id = ?').run(now, op.id);
-  audit(db, actor, 'operation.started', op, now, null, detail);
-  return true;
+  return row;
 }
 
 const invalid = (refusal: ApprovalRefusal) => new DispatchRefused('approval_invalid', 'the approval is not valid any more', { refusal });

@@ -52,8 +52,8 @@ export function createRequestTools(db: DatabaseSync, options: { accounts?: strin
   const show = (id: string) => readTransaction(db, () => toDraftResult(viewDraft(db, seen(getDraft(db, id), 'draft'))));
 
   const tools: RequestTools = {
-    create_draft({ account_id, message_id, include_quote, save_to, ...rest }) {
-      const input = given({ ...rest, accountId: account_id, messageId: message_id, includeQuote: include_quote, saveTo: save_to }) as NewDraft;
+    create_draft({ account_id, message_id, include_quote, save_to, body_format, attach_original, ...rest }) {
+      const input = given({ ...rest, accountId: account_id, messageId: message_id, includeQuote: include_quote, saveTo: save_to, bodyFormat: body_format, attachOriginal: attach_original }) as NewDraft;
       account(account_id);
       const made = immediateBlocking(db, () => refusable(db, aboutNew('mcp', input, now()), () => {
         const draft = prepareDraft(db, 'mcp', input);

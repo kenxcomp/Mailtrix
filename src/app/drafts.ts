@@ -20,7 +20,7 @@ import { readSource } from '../storage/source-messages.ts';
 import { readWriteSettings } from '../storage/write-settings.ts';
 import { assertPolicy, Refusal } from './requests.ts';
 import { required, rowId } from './service-context.ts';
-import type { Draft, NewDraft } from './write-services.ts';
+import type { Draft, NewDraft, OriginalSelection } from './write-services.ts';
 
 /**
  * Makes drafts (plan 3, section 6.3). The MCP process uses this module, so it must not import anything that knows a
@@ -30,23 +30,41 @@ import type { Draft, NewDraft } from './write-services.ts';
 
 /** Checks what the user or an agent asked for and fills in the rest. Nothing is stored yet. May throw a `Refusal`. */
 export function prepareDraft(db: DatabaseSync, createdBy: 'cli' | 'mcp', input: NewDraft): NewDraftRow {
-  const { kind, body, intent, saveTo = 'local', includeQuote = true } = input;
+  const { kind, body, intent, saveTo = 'local', includeQuote = true, bodyFormat = 'plain' } = input;
   const account = required(getAccount(db, input.accountId), 'account');
   const source = sourceOf(db, account.id, input);
   if (body !== undefined && intent !== undefined) throw new MailtrixError('invalid_input', 'give either the text or notes for it, not both');
   if (body === undefined && intent === undefined && kind !== 'forward') throw new MailtrixError('invalid_input', 'the draft needs a text or notes for it');
   if (kind === 'forward' && !includeQuote) throw new MailtrixError('invalid_input', 'a forward always holds the original');
+  if (input.attachOriginal !== undefined && kind !== 'forward') throw new MailtrixError('invalid_input', 'only a forward can have attachments of an original');
+  const attachOriginal = input.attachOriginal === undefined ? 'none' : placesOf(input.attachOriginal, source!, createdBy === 'cli');
   const draft: NewDraftRow = {
     id: randomUUID(), accountId: account.id, kind, messageId: source?.id ?? null, saveTo, ...recipientsOf(input, source, account.address), subject: subjectFor(kind, input.subject, source),
     text: body === undefined ? '' : written(body, LIMITS.draftTextMaxBytes, 'the text'), includeQuote, intent: intent === undefined ? null : notes(intent),
-    state: intent === undefined ? 'ready' : 'generating', engine: intent === undefined ? 'given' : null, createdBy, rule: null,
+    state: intent === undefined ? 'ready' : 'generating', engine: intent === undefined ? 'given' : null, createdBy, rule: null, bodyFormat, attachOriginal,
+    // The command line fetches them before it stores the draft.
+    attachmentsState: attachOriginal !== 'none' && createdBy === 'mcp' ? 'wanted' : 'none',
   };
   // Both fail here rather than when somebody wants to send it.
   senderOf(account);
-  finishedBody(kind, draft.text, includeQuote, source);
+  finishedBody({ ...draft, text: draft.intent ?? draft.text, attachments: [] }, source);
   if (saveTo === 'provider') draftsFolder(account, readWriteSettings(db, account.id));
   if (createdBy === 'mcp' && countDrafts(db, account.id, 'mcp') >= LIMITS.draftsMax) throw new Refusal('conflict', 'this account has too many drafts of agents; discard some first');
   return draft;
+}
+
+/** The places as they are stored, from 0. Only the user may name one that the stored list of a cut mail does not have. */
+export function placesOf(selection: OriginalSelection, source: SourceMessage, isUser: boolean): 'all' | number[] {
+  const { attachments: { length }, attachmentsCut } = source;
+  if (selection === 'all') {
+    if (length === 0 && !attachmentsCut) throw new MailtrixError('invalid_input', 'the original has no attachments');
+    if (length > LIMITS.attachmentsMax) throw new MailtrixError('invalid_input', `a message can have at most ${LIMITS.attachmentsMax} attachments; name some of them`);
+    return 'all';
+  }
+  const places = [...new Set(selection)].sort((a, b) => a - b).map((place) => place - 1);
+  if (places.length === 0 || places.length > LIMITS.attachmentsMax || places.some((place) => !Number.isInteger(place) || place < 0)) throw new MailtrixError('invalid_input', `name 1 to ${LIMITS.attachmentsMax} attachments of the original by their numbers`);
+  if (places.at(-1)! >= length && !(isUser && attachmentsCut)) throw new MailtrixError('invalid_input', `the original has ${length === 0 ? 'no attachments' : `only the attachments 1 to ${length}`}`);
+  return places;
 }
 
 function sourceOf(db: DatabaseSync, accountId: string, { kind, messageId }: NewDraft): SourceMessage | null {
@@ -114,7 +132,7 @@ export function insertRuleDraft(db: DatabaseSync, source: SourceMessage, rule: S
       return {
         id: randomUUID(), accountId: account.id, kind: wish.kind, messageId: source.id, ...recipientsOf({ kind: wish.kind, to: wish.kind === 'forward' ? wish.to : [] }, source, account.address),
         subject: subjectFor(wish.kind, undefined, source), text: '', includeQuote: true, intent: notes(wish.intent), state: 'generating' as const, engine: null, createdBy: 'rule' as const,
-        rule: { id: rule.id, authorization: rule.authorization! },
+        rule: { id: rule.id, authorization: rule.authorization! }, bodyFormat: 'plain' as const, attachOriginal: 'none' as const, attachmentsState: 'none' as const,
       };
     } catch (error) {
       // Nobody is there to correct it.
@@ -130,11 +148,12 @@ export function insertRuleDraft(db: DatabaseSync, source: SourceMessage, rule: S
 export function viewDraft(db: DatabaseSync, draft: StoredDraft): Draft {
   const account = required(getAccount(db, draft.accountId), 'account');
   const source = draft.messageId === null ? null : readSource(db, draft.messageId);
-  const { id, accountId, kind, messageId, state, revision, to, cc, subject, engine, fallbackReason, createdBy, intent, saveTo, saveState } = draft;
-  const text = finishedBody(kind, draft.text, draft.includeQuote, source);
-  const warnings = messageWarnings({ kind, from: senderOf(account), recipients: withOrigins(kind, draft, source, createdBy), text, engine, author: createdBy, source, intent });
+  const { id, accountId, kind, messageId, state, revision, to, cc, subject, engine, fallbackReason, createdBy, intent, saveTo, saveState, bodyFormat, attachmentsState, attachmentsError } = draft;
+  const { text, html } = finishedBody(draft, source);
+  const warnings = messageWarnings({ kind, from: senderOf(account), recipients: withOrigins(kind, draft, source, createdBy), text, html, attachments: draft.attachments, engine, author: createdBy, source, intent });
   return {
     id, accountId, kind, messageId: messageId === null ? null : String(messageId), state, revision, to, cc, subject, body: state === 'generating' ? null : text, engine, fallbackReason, createdBy,
     saveTo, saveState, warnings, createdAt: new Date(draft.createdAt), updatedAt: new Date(draft.updatedAt),
+    bodyFormat, attachmentsState, attachmentsError, attachments: draft.attachments.map(({ filename, mime_type, size, sha256, origin }) => ({ filename, mimeType: mime_type, size, sha256, origin })),
   };
 }

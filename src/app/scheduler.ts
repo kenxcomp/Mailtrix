@@ -2,55 +2,46 @@ import type { Clock, Logger } from '../domain/ports.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
 import { MailtrixError } from '../domain/errors.ts';
 import type { AccountWorker, Followup } from './account-worker.ts';
+import { Bell } from './bell.ts';
 import type { ChannelDelivery } from './channel-worker.ts';
+import type { ReportDelivery } from './report-worker.ts';
+import type { ScheduleWorker } from './schedule-worker.ts';
 import type { Vitals } from './vitals.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** The computer can come into another zone at any time, which moves the times of schedules without a zone of their own. */
+const ZONE_CHECK_MS = 60_000;
 
 export interface SchedulerDeps {
   clock: Clock; logger: Logger; vitals: Vitals; reloadMs: number;
   /** Brings the workers in line with the stored accounts. Synchronous, so that a tick takes no time. */
   reload: () => AccountWorker[];
   channels: ChannelDelivery;
+  schedules: Pick<ScheduleWorker, 'workOff' | 'nextDue' | 'progress' | 'onReport'>;
+  reports: ReportDelivery;
   /** Whether anything was stored since the last call, by this process or another. */
   changed: () => boolean;
+  /** Looks for a change of the user's instructions that is not in their history. */
+  recordInstructions: () => Promise<void>;
   /** Housekeeping. The start of the engine already did it once. */
   daily: () => Promise<void>;
   /** Keeps a background task, so that stopping can wait for it. */
   track: (task: Promise<void>) => void;
 }
 
-/** A wish to run something. Asking again before it starts changes nothing. */
-class Bell {
-  #ringing = false;
-  #wake: (() => void) | null = null;
-  ring(): void { this.#ringing = true; this.#wake?.(); }
-  /** Until it rings, `ms` pass on the clock (null: no limit) or the signal aborts. */
-  async wait(clock: Clock, ms: number | null, signal: AbortSignal): Promise<void> {
-    if (!this.#ringing && !signal.aborted) {
-      const done = new AbortController();
-      const rung = new Promise<void>((resolve) => { this.#wake = resolve; });
-      const aborted = new Promise<void>((resolve) => { signal.addEventListener('abort', () => resolve(), { once: true, signal: done.signal }); });
-      const slept = ms === null ? [] : [clock.sleep(Math.max(0, ms), done.signal).catch(() => {})];
-      await Promise.race([rung, aborted, ...slept]);
-      this.#wake = null;
-      done.abort();
-    }
-    this.#ringing = false;
-  }
-}
-
-/** What runs for one worker. A channel stays listed until its loop has ended, so it never has two. */
+/** The loops of the enabled channels. A channel stays listed until its loop has ended, so it never has two. */
+type ChannelLoops = Map<string, { bell: Bell; gone: AbortController }>;
+/** What runs for one worker. */
 interface Loops {
   bells: Record<Exclude<Followup, 'notify'>, Bell>;
   /** The sync loop waits without a limit, because only the user could make the account work again. */
   parked: boolean;
-  channels: Map<string, { bell: Bell; gone: AbortController }>;
+  channels: ChannelLoops;
 }
 
 /**
  * Loops per account: one each for sync, triage, drafts, operations and the search for notices, and one for each channel.
- * A slow model, change or webhook therefore delays neither the mailbox nor another account. One supervisor has the only fixed timer. It watches for changed
+ * A slow model, change or webhook therefore delays neither the mailbox nor another account. Schedules have a loop of their own, and their reports one for each channel. One supervisor has the only fixed timer. It watches for changed
  * accounts and channels, for work that another process has stored, and for a wake from sleep.
  */
 export function startScheduler(deps: SchedulerDeps): void {
@@ -62,10 +53,11 @@ export function startScheduler(deps: SchedulerDeps): void {
     const loops: Loops = { bells, parked: false, channels: new Map() };
     running.set(worker, loops);
     worker.onFollowup = (work) => {
+      deps.schedules.progress();
       if (work !== 'notify') bells[work].ring();
-      else for (const { bell } of loops.channels.values()) bell.ring();
+      else ringAll(loops.channels);
     };
-    const loop = (name: string, body: () => Promise<void>) => deps.track(runLoop(deps, worker, name, worker.stopping, body));
+    const loop = (name: string, body: () => Promise<void>) => deps.track(runLoop(deps, name, worker.stopping, body, worker.owner.id));
 
     loop('sync', async () => {
       const due = worker.dueAt();
@@ -87,23 +79,25 @@ export function startScheduler(deps: SchedulerDeps): void {
     loopWhenDue('notices', 'search', () => worker.searchNotices());
   };
 
-  /** Brings the loops of one worker in line with the enabled channels. */
-  const attach = (worker: AccountWorker, enabled: readonly string[]) => {
-    const { channels } = running.get(worker)!;
-    for (const [id, { gone }] of channels) if (!enabled.includes(id)) gone.abort();
+  const ringAll = (loops: ChannelLoops) => { for (const { bell } of loops.values()) bell.ring(); };
+  /** Brings the loops of one owner in line with the enabled channels. Each delivers what is due and sleeps until the next. */
+  const attach = (name: string, loops: ChannelLoops, enabled: readonly string[], ends: AbortSignal, deliver: (id: string, stop: AbortSignal) => Promise<void>, nextDue: (id: string) => number | null, accountId?: string) => {
+    for (const [id, { gone }] of loops) if (!enabled.includes(id)) gone.abort();
     for (const id of enabled) {
-      if (channels.has(id)) continue;
+      if (loops.has(id)) continue;
       const bell = new Bell();
       const gone = new AbortController();
-      const stop = AbortSignal.any([worker.stopping, gone.signal]);
-      channels.set(id, { bell, gone });
-      deps.track(runLoop(deps, worker, 'notify', stop, async () => {
-        await worker.notify(id, stop);
-        const due = deps.channels.nextDue(worker.owner.id, id);
+      const stop = AbortSignal.any([ends, gone.signal]);
+      loops.set(id, { bell, gone });
+      deps.track(runLoop(deps, name, stop, async () => {
+        await deliver(id, stop);
+        const due = nextDue(id);
         await bell.wait(deps.clock, due === null ? null : due - now(), stop);
-      }).finally(() => channels.delete(id)));
+      }, accountId).finally(() => loops.delete(id)));
     }
   };
+  const reports: ChannelLoops = new Map();
+  deps.schedules.onReport = () => { ringAll(reports); };
 
   /** Another process may have repaired the login. That keeps the generation, so no new worker starts. */
   const unpark = (worker: AccountWorker) => {
@@ -119,6 +113,12 @@ export function startScheduler(deps: SchedulerDeps): void {
       if (!worker.stopping.aborted) logFailure(deps.logger, 'wake', error, worker.owner.id);
     }
     running.get(worker)?.bells.sync.ring();
+  };
+
+  const scheduled = new Bell();
+  const wait = (): number | null => {
+    const due = deps.schedules.nextDue();
+    return due === null ? null : Math.min(due - now(), ZONE_CHECK_MS);
   };
 
   const supervise = async () => {
@@ -143,9 +143,13 @@ export function startScheduler(deps: SchedulerDeps): void {
             if (woke) deps.track(wake(worker)); else unpark(worker);
             if (news) for (const work of ['write', 'act', 'search'] as const) running.get(worker)!.bells[work].ring();
           }
-          attach(worker, enabled);
+          const { id } = worker.owner;
+          attach('notify', running.get(worker)!.channels, enabled, worker.stopping, (channel, stop) => worker.notify(channel, stop), (channel) => deps.channels.nextDue(id, channel), id);
         }
+        attach('report', reports, enabled, deps.vitals.stop, (channel, stop) => deps.reports.deliver(channel, stop), (channel) => deps.reports.nextDue(channel));
+        if (news) { scheduled.ring(); ringAll(reports); deps.schedules.progress(); }
         news = false;
+        deps.track(deps.recordInstructions().catch((error: unknown) => { if (!deps.vitals.stop.aborted) logFailure(deps.logger, 'instructions', error); }));
         if (now() >= daily) {
           daily = now() + DAY_MS;
           deps.track(deps.daily().catch((error: unknown) => { if (!deps.vitals.stop.aborted) logFailure(deps.logger, 'daily', error); }));
@@ -158,16 +162,21 @@ export function startScheduler(deps: SchedulerDeps): void {
     }
   };
   deps.track(supervise());
+  // Tied to no account, so that a broken one does not stop it.
+  deps.track(runLoop(deps, 'schedules', deps.vitals.stop, async () => {
+    await scheduled.wait(deps.clock, wait(), deps.vitals.stop);
+    if (!deps.vitals.stop.aborted) await deps.schedules.workOff();
+  }));
 }
 
-/** Repeats `body` until the worker stops. An unexpected failure pauses only this loop. */
-async function runLoop({ clock, logger, vitals, reloadMs }: SchedulerDeps, worker: AccountWorker, name: string, stop: AbortSignal, body: () => Promise<void>): Promise<void> {
+/** Repeats `body` until `stop`. An unexpected failure pauses only this loop. */
+async function runLoop({ clock, logger, vitals, reloadMs }: SchedulerDeps, name: string, stop: AbortSignal, body: () => Promise<void>, accountId?: string): Promise<void> {
   while (!stop.aborted) {
     try {
       await body();
     } catch (error) {
       if (vitals.cause || stop.aborted) return;
-      logFailure(logger, name, error, worker.owner.id);
+      logFailure(logger, name, error, accountId);
       await clock.sleep(reloadMs, stop).catch(() => {});
     }
   }

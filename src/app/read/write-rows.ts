@@ -17,6 +17,8 @@ export function toDraftRow(draft: Draft): DraftRow {
     id: draft.id, account_id: draft.accountId, kind: draft.kind, message_id: draft.messageId, state: draft.state, revision: draft.revision,
     to: draft.to.map(wrapUntrusted), cc: draft.cc.map(wrapUntrusted), subject: wrapUntrusted(draft.subject), engine: draft.engine, fallback_reason: draft.fallbackReason, created_by: draft.createdBy,
     save_to: draft.saveTo, save_state: draft.saveState, warnings: wrapWarnings(draft.warnings), created_at: draft.createdAt.getTime(), updated_at: draft.updatedAt.getTime(),
+    body_format: draft.bodyFormat, attachments_state: draft.attachmentsState, attachments_error: draft.attachmentsError,
+    attachments: draft.attachments.map(({ filename, mimeType, size, sha256 }) => ({ name: wrapUntrusted(filename), type: wrapUntrusted(mimeType), size, sha256 })),
   };
 }
 

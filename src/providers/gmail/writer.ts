@@ -1,3 +1,4 @@
+import { LIMITS } from '../../domain/contracts/limits.ts';
 import { GMAIL_API } from '../../domain/contracts/oauth.ts';
 import type { WritePolicy } from '../../domain/contracts/writes.ts';
 import type { RemoteTarget } from '../../domain/contracts/write-schemas.ts';
@@ -8,8 +9,10 @@ import { createApiClient, type ApiDeps } from '../api-client.ts';
 import { createWriteClient, isRefused } from '../write-client.ts';
 import { GMAIL } from './errors.ts';
 import { labelList, mailboxesOf, message } from './schema.ts';
+import { multipartUpload } from './upload.ts';
 
-const API = `${GMAIL_API}/gmail/v1/users/me`;
+const PATH = '/gmail/v1/users/me';
+const API = `${GMAIL_API}${PATH}`;
 /** Quota units (plan 3, section 3). */
 const COST = { get: 20, modify: 5, trash: 20, draft: 10, send: 100 };
 
@@ -18,6 +21,12 @@ export function createGmailWriter(deps: ApiDeps, policy: WritePolicy): MailWrite
   const write = createWriteClient(GMAIL, policy, deps);
   const post = (path: string, body: object, cost: number, dispatch: Dispatch) =>
     write({ method: 'POST', url: `${API}/${path}`, body: JSON.stringify(body), contentType: 'application/json', cost }, dispatch);
+  /** `resource` puts the message, or what is known of it, into the resource of the request. */
+  const deliver = async (path: string, { mime, thread }: OutgoingMessage, resource: (message: object) => object, cost: number, dispatch: Dispatch): Promise<void> => {
+    const threaded = thread === null ? {} : { threadId: thread };
+    if (mime.byteLength <= LIMITS.gmailInlineMaxBytes) await post(path, resource({ raw: Buffer.from(mime).toString('base64url'), ...threaded }), cost, dispatch);
+    else await write({ method: 'POST', url: `${GMAIL_API}/upload${PATH}/${path}?uploadType=multipart`, ...multipartUpload(resource(threaded), mime), cost }, dispatch);
+  };
 
   /** Reads the message first: one that has arrived where it should go needs no change, and one that was moved elsewhere since the decision gets none. */
   const change = async (
@@ -58,13 +67,11 @@ export function createGmailWriter(deps: ApiDeps, policy: WritePolicy): MailWrite
       return 'done';
     }),
     erase: () => Promise.reject(new MailtrixError('unsupported', 'Gmail offers only the trash with the permissions that Mailtrix asks for')),
-    saveDraft: (outgoing, dispatch) => post('drafts', { message: raw(outgoing) }, COST.draft, dispatch),
+    saveDraft: (outgoing, dispatch) => deliver('drafts', outgoing, (message) => ({ message }), COST.draft, dispatch),
     async send(outgoing, dispatch) {
-      await post('messages/send', raw(outgoing), COST.send, dispatch);
+      await deliver('messages/send', outgoing, (message) => message, COST.send, dispatch);
       return { refusedRecipients: [], sentCopy: 'provider' };
     },
     close: async () => {},
   };
 }
-
-const raw = ({ mime, thread }: OutgoingMessage) => ({ raw: Buffer.from(mime).toString('base64url'), ...(thread === null ? {} : { threadId: thread }) });

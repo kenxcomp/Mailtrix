@@ -6,7 +6,7 @@ import { getProfile } from './accounts.ts';
 import { writeAudit, type AuditActor, type AuditDetail } from './audit.ts';
 import type { Owner, Writer } from './writer.ts';
 
-type EgressState = { policy: EgressPolicy; profile: ReturnType<typeof getProfile>; preferences: string[] };
+type EgressState = { policy: EgressPolicy; profile: ReturnType<typeof getProfile>; preferences: string[]; instructions: string };
 type EgressPlan = { kind: 'refuse'; why: 'denied' | 'changed' } | { kind: 'send'; request: LlmRequest; audit: AuditDetail };
 
 /** What leaves for a model: decided on the state of that moment, counted against the daily limit and recorded, in one transaction. */
@@ -15,8 +15,10 @@ export class EgressStorage {
   readonly #writer: Writer;
   readonly #now: () => Date;
   readonly #actor: AuditActor;
-  constructor(db: DatabaseSync, writer: Writer, now: () => Date, actor: AuditActor) {
-    this.#db = db; this.#writer = writer; this.#now = now; this.#actor = actor;
+  readonly #instructions: () => string;
+  /** `instructions` gives the text in force at that moment. */
+  constructor(db: DatabaseSync, writer: Writer, now: () => Date, actor: AuditActor, instructions: () => string) {
+    this.#db = db; this.#writer = writer; this.#now = now; this.#actor = actor; this.#instructions = instructions;
   }
 
   egressState(accountId: string): EgressState {
@@ -25,6 +27,7 @@ export class EgressStorage {
     return {
       policy: (row?.['egress_policy'] ?? 'local_only') as EgressPolicy, profile: profileId === null ? null : getProfile(this.#db, profileId),
       preferences: this.#db.prepare('SELECT text FROM preferences ORDER BY id').all().map((r) => String(r['text'])),
+      instructions: this.#instructions(),
     };
   }
 

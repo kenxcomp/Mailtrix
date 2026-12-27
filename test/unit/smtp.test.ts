@@ -26,8 +26,8 @@ async function server(t: TestContext, options: Partial<FakeSmtpOptions> = {}) {
   const send = async (recipients = ['b@x.test'], dispatch: () => Promise<void> = async () => {}): Promise<string[] | string> => {
     const timings = { socketIdleTimeoutMs: 300 };
     try {
-      const connection = await openSmtp(config, new Secret(smtp.password), new AbortController().signal, timings);
-      try { return await sendMail(connection, { mime: MIME, from: 'a@x.test', recipients }, dispatch, timings); } finally { connection.quit(); }
+      const session = await openSmtp(config, new Secret(smtp.password), new AbortController().signal, timings);
+      try { return await sendMail(session, { mime: MIME, from: 'a@x.test', recipients }, dispatch, timings); } finally { session.connection.quit(); }
     } catch (error) { return (error as MailtrixError).code ?? String(error); }
   };
   return { smtp, config, send };
@@ -111,7 +111,7 @@ test('set-smtp logs in before it stores, sends nothing, and an approved mail the
   const now = f.clock.now().getTime();
   const send = async () => {
     const id = randomUUID();
-    insertDraft(f.db, { id, accountId: 'a', kind: 'reply', messageId: 1, state: 'ready', saveTo: 'local', to: ['ann@shop.test'], cc: [], subject: 'Re: Hi', text: 'Hello', includeQuote: true, intent: null, engine: 'given', createdBy: 'cli', rule: null }, now);
+    insertDraft(f.db, { id, accountId: 'a', kind: 'reply', messageId: 1, state: 'ready', saveTo: 'local', to: ['ann@shop.test'], cc: [], subject: 'Re: Hi', text: 'Hello', includeQuote: true, intent: null, engine: 'given', createdBy: 'cli', rule: null, bodyFormat: 'plain', attachOriginal: 'none', attachmentsState: 'none' }, now);
     const filed = immediate(f.db, () => requestSending({ db: f.db, now, actor: 'cli' }, getDraft(f.db, id)!));
     if ('refused' in filed) throw filed.refused;
     return f.services.approvals.approve(filed.request.id, async ({ payloadSha256 }) => payloadSha256.slice(0, 6));

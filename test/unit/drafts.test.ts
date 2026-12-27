@@ -85,7 +85,7 @@ test('what a cloud model gets depends on the policy and on who wrote the notes',
     assert.equal(sent.length, expected === null ? 0 : 1);
     if (expected !== null) assert.deepEqual([sent[0]!.includes('Can you come'), sent[0]!.includes(`author="${author === 'cli' ? 'user' : 'agent'}"`), sent[0]!.includes('ann@shop.test')], [expected === 'full', true, true]);
   }
-  assert.equal(draftPrompt({ kind: 'new', author: 'mcp', intent: 'x', source: null }, 'metadata'), null);
+  assert.equal(draftPrompt({ kind: 'new', author: 'mcp', intent: 'x', source: null, bodyFormat: 'plain' }, 'metadata', ''), null);
 });
 
 test('a draft of an agent survives a restart, and after three starts without an end the notes are used', async (t) => {

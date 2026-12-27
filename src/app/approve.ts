@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { execute, type Execution } from '../actions/executor.ts';
 import { requestedWork } from '../actions/work.ts';
 import { intactContent, type RequestContent } from '../approval/content.ts';
+import { areFilesIntact, mayUseFiles } from '../approval/files.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
+import type { AttachedFile } from '../domain/contracts/write-schemas.ts';
 import { dedupKey, NEEDED_POLICY, policyCovers, type ApprovalRefusal } from '../domain/contracts/writes.ts';
 import { MailtrixError } from '../domain/errors.ts';
 import type { AccountConfig, WriteSettings } from '../domain/types.ts';
@@ -23,6 +25,7 @@ const REFUSALS: Record<ApprovalRefusal, string> = {
   not_pending: 'this request was decided already', expired: 'this request has expired', altered: 'this request was changed after it was made',
   policy: 'the write policy of the account no longer allows this', settings: 'Kenotex was disabled or enabled anew since this request was made',
   wrong_code: 'that is not the code; nothing was approved',
+  attachment: 'a file of this request is missing or was changed',
 };
 export const invalidApproval = (refusal: ApprovalRefusal) => new MailtrixError('approval_invalid', REFUSALS[refusal], { refusal });
 
@@ -40,6 +43,7 @@ export async function approve(context: ServiceContext, id: string, confirm: (pre
     return typeof content === 'string' ? { refused: content, request: found.request } : { found, content, preview: toPreview(db, found, content) };
   });
 
+  if (!areFilesIntact(context.home, filesOf(content))) return refuse(context, found.request, 'attachment');
   const typed = (await confirm(preview)).trim().toLowerCase();
   await context.checkpoint('approval.previewed');
   const shown = found.request.payload_sha256;
@@ -48,9 +52,12 @@ export async function approve(context: ServiceContext, id: string, confirm: (pre
   const { op, account, settings } = await checked<Decided>(context, () => decide(context, found.request, content));
   await context.checkpoint('approval.decided');
   const kenotexRevision = 'revision' in content.content ? content.content.revision : null;
-  const result = await execute(createExecutorPorts(context), { op, generation: account.generation, kenotexRevision, payloadSha256: shown }, requestedWork(content), account, settings);
+  const result = await execute(createExecutorPorts(context, hasFiles(content) ? LIMITS.attachmentSendTimeoutMs : LIMITS.operationTimeoutMs), { op, generation: account.generation, kenotexRevision, payloadSha256: shown }, requestedWork(content), account, settings);
   return toResult(result);
 }
+
+const filesOf = ({ content }: RequestContent): readonly AttachedFile[] => ('text' in content ? content.attachments ?? [] : []);
+const hasFiles = (content: RequestContent): boolean => filesOf(content).length > 0;
 
 /** In the transaction of the decision: every check once more, against the row as it is now. */
 function decide(context: ServiceContext, seen: StoredRequest, content: RequestContent): Decided | Refused {
@@ -70,7 +77,7 @@ function decide(context: ServiceContext, seen: StoredRequest, content: RequestCo
   approveRequest(db, seen, at);
   const op = startApproved(db, {
     accountId: seen.account_id, kind: seen.action, approvalId: seen.id, params: null, messageId: seen.target_message_id, dedupKey: key,
-    draftId: 'draft_id' in content.content ? content.content.draft_id : null, claim, claimedUntil: at + LIMITS.operationClaimMs,
+    draftId: 'draft_id' in content.content ? content.content.draft_id : null, claim, claimedUntil: at + (hasFiles(content) ? LIMITS.attachmentSendClaimMs : LIMITS.operationClaimMs),
   }, at);
   return { op: { ...op, claim }, account, settings: readWriteSettings(db, seen.account_id) };
 }
@@ -86,6 +93,7 @@ function check({ db }: ServiceContext, { request, status }: RequestWithStatus): 
     const settings = readKenotexSettings(db);
     if (settings.revision !== content.content.revision || !kenotexCovers(settings, request.account_id)) return 'settings';
   }
+  if (!mayUseFiles(db, request.account_id, filesOf(content))) return 'attachment';
   return content;
 }
 

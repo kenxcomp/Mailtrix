@@ -17,6 +17,7 @@ import { lastResult, listChannels } from '../../storage/channel-store.ts';
 import { inspectDatabase } from '../../storage/database.ts';
 import type { Command, CommandContext } from '../context.ts';
 import { time } from '../format.ts';
+import { checkHub } from './doctor-hub.ts';
 import { checkWriting } from './doctor-writes.ts';
 
 export interface Check { name: string; ok: boolean; detail: string }
@@ -31,7 +32,7 @@ export const doctorCommand: Command = {
       let db: DatabaseSync | null = null;
       try {
         db = inspectDatabase(home);
-        checks.push({ name: 'database', ok: true, detail: 'schema is up to date' }, await checkKeychain(context, db), ...checkChannels(db), ...checkWriting(db, Date.now()));
+        checks.push({ name: 'database', ok: true, detail: 'schema is up to date' }, await checkKeychain(context, db), ...checkChannels(db), ...checkWriting(db, Date.now()), ...checkHub(db, home, Date.now()));
         accounts.push(...checkAccounts(db));
       } catch (error) {
         checks.push({ name: 'database', ok: false, detail: describe(error) });

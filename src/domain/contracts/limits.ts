@@ -120,4 +120,53 @@ export const LIMITS = {
   kenotexTitleMaxChars: 200,
   kenotexByRulePerDay: 20,
   kenotexDateRangeYears: 5,
+  /** Phase 4A. `MAILTRIX.md`, and how many revisions of it stay. */
+  instructionsMaxBytes: 16 * 1024,
+  instructionRevisionsKept: 50,
+  schedulesMax: 50,
+  scheduleTitleMaxChars: 100,
+  schedulePromptMaxChars: 4_000,
+  /** The shortest distance between two times of one schedule, and how far ahead its next time is searched. */
+  cronMinDistanceMs: 15 * 60 * 1000,
+  cronSearchYears: 9,
+  /** A run of a slot that is older than this is a `catch_up`; one of a slot older than the second is only recorded. */
+  scheduleLateMs: 5 * 60 * 1000,
+  scheduleCatchUpMs: 12 * 60 * 60 * 1000,
+  /** A cursor further ahead than this comes from a wrong clock. */
+  scheduleCursorAheadMs: 25 * 60 * 60 * 1000,
+  scheduleSyncWaitMs: 2 * 60 * 1000,
+  scheduleClaimMs: 10 * 60 * 1000,
+  scheduleMaxAttempts: 3,
+  scheduleWindowMinMs: 60 * 60 * 1000,
+  scheduleWindowMaxMs: 8 * 24 * 60 * 60 * 1000,
+  scheduleKeepMs: 30 * 24 * 60 * 60 * 1000,
+  unansweredDaysDefault: 2,
+  unansweredDaysMax: 30,
+  /** For the section of one account: items named, characters of one body, of all bodies, and of the model's answer. */
+  sectionItemsMax: 50,
+  sectionBodyMaxChars: 1_000,
+  sectionBodiesMaxChars: 24_000,
+  sectionAnswerMaxChars: 3_000,
+  reportChatMaxChars: 4_000,
+  reportWebhookMaxChars: 8_000,
+  messageHtmlMaxBytes: 1024 * 1024,
+  attachmentsMaxBytes: 20 * 1024 * 1024,
+  attachmentsMax: 25,
+  attachmentNameMaxChars: 200,
+  attachmentStoreMaxBytes: 500 * 1024 * 1024,
+  attachmentTempKeepMs: 60 * 60 * 1000,
+  attachmentFetchAttempts: 3,
+  /** The complete original of a forward, and the pieces in which IMAP reads it. */
+  originalMaxBytes: 36 * 1024 * 1024,
+  originalPieceBytes: 4 * 1024 * 1024,
+  /** For an approved message with attachments, instead of `operationTimeoutMs` and `operationClaimMs`. */
+  attachmentSendTimeoutMs: 15 * 60 * 1000,
+  attachmentSendClaimMs: 20 * 60 * 1000,
+  /** A transfer may take `transferBaseMs` and one second for each `transferBytesPerSecond`. */
+  transferBaseMs: 60 * 1000,
+  transferBytesPerSecond: 128 * 1024,
+  /** Larger ones are uploaded: MIME for Gmail, the encoded body and each file for Graph. */
+  gmailInlineMaxBytes: 4 * 1024 * 1024,
+  graphInlineMaxBytes: 3_000_000,
+  graphUploadPieceBytes: 3_276_800,
 } as const;

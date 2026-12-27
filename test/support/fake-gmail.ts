@@ -6,6 +6,10 @@ export interface GmailMessage { id: string; threadId: string; labels: Set<string
 type Change = 'messagesAdded' | 'messagesDeleted' | 'labelsAdded' | 'labelsRemoved';
 interface HistoryRecord { id: number; change: Change; message: { id: string; threadId: string; labelIds: string[] }; labelIds?: string[] }
 
+/** Of a request as JSON. Google takes larger messages only at the upload address. */
+const INLINE_MAX_BYTES = 6 * 1024 * 1024;
+/** Of a message at the upload address, as the API description names it. */
+const UPLOAD_MAX_BYTES = 36_700_160;
 const LIST_EXCLUDES = ['TRASH', 'SPAM'];
 const SYSTEM_LABELS = ['INBOX', 'UNREAD', 'STARRED', 'IMPORTANT', 'SENT', 'DRAFT', 'SPAM', 'TRASH', 'CATEGORY_UPDATES'];
 
@@ -25,6 +29,8 @@ export class FakeGmail {
   /** Messages sent and drafts made through the API, in order. */
   readonly sent: GmailMessage[] = [];
   readonly drafts: GmailMessage[] = [];
+  /** How each entry of `sent` and `drafts` came, in one common order. */
+  readonly ways: ('inline' | 'upload')[] = [];
   readonly #oauth: FakeOAuth;
   readonly #clock: Clock;
   #history: HistoryRecord[] = [];
@@ -106,13 +112,16 @@ export class FakeGmail {
     return id === undefined ? failure(404, 'notFound', 'NOT_FOUND') : this.#get(id, q);
   }
 
-  #write({ method, url, headers, body }: VendorRequest): VendorReply {
+  #write({ method, url, headers, body, bytes }: VendorRequest): VendorReply {
+    const upload = method === 'POST' ? /^\/upload\/gmail\/v1\/users\/me\/(messages\/send|drafts)$/.exec(url.pathname)?.[1] : undefined;
+    if (upload !== undefined) return this.#upload(upload, url, headers, bytes);
     const path = method === 'POST' ? /^\/gmail\/v1\/users\/me\/(.+)$/.exec(url.pathname)?.[1] ?? '' : '';
     const action = /^messages\/([0-9a-f]+)\/(modify|trash)$/.exec(path);
     if (!action && path !== 'messages/send' && path !== 'drafts') return failure(404, 'notFound', 'NOT_FOUND');
     const scopes = action ? ['gmail.modify'] : ['gmail.modify', 'gmail.compose'];
     if (!this.#oauth.allows(headers.authorization, ...scopes)) return failure(403, 'insufficientPermissions', 'PERMISSION_DENIED');
     const bad = failure(400, 'invalidArgument', 'INVALID_ARGUMENT');
+    if (bytes.length > INLINE_MAX_BYTES) return failure(413, 'uploadTooLarge', 'INVALID_ARGUMENT');
     let input: any = {};
     if (action?.[2] !== 'trash') {
       if (!/^application\/json\b/.test(headers['content-type'] ?? '')) return bad;
@@ -131,10 +140,30 @@ export class FakeGmail {
     }
     const { raw, threadId } = path === 'drafts' ? input.message ?? {} : input;
     if (typeof raw !== 'string' || !/^[A-Za-z0-9_-]+=*$/.test(raw)) return bad;
+    return this.#take(path, Buffer.from(raw, 'base64url'), threadId, 'inline');
+  }
+
+  /** One `multipart/related` body: first the resource as JSON, then the message as it is. */
+  #upload(path: string, url: URL, headers: VendorRequest['headers'], bytes: Buffer): VendorReply {
+    const bad = failure(400, 'invalidArgument', 'INVALID_ARGUMENT');
+    if (!this.#oauth.allows(headers.authorization, 'gmail.modify', 'gmail.compose')) return failure(403, 'insufficientPermissions', 'PERMISSION_DENIED');
+    if (url.search !== '?uploadType=multipart') return bad;
+    const boundary = /^multipart\/related\b.*;\s*boundary="?([^";]+)"?/i.exec(headers['content-type'] ?? '')?.[1];
+    const parts = boundary === undefined ? null : readRelated(bytes, boundary);
+    if (parts?.length !== 2 || !/^application\/json\b/i.test(parts[0]!.type) || !/^message\/rfc822\b/i.test(parts[1]!.type)) return bad;
+    if (parts[1]!.content.length > UPLOAD_MAX_BYTES) return failure(413, 'uploadTooLarge', 'INVALID_ARGUMENT');
+    let input: any;
+    try { input = JSON.parse(parts[0]!.content.toString('utf8')); } catch { return bad; }
+    const { raw, threadId } = path === 'drafts' ? input.message ?? {} : input;
+    return raw !== undefined || parts[1]!.content.length === 0 ? bad : this.#take(path, Buffer.from(parts[1]!.content), threadId, 'upload');
+  }
+
+  #take(path: string, source: Buffer, threadId: string | undefined, way: 'inline' | 'upload'): VendorReply {
     if (threadId !== undefined && ![...this.messages.values()].some((m) => m.threadId === threadId)) return failure(404, 'notFound', 'NOT_FOUND');
-    const message = this.deliver(Buffer.from(raw, 'base64url'), { labels: [path === 'drafts' ? 'DRAFT' : 'SENT'], ...(threadId === undefined ? {} : { threadId }) });
+    const message = this.deliver(source, { labels: [path === 'drafts' ? 'DRAFT' : 'SENT'], ...(threadId === undefined ? {} : { threadId }) });
     const answer = { id: message.id, threadId: message.threadId, labelIds: [...message.labels] };
     (path === 'drafts' ? this.drafts : this.sent).push(message);
+    this.ways.push(way);
     return { json: path === 'drafts' ? { id: `r${message.id}`, message: answer } : answer };
   }
 
@@ -192,6 +221,24 @@ export class FakeGmail {
     const mask = q.get('fields')?.split(',').map((field) => field.trim());
     return { json: mask ? Object.fromEntries(Object.entries(answer).filter(([name]) => mask.includes(name))) : answer };
   }
+}
+
+/** The parts between the delimiters, with their type. Null if the closing one is missing. */
+function readRelated(bytes: Buffer, boundary: string): { type: string; content: Buffer }[] | null {
+  const parts: { type: string; content: Buffer }[] = [];
+  const delimiter = Buffer.from(`\r\n--${boundary}`);
+  const all = Buffer.concat([Buffer.from('\r\n'), bytes]);
+  let at = all.indexOf(delimiter);
+  while (at >= 0) {
+    const start = at + delimiter.length;
+    if (all.subarray(start, start + 2).toString() === '--') return parts;
+    const head = all.indexOf('\r\n\r\n', start);
+    const next = all.indexOf(delimiter, start);
+    if (head < 0 || next < head) return null;
+    parts.push({ type: /^content-type:\s*(.+)$/im.exec(all.subarray(start, head).toString('latin1'))?.[1]?.trim() ?? '', content: all.subarray(head + 4, next) });
+    at = next;
+  }
+  return null;
 }
 
 /** An error in the format of Google's APIs. */

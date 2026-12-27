@@ -11,6 +11,7 @@ import { getAccount } from '../storage/accounts.ts';
 import { writeAudit } from '../storage/audit.ts';
 import { deleteChannel, getChannel, insertChannel, listChannels, updateChannel } from '../storage/channel-store.ts';
 import { setRefState } from '../storage/credential-refs.ts';
+import { dropChannelFromSchedules } from '../storage/schedules.ts';
 import { immediateBlocking, immediateWithRetry } from '../storage/transaction.ts';
 import { isPublicAddress, literalAddress } from './address-guard.ts';
 import { loadChannelSecret, registerChannelSecret } from './channel-loader.ts';
@@ -65,6 +66,7 @@ export function channelService(context: ServiceContext): Services['channels'] {
         const current = channel(id);
         if (current.credentialRef !== seen.credentialRef) throw new MailtrixError('conflict', 'the channel changed while it was being removed');
         deleteChannel(db, id);
+        dropChannelFromSchedules(db, id, now());
         setRefState(db, current.credentialRef!, 'deleting', now());
         audit('channel.removed', { channel: id });
       }));

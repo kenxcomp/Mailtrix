@@ -1,4 +1,4 @@
-import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
 import {
   SEVERITIES, type Category, type NotificationFailureReason, type OAuthProviderKind, type SecurityLevel, type Severity, type SuppressionReason,
 } from '../domain/contracts/enums.ts';
@@ -8,7 +8,8 @@ import { latestDeadline } from '../domain/deadline.ts';
 import type { ChannelConfig } from '../domain/types.ts';
 import { writeAudit } from './audit.ts';
 import { hasOpenRequest } from './approvals.ts';
-import { getChannel, isRouted, recordResult } from './channel-store.ts';
+import { getChannel, isRouted } from './channel-store.ts';
+import { DeliveryRows, DUE_AT } from './deliveries.ts';
 import type { NoticeFacts } from './notices.ts';
 import { authKey } from './notification-store.ts';
 import { loadRulebook, type StoredRule } from './rulebook.ts';
@@ -26,9 +27,6 @@ export type ClaimedNotification = Common & (
 /** `channel` is the setup under which the text is made. */
 export type ClaimResult = { kind: 'claimed'; notification: ClaimedNotification; channel: ChannelConfig } | { kind: 'suppressed' } | null;
 
-/** `dueTime` of a row, 0 when it need not wait. `:latest` is `latestDeadline`. */
-const DUE_AT = 'CASE WHEN not_before > :latest THEN 0 ELSE coalesce(not_before, 0) END';
-
 type IsMuted = (rules: StoredRule[], subject: StoredSubject, category: Category | null) => boolean;
 
 export class NotificationStorage {
@@ -36,8 +34,9 @@ export class NotificationStorage {
   readonly #writer: Writer;
   readonly #now: () => Date;
   readonly #isMuted: IsMuted;
+  readonly #rows: DeliveryRows;
   constructor(db: DatabaseSync, writer: Writer, now: () => Date, isMuted: IsMuted) {
-    this.#db = db; this.#writer = writer; this.#now = now; this.#isMuted = isMuted;
+    this.#db = db; this.#writer = writer; this.#now = now; this.#isMuted = isMuted; this.#rows = new DeliveryRows(db, 'notifications');
   }
 
   /** Takes the next due row of one channel and checks it against the state of this moment, in one transaction. */
@@ -57,7 +56,7 @@ export class NotificationStorage {
       const channel = getChannel(this.#db, channelId);
       if (!channel || !isRouted(channel, { ...common, kind: String(row['kind']) })) return suppress('obsolete');
       const take = (notification: ClaimedNotification): ClaimResult => {
-        this.#db.prepare("UPDATE notifications SET state = 'sending', attempts = attempts + 1 WHERE id = ?").run(id);
+        this.#rows.take(id);
         return { kind: 'claimed', notification, channel };
       };
 
@@ -94,12 +93,12 @@ export class NotificationStorage {
    */
   authorize(owner: Owner, id: number, claimed: ChannelConfig): Promise<boolean> {
     return this.#writer.run(owner, () => {
-      const row = this.#sending(id);
+      const row = this.#rows.sending(id);
       if (!row) return false;
       const channel = getChannel(this.#db, claimed.id);
       const same = channel !== null && channel.credentialRef === claimed.credentialRef && channel.content === claimed.content
         && isRouted(channel, { kind: String(row['kind']), severity: row['severity'] as Severity, accountId: owner.id });
-      if (!same) { this.#wait(id, null); return false; }
+      if (!same) { this.#rows.putBack(id, null); return false; }
       writeAudit(this.#db, {
         at: this.#now().getTime(), actor: 'daemon', event: 'channel.request', accountId: owner.id,
         detail: { channel: channel.id, kind: channel.kind, content: channel.content, notification: id },
@@ -108,44 +107,11 @@ export class NotificationStorage {
     });
   }
 
-  markSent(owner: Owner, id: number): Promise<void> {
-    return this.#writer.run(owner, () => {
-      const channel = this.#sending(id)?.['channel'];
-      if (channel === undefined) return;
-      this.#db.prepare("UPDATE notifications SET state = 'sent', reason = NULL, sent_at = ? WHERE id = ?").run(this.#now().getTime(), id);
-      recordResult(this.#db, String(channel), { state: 'sent', reason: null });
-    });
-  }
-
-  /** After a definite failure of the native channel: pending again until the attempts are used up. Returns how many were made, or null when that was the last. */
-  markFailed(owner: Owner, id: number): Promise<number | null> {
-    return this.#writer.run(owner, () => {
-      const attempts = Number(this.#sending(id)?.['attempts'] ?? LIMITS.notifyMaxAttempts);
-      const last = attempts >= LIMITS.notifyMaxAttempts;
-      if (last) this.#fail(id, 'delivery_failed');
-      else this.#db.prepare("UPDATE notifications SET state = 'pending', reason = NULL WHERE id = ? AND state = 'sending'").run(id);
-      return last ? null : attempts;
-    });
-  }
-
-  /** An outbound attempt failed in a way that may pass. The time of the next one is stored, so a restart does not shorten it. */
-  retryLater(owner: Owner, id: number, askedMs: number | null): Promise<void> {
-    return this.#writer.run(owner, () => {
-      const attempts = Number(this.#sending(id)?.['attempts'] ?? LIMITS.channelMaxAttempts);
-      if (attempts >= LIMITS.channelMaxAttempts) { this.#fail(id, 'delivery_failed'); return; }
-      const delay = Math.max(LIMITS.channelRetryDelaysMs[attempts - 1] ?? LIMITS.channelRetryDelaysMs.at(-1)!, askedMs ?? 0);
-      this.#db.prepare("UPDATE notifications SET state = 'pending', not_before = ? WHERE id = ? AND state = 'sending'").run(this.#now().getTime() + delay, id);
-    });
-  }
-
-  /** Nothing was sent, so this was no attempt. */
-  postpone(owner: Owner, id: number, waitMs: number): Promise<void> {
-    return this.#writer.run(owner, () => { this.#wait(id, this.#now().getTime() + waitMs); });
-  }
-
-  reject(owner: Owner, id: number, reason: NotificationFailureReason): Promise<void> {
-    return this.#writer.run(owner, () => { this.#fail(id, reason); });
-  }
+  markSent(owner: Owner, id: number): Promise<void> { return this.#writer.run(owner, () => { this.#rows.sent(id, this.#now().getTime()); }); }
+  markFailed(owner: Owner, id: number): Promise<number | null> { return this.#writer.run(owner, () => this.#rows.failedNative(id)); }
+  retryLater(owner: Owner, id: number, askedMs: number | null): Promise<void> { return this.#writer.run(owner, () => { this.#rows.retryLater(id, askedMs, this.#now().getTime()); }); }
+  postpone(owner: Owner, id: number, waitMs: number): Promise<void> { return this.#writer.run(owner, () => { this.#rows.putBack(id, this.#now().getTime() + waitMs); }); }
+  reject(owner: Owner, id: number, reason: NotificationFailureReason): Promise<void> { return this.#writer.run(owner, () => { this.#rows.fail(id, reason); }); }
 
   /** When the next waiting row of the channel is due, or null. */
   nextDue(accountId: string, channelId: string): number | null {
@@ -157,18 +123,6 @@ export class NotificationStorage {
   #noticeId(accountId: string, key: string): string {
     const earlier = Number(this.#db.prepare("SELECT count(*) AS n FROM notifications WHERE account_id = ?1 AND kind = 'system' AND substr(dedup_key, 1, length(?2) + 1) = ?2 || ':'").get(accountId, key)!['n']);
     return earlier === 0 ? key : `${key}:${earlier + 1}`;
-  }
-
-  /** The row, unless a command withdrew it meanwhile. What ends later must not change it any more. */
-  #sending(id: number): Record<string, SQLOutputValue> | undefined { return this.#db.prepare("SELECT * FROM notifications WHERE id = ? AND state = 'sending'").get(id); }
-  #fail(id: number, reason: NotificationFailureReason): void {
-    const channel = this.#sending(id)?.['channel'];
-    if (channel === undefined) return;
-    this.#db.prepare("UPDATE notifications SET state = 'failed', reason = ? WHERE id = ?").run(reason, id);
-    recordResult(this.#db, String(channel), { state: 'failed', reason });
-  }
-  #wait(id: number, until: number | null): void {
-    this.#db.prepare("UPDATE notifications SET state = 'pending', attempts = max(0, attempts - 1), not_before = ? WHERE id = ? AND state = 'sending'").run(until, id);
   }
 
   #currentState(messageId: number): SuppressionReason | null {

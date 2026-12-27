@@ -42,19 +42,19 @@ export class TriageStorage {
     });
   }
 
-  commit(owner: Owner, messageId: number, profileId: string | null, decide: (rules: StoredRule[]) => TriageDecision): Promise<void> {
+  commit(owner: Owner, messageId: number, profileId: string | null, decide: (rules: StoredRule[]) => TriageDecision & { hidden: boolean }): Promise<void> {
     return this.#writer.run(owner, () => {
       const { version, rules } = loadRulebook(this.#db);
       const decision = decide(rules);
       const now = this.#now().getTime();
-      this.#db.prepare(`INSERT OR REPLACE INTO triage_results (message_id, engine, category, severity, summary, reason, fallback_reason, rulebook_version, profile_id, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-        messageId, decision.engine, decision.category, decision.severity, decision.summary, decision.reason, decision.fallbackReason, version, profileId, now,
+      this.#db.prepare(`INSERT OR REPLACE INTO triage_results (message_id, engine, category, severity, summary, reason, fallback_reason, rulebook_version, profile_id, notify_suppressed, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        messageId, decision.engine, decision.category, decision.severity, decision.summary, decision.reason, decision.fallbackReason, version, profileId, decision.hidden ? 1 : 0, now,
       );
       this.#db.prepare("UPDATE triage_jobs SET state = 'done' WHERE message_id = ?").run(messageId);
       const isLive = this.#db.prepare("SELECT 1 FROM messages WHERE id = ? AND origin = 'live'").get(messageId) !== undefined;
       if (isLive && this.#act(messageId, rules, now)) return;
-      insertMessageNotifications(this.#db, { messageId, severity: decision.severity, muted: decision.mute, stormExempt: decision.stormExempt, now });
+      insertMessageNotifications(this.#db, { messageId, severity: decision.severity, suppressed: decision.mute ? 'muted' : decision.hidden ? 'instructions' : null, stormExempt: decision.stormExempt, now });
     });
   }
 }
@@ -63,4 +63,9 @@ export class TriageStorage {
 export function recoverJobs(db: DatabaseSync, accountId: string | null = null): void {
   db.prepare(`UPDATE triage_jobs SET state = 'pending' WHERE state = 'running'
     AND (?1 IS NULL OR (SELECT account_id FROM messages WHERE id = triage_jobs.message_id) = ?1)`).run(accountId);
+}
+
+/** Whether new mail of the account still waits for its result. */
+export function hasNewJobs(db: DatabaseSync, accountId: string): boolean {
+  return db.prepare("SELECT 1 FROM triage_jobs j JOIN messages m ON m.id = j.message_id WHERE j.state <> 'done' AND m.account_id = ? AND m.origin = 'live' LIMIT 1").get(accountId) !== undefined;
 }

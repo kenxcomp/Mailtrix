@@ -76,6 +76,8 @@ export const modelAnswerSchema = z.strictObject({
   severity: z.enum(SEVERITIES),
   summary: z.string().max(LIMITS.modelSummaryMaxChars),
   reason: z.string().max(LIMITS.modelReasonMaxChars),
+  /** Only asked for when the question held standing instructions. Missing means true. */
+  notify: z.boolean().optional(),
 });
 export type ModelAnswer = z.infer<typeof modelAnswerSchema>;
 

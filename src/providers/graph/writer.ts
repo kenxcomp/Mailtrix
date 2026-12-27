@@ -1,18 +1,21 @@
+import { LIMITS } from '../../domain/contracts/limits.ts';
 import type { RemoteTarget } from '../../domain/contracts/write-schemas.ts';
 import type { WritePolicy } from '../../domain/contracts/writes.ts';
 import { MailtrixError } from '../../domain/errors.ts';
 import { isMoved } from '../../domain/place.ts';
-import type { ActionResult, Dispatch, MailWriter } from '../../domain/ports.ts';
+import type { ActionResult, Dispatch, MailWriter, OutgoingMessage } from '../../domain/ports.ts';
 import { ApiRefusal, createApiClient, type ApiDeps } from '../api-client.ts';
 import { createWriteClient, isRefused } from '../write-client.ts';
 import { GRAPH } from './errors.ts';
 import { readId } from './folders.ts';
 import { API } from './links.ts';
+import { createLargeMessages } from './own-draft.ts';
 import { categorized, placed } from './schema.ts';
 
 export function createGraphWriter(deps: ApiDeps, policy: WritePolicy): MailWriter {
   const read = createApiClient(GRAPH, deps);
   const write = createWriteClient(GRAPH, policy, deps);
+  const large = createLargeMessages(deps, policy);
   const post = (url: string, body: string, contentType: 'application/json' | 'text/plain', dispatch: Dispatch) => write({ method: 'POST', url, body, contentType }, dispatch);
 
   /** `hasLeft` tells whether a message that is in this folder now was moved since the decision. Then nothing may be changed. */
@@ -59,11 +62,18 @@ export function createGraphWriter(deps: ApiDeps, policy: WritePolicy): MailWrite
       await post(`${url}/permanentDelete`, '', 'application/json', dispatch);
       return 'done';
     }),
-    saveDraft: ({ mime }, dispatch) => post(`${API}/messages`, Buffer.from(mime).toString('base64'), 'text/plain', dispatch),
-    async send({ mime }, dispatch) {
-      await post(`${API}/sendMail`, Buffer.from(mime).toString('base64'), 'text/plain', dispatch);
+    async saveDraft(message, dispatch) {
+      if (fitsOneRequest(message)) await post(`${API}/messages`, Buffer.from(message.mime).toString('base64'), 'text/plain', dispatch);
+      else await large.save(message, dispatch);
+    },
+    async send(message, dispatch) {
+      if (fitsOneRequest(message)) await post(`${API}/sendMail`, Buffer.from(message.mime).toString('base64'), 'text/plain', dispatch);
+      else await large.send(message, dispatch);
       return { refusedRecipients: [], sentCopy: 'provider' };
     },
     close: async () => {},
   };
 }
+
+/** The size as it travels, in base64. */
+const fitsOneRequest = ({ mime }: OutgoingMessage) => Math.ceil(mime.byteLength / 3) * 4 <= LIMITS.graphInlineMaxBytes;

@@ -25,7 +25,7 @@ async function home(t: TestContext, messages: Parameters<Awaited<ReturnType<type
     folders_json = '{"archive":{"path":"Archive","origin":"user"},"junk":{"path":"Junk","origin":"server"},"trash":{"path":"Trash","origin":"server"}}'`);
   const draft = (over: Partial<NewDraftRow> = {}) => {
     const id = randomUUID();
-    insertDraft(f.db, { id, accountId: 'a', kind: 'reply', messageId: 1, state: 'ready', saveTo: 'local', to: ['ann@shop.test'], cc: [], subject: 'Re: Offer', text: 'Hello', includeQuote: true, intent: null, engine: 'given', createdBy: 'mcp', rule: null, ...over }, f.clock.now().getTime());
+    insertDraft(f.db, { id, accountId: 'a', kind: 'reply', messageId: 1, state: 'ready', saveTo: 'local', to: ['ann@shop.test'], cc: [], subject: 'Re: Offer', text: 'Hello', includeQuote: true, intent: null, engine: 'given', createdBy: 'mcp', rule: null, bodyFormat: 'plain', attachOriginal: 'none', attachmentsState: 'none', ...over }, f.clock.now().getTime());
     return id;
   };
   const send = (id: string, actor: 'cli' | 'mcp' = 'mcp') => {
@@ -111,10 +111,10 @@ test('hostile text stays behind its mark, and the facts stand again above the pr
 test('each warning has its own condition', () => {
   const source = (over: Partial<SourceMessage> = {}): SourceMessage => ({
     id: 1, accountId: 'a', contentKey: 'k', fromName: null, fromAddress: 'ann@shop.test', replyTo: null, to: ['me@corp.test'], cc: [], subject: 's', sentAt: null, receivedAt: 0, bodyText: 'see https://shop.test/a.', bodyMain: '',
-    attachments: [], messageIdHeader: null, references: [], providerThread: null, security: { level: 'none', codes: [], verifiedAuthentication: [] }, ...over,
+    attachments: [], attachmentsCut: false, messageIdHeader: null, references: [], providerThread: null, security: { level: 'none', codes: [], verifiedAuthentication: [] }, ...over,
   });
   const codes = (to: string[], over: Partial<MessageFacts> = {}) => {
-    const facts = { kind: 'reply' as const, from: 'me@corp.test', text: 'Hi', engine: 'given' as const, author: 'cli' as const, source: source(), intent: null, ...over };
+    const facts = { kind: 'reply' as const, from: 'me@corp.test', text: 'Hi', html: null, attachments: [], engine: 'given' as const, author: 'cli' as const, source: source(), intent: null, ...over };
     return messageWarnings({ ...facts, recipients: withOrigins(facts.kind, { to, cc: [] }, facts.source, facts.author) }).map(({ code }) => code);
   };
   assert.deepEqual(codes(['ann@shop.test']), []);
