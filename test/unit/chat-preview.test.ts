@@ -82,6 +82,12 @@ test('a folder is shown exactly as it will be used', async (t) => {
   const id = f.mail({ subject: 'one' });
   const folder = async (path: string) => { await f.services.accounts.setFolder('a', 'archive', path); return /Goes to the folder:\n(.*)\n/.exec(joined(f.show({ accountId: 'a', requests: [f.act(id, { action: 'archive' })] }).parts))![1]; };
   assert.deepEqual([await folder('Old mail'), await folder('Old  mail'), await folder('Old\u00a0mail')], ['│ Old mail', '│ Old  mail', '│ Old⟨U+00A0⟩mail']);
+  // Also where the message is, and where the copy of a sent one goes.
+  const from = (path: string) => { f.db.prepare("UPDATE mailboxes SET path = ? WHERE account_id = 'a'").run(path); return /It is in:\n(.*)$/.exec(joined(f.show({ accountId: 'a', requests: [f.act(id, { action: 'label', label: 'later' })] }).parts))![1]; };
+  assert.deepEqual([from('My  box'), from('My box')], ['│ My  box', '│ My box']);
+  f.db.exec("UPDATE accounts SET smtp_sent_copy = 'append'");
+  const copy = async (path: string) => { await f.services.accounts.setFolder('a', 'sent', path); return /Copy in Sent goes to the folder:\n(.*)\n/.exec(joined(f.show({ accountId: 'a', requests: [f.send({ kind: 'new', to: ['x@y.test'], subject: 's', body: 'b' })] }).parts))![1]; };
+  assert.deepEqual([await copy('Sent  Archive'), await copy('Sent Archive')], ['│ Sent  Archive', '│ Sent Archive']);
 });
 
 test('local changes name what they are for', async (t) => {
@@ -108,13 +114,13 @@ test('the instructions are compared, and shown as a whole where the comparison i
   assert.match(joined(change('Never send mail to a@\u200bx.test\nb \u27e8U+0020\u27e9\n').parts), /\n- Never send mail to a@x\.test\n- b\n\+ Never send mail to a@⟨U\+200B⟩x\.test\n\+ b ⟨U\+27E8⟩U\+0020⟩\n/);
   assert.match(joined(change('Never send mail to a@x.test\nb \n').parts), /\n- b\n\+ b⟨U\+0020⟩\n/);
   // Every blank but a plain space, wherever it stands, and every character without a sign.
-  for (const char of ['\u00a0', '\u3000', '\u2003', '\u2800', '\u3164', '\ufe0f', '\ue000', '\u2028', '\u0085']) {
+  for (const char of ['\t', '\u00a0', '\u3000', '\u2003', '\u2800', '\u3164', '\ufe0f', '\ue000', '\u2028', '\u0085']) {
     const number = `⟨U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}⟩`;
     assert.ok(joined(change(`Never send mail to a@x.test\nb${char}\n`).parts).includes(`\n- b\n+ b${number}\n`), number);
     assert.ok(joined(change(`Never send${char}mail to a@x.test\nb\n`).parts).includes(`\n+ Never send${number}mail to a@x.test\n`), number);
   }
   set(`${'x'.repeat(100)}\n`.repeat(160));
-  assert.match(joined(change(`${'y'.repeat(100)}\u202e \u00a0\n`.repeat(110)).parts), /The complete new text:\n│ y+⟨U\+202E⟩ ⟨U\+00A0⟩\n/);
+  assert.match(joined(change(`${'y'.repeat(100)}\u202e\t \u00a0\n`.repeat(110)).parts), /The complete new text:\n│ y+⟨U\+202E⟩⟨U\+0009⟩ ⟨U\+00A0⟩\n/);
 });
 
 test('a line with more styles than a message can have is cut, and a block that goes on counts again', () => {

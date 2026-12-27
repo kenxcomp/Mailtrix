@@ -5,6 +5,7 @@ import { deliverLines } from '../../src/chat/outbox.ts';
 import { Slots } from '../../src/chat/slots.ts';
 import { createSpeaker } from '../../src/chat/speaker.ts';
 import { plainMessage, type SendOutcome } from '../../src/chat/transport.ts';
+import { disableBot, enableBot } from '../../src/storage/chat-bots.ts';
 import { nextLineAt, queueLine } from '../../src/storage/chat-outbox.ts';
 import { FakeClock } from '../support/fakes.ts';
 import { chatContext, seedBot, seedConversation } from './chat-support.ts';
@@ -77,6 +78,29 @@ test('a line, or the rest of one, that waited for its turn is not sent to somebo
     await f.clock.advance(5_000);
     await delivered;
     assert.deepEqual([sent.length, f.states()], [1, ['failed 1']]);
+  }
+});
+
+test('a bot that is switched off is silent, and says what waits when it is on again', async (t) => {
+  for (const silence of [(f: ReturnType<typeof setup>) => { disableBot(f.db, 'bot'); }, (f: ReturnType<typeof setup>) => { enableBot(f.db, 'bot', true, f.now()); }]) {
+    const f = setup(t);
+    const sent: string[] = [];
+    f.context.speaker = createSpeaker({ kind: 'telegram', clock: f.clock, audit: async () => {}, send: async (_chat, _message, id) => { sent.push(id); return { kind: 'sent' }; } });
+    await f.context.speaker.say({ id: '7001', type: 'private' }, plainMessage('x'), 'earlier', f.context.stop);
+    f.line('report');
+    // It waits for its turn in the chat.
+    const delivered = deliverLines(f.context);
+    await f.clock.advance(0);
+    silence(f);
+    await f.clock.advance(5_000);
+    await delivered;
+    assert.deepEqual([sent, f.states()], [['earlier'], ['pending 1']]);
+    f.clock.jump(60_000);
+    await deliverLines(f.context);
+    assert.deepEqual([sent.length, f.states()], [1, ['pending 1']]);
+    enableBot(f.db, 'bot', false, f.now());
+    await deliverLines(f.context);
+    assert.deepEqual([sent.length, f.states()], [2, ['sent 2']]);
   }
 });
 

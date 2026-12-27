@@ -63,7 +63,7 @@ export function mailLines(source: SourceMessage | null): string[] {
 
 function placesOf(target: RemoteTarget, mailboxes: readonly string[]): string[] {
   const changed = target.provider === 'imap' ? [...new Set(target.locations.map(({ mailbox }) => mailbox))] : mailboxes;
-  return changed.length === 0 ? ['It is in no mailbox where this would change anything.'] : ['It is in:', ...changed.map(quotedLine)];
+  return changed.length === 0 ? ['It is in no mailbox where this would change anything.'] : ['It is in:', ...changed.map(exactLine)];
 }
 
 const PLACES = { delete: 'the trash', archive: 'the archive', quarantine: 'Junk', move: 'the folder' } as const;
@@ -116,7 +116,7 @@ function filesOf(files: readonly AttachedFile[], marks: (value: string) => strin
 function sentCopy({ sent_copy, sent_folder }: MessageContent): string[] {
   if (sent_copy === 'provider') return [];
   if (sent_copy === 'server') return ['Copy in Sent: left to the mail server'];
-  return sent_folder === null ? ['Copy in Sent: none, because no Sent folder is known'] : ['Copy in Sent goes to the folder:', quotedLine(sent_folder)];
+  return sent_folder === null ? ['Copy in Sent: none, because no Sent folder is known'] : ['Copy in Sent goes to the folder:', exactLine(sent_folder)];
 }
 
 /** `complete`: the whole new text, for a comparison that would be too long. A change that nobody could see is shown by its number. */
@@ -139,7 +139,7 @@ export interface SubscriptionName { name: string; sender: string | null }
 export function sectionPreview(account: AccountName, { name, sender }: SubscriptionName, now: string, next: string | null): ChatMessage {
   return [code([
     'SET THE DIGEST SECTION of a subscription, for all of its mail and not only for one message. You can undo this.', accountLine(account), 'Subscription:', quotedLine(name),
-    ...(sender === null ? [] : ['Sender:', quotedLine(sender)]), 'Section now:', quotedLine(now), 'New section:', quotedLine(next ?? 'none'),
+    ...(sender === null ? [] : ['Sender:', quotedLine(sender)]), 'Section now:', exactLine(now), 'New section:', exactLine(next ?? 'none'),
   ])];
 }
 

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { runCommand } from '../../src/chat/commands.ts';
+import { answerCode } from '../../src/chat/confirm.ts';
 import type { ChatContext, Turn } from '../../src/chat/context.ts';
 import { reviseDraft, startDraft } from '../../src/chat/drafting.ts';
 import { BotChanged } from '../../src/chat/inbound.ts';
@@ -8,6 +9,7 @@ import type { ChatFile } from '../../src/chat/transport.ts';
 import { listMail } from '../../src/chat/views.ts';
 import { CHAT_TEXT } from '../../src/domain/contracts/chat-names.ts';
 import { disableBot, enableBot, removeAllowed, setBotContent } from '../../src/storage/chat-bots.ts';
+import { endConfirmation, revokedConfirmations } from '../../src/storage/chat-confirmations.ts';
 import { openDatabase } from '../../src/storage/database.ts';
 import { eventually } from '../support/system.ts';
 import { chatContext, seedBot, seedConfirmation, seedConversation, seedInbox, workers } from './chat-support.ts';
@@ -196,6 +198,32 @@ test('a code of somebody who was taken off is only put away', async (t) => {
     assert.deepEqual([f.said, f.inbox(), f.rows('SELECT text FROM chat_outbox')], [[], ['done'], []]);
     assert.deepEqual(f.rows('SELECT state, attempts FROM chat_confirmations'), ['waiting 0']);
     assert.deepEqual(f.rows("SELECT id FROM audit_log WHERE event = 'confirmation.refused'"), []);
+  }
+});
+
+test('a code that waits for its decision while access is withdrawn has no effect', async (t) => {
+  const off = (f: ReturnType<typeof hubHome>) => { disableBot(f.db, 'bot'); };
+  const cases: [name: string, withdraw: (f: ReturnType<typeof hubHome>) => void, lines: string[]][] = [
+    ['user', (f) => { removeAllowed(f.db, 'bot', 'user', '7001'); }, []], ['chat', (f) => { removeAllowed(f.db, 'bot', 'chat', '7001'); }, []], ['disabled', off, []],
+    ['only looks for ids', (f) => { enableBot(f.db, 'bot', true, f.now()); }, []],
+    ['enabled again', (f) => { off(f); f.clock.jump(60_000); enableBot(f.db, 'bot', false, f.now()); }, [CHAT_TEXT.oldMessages(1)]],
+  ];
+  // The command at the terminal ends the confirmation, but the code can also come before that.
+  for (const [name, withdraw, lines] of cases) for (const isEnded of [true, false]) {
+    const f = hubHome(t);
+    seedBot(f.db, { users: ['7001', '7002'], chats: ['7001', '7002'] });
+    const conversation = seedConversation(f.db);
+    const open = seedConfirmation(f.db, { conversation, now: f.now(), kind: 'category' });
+    const id = seedInbox(f.db, conversation, f.now());
+    const { context } = chatContext(f, { reach: async (point) => {
+      if (point !== 'chat.before_decision') return;
+      withdraw(f);
+      if (isEnded) for (const revoked of revokedConfirmations(f.db)) endConfirmation(f.db, revoked, 'revoked', f.now());
+    } });
+    assert.equal(await answerCode(context, { id, conversationId: conversation, sentAt: f.now() }, open.sha256.slice(0, 6)), null);
+    assert.deepEqual(f.rows('SELECT text FROM chat_outbox'), lines, name);
+    assert.deepEqual(f.rows('SELECT state, attempts FROM chat_confirmations'), [`${isEnded ? 'ended' : 'waiting'} 0`], name);
+    assert.deepEqual([f.rows(`SELECT state FROM chat_inbox WHERE id = ${id}`), f.rows("SELECT id FROM audit_log WHERE event = 'confirmation.refused'")], [['done'], []], name);
   }
 });
 

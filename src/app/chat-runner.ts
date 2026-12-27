@@ -6,7 +6,7 @@ import { Lanes } from '../chat/lanes.ts';
 import { deliverLines } from '../chat/outbox.ts';
 import type { Slots } from '../chat/slots.ts';
 import { createSpeaker } from '../chat/speaker.ts';
-import { assertCurrent } from '../chat/standing.ts';
+import { assertCurrent, maySpeak } from '../chat/standing.ts';
 import { TelegramTransport } from '../chat/telegram/transport.ts';
 import type { ChatSink, ChatTransport } from '../chat/transport.ts';
 import type { Redactor } from '../credentials/redactor.ts';
@@ -224,7 +224,8 @@ export class ChatRunner {
       let next: number | null;
       try {
         await deliverLines(context);
-        next = nextLineAt(db, this.bot.id);
+        // Otherwise a line that has to stay would be looked at without a pause.
+        next = maySpeak(context) ? nextLineAt(db, this.bot.id) : null;
       } catch (error) {
         vitals.assertAlive();
         if (this.#stop.aborted) return;

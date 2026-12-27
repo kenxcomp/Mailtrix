@@ -35,25 +35,34 @@ export function isListed({ db, bot }: Standing, conversationId: number): boolean
   return current !== null && conversation !== null && current.userIds.includes(conversation.userId) && current.chatIds.includes(conversation.chatId);
 }
 
-/** The rule for a message that came in, once more in the transaction that deals with it. If it is not admitted now, it is over. */
-export function isAdmitted(c: ChatContext, { id, conversationId, sentAt }: Pick<InboxRow, 'id' | 'conversationId' | 'sentAt'>): boolean {
-  const { db } = c;
-  const bot = assertCurrent(c);
-  const conversation = getConversation(db, conversationId);
-  if (!conversation) throw new BotChanged();
-  const now = c.now();
-  const admission = admit({ isPerson: true, userId: conversation.userId, chatId: conversation.chatId, sentAt }, bot, now);
-  if (admission === 'admitted') return true;
-  finishMessage(db, id);
-  if (admission === 'old') queueLine(db, conversationId, CHAT_TEXT.oldMessages(1), now);
-  return false;
+/** Whether the bot may say anything at all. One that is switched off, or on only to see who writes, is silent, and what it has to say waits. */
+export function maySpeak({ db, bot }: Standing): boolean {
+  const current = getBot(db, bot.id);
+  return current !== null && current.createdAt === bot.createdAt && current.enabled && !current.discover;
 }
 
+type Message = Pick<InboxRow, 'id' | 'conversationId' | 'sentAt'>;
+/** The rule for a message that came in, once more in the transaction that deals with it. If it is not admitted now, it is over. */
+export const isAdmitted = (c: ChatContext, message: Message): boolean => admitUnder(assertCurrent(c), c, message);
 /**
- * The same for a code, in the transaction that decides it. Under other settings the decision goes on: it finds that the
- * confirmation does not stand any more, and ends it as revoked.
+ * The same for a code, in the transaction that decides it. It does not wait for the next worker: under other settings that
+ * still admit it the decision finds that the confirmation does not stand any more, and ends it as revoked.
  */
-export const isCodeAdmitted = (c: ChatContext, row: Parameters<typeof isAdmitted>[1]): boolean => currentBot(c) === null || isAdmitted(c, row);
+export function isCodeAdmitted(c: ChatContext, message: Message): boolean {
+  const current = getBot(c.db, c.bot.id);
+  if (!current) throw new BotChanged();
+  return admitUnder(current, c, message);
+}
+function admitUnder(bot: BotRow, { db, now }: ChatContext, { id, conversationId, sentAt }: Message): boolean {
+  const conversation = getConversation(db, conversationId);
+  if (!conversation) throw new BotChanged();
+  const at = now();
+  const admission = admit({ isPerson: true, userId: conversation.userId, chatId: conversation.chatId, sentAt }, bot, at);
+  if (admission === 'admitted') return true;
+  finishMessage(db, id);
+  if (admission === 'old') queueLine(db, conversationId, CHAT_TEXT.oldMessages(1), at);
+  return false;
+}
 
 /** The models of an account. Nothing goes to them under settings that have changed, also not when a question is repeated. */
 export function modelOf(c: ChatContext, accountId: string): Pick<LlmRunner, 'ask'> {
