@@ -5,7 +5,7 @@ import { CHAT_TEXT } from '../domain/contracts/chat-names.ts';
 import type { AttachedFile, MessageContent, RemoteTarget, Warning } from '../domain/contracts/write-schemas.ts';
 import type { RuleAction, RuleMatch } from '../domain/contracts/schemas.ts';
 import { MailtrixError } from '../domain/errors.ts';
-import { sanitize } from '../content/boundary.ts';
+import { revealed, sanitize } from '../content/boundary.ts';
 import { activeSpans } from './active.ts';
 import { compareLines, shortDiff } from './diff.ts';
 import type { Span } from './styled-body.ts';
@@ -21,6 +21,8 @@ export interface MessageBody { own: { text: string; spans: readonly Span[] }; re
 export interface MailFacts { request: RequestContent; source: SourceMessage | null; warnings: readonly Warning[]; /** Null for all but a message that is sent. */ body: MessageBody | null }
 
 const accountLine = ({ id, address }: AccountName): string => `Account: ${id} (${address})`;
+/** What will be stored or written as it stands, so nothing in it may stay unseen. */
+const exactLine = (text: string): string => quotedLine(revealed(text));
 const code = (lines: readonly string[]): Block => ({ kind: 'code', text: lines.join('\n') });
 
 /** One request, or several of the same kind. */
@@ -30,7 +32,7 @@ export function requestPreview(account: AccountName, mails: readonly MailFacts[]
   if (request.action === 'send' || request.action === 'forward') return messagePreview(account, request, first!);
   if (!isMailAction(request)) throw new MailtrixError('unsupported', 'a chat has no preview for this');
   const head = request.action === 'delete' ? [request.content.permanent ? CHAT_TEXT.erase : CHAT_TEXT.trash, ...(request.content.permanent ? [] : [ACTIONS.delete.undo])] : [headOf(request.action, mails.length)];
-  const effect = request.action === 'label' ? ['Label to add:', quotedLine(request.content.label)] : goesTo(request.action, request.content.target);
+  const effect = request.action === 'label' ? ['Label to add:', exactLine(request.content.label)] : goesTo(request.action, request.content.target);
   const one = mails.length === 1;
   return [code([
     ...head, accountLine(account), ...effect,
@@ -67,7 +69,7 @@ function placesOf(target: RemoteTarget, mailboxes: readonly string[]): string[] 
 const PLACES = { delete: 'the trash', archive: 'the archive', quarantine: 'Junk', move: 'the folder' } as const;
 function goesTo(action: keyof typeof PLACES, target: RemoteTarget): string[] {
   if (target.provider !== 'imap') return action === 'delete' ? [] : [`Goes to ${PLACES[action]} of the provider.`];
-  return target.destination === null ? [] : ['Goes to the folder:', quotedLine(target.destination)];
+  return target.destination === null ? [] : ['Goes to the folder:', exactLine(target.destination)];
 }
 
 /** Every warning with its reason, and the values that it is about. */
@@ -117,13 +119,12 @@ function sentCopy({ sent_copy, sent_folder }: MessageContent): string[] {
   return sent_folder === null ? ['Copy in Sent: none, because no Sent folder is known'] : ['Copy in Sent goes to the folder:', quotedLine(sent_folder)];
 }
 
-/** `complete`: the whole new text, for a comparison that would be too long. */
+/** `complete`: the whole new text, for a comparison that would be too long. A change that nobody could see is shown by its number. */
 export function instructionsPreview({ before, after, revision }: { before: string; after: string; revision: number | null }, complete: boolean): ChatMessage {
-  const lines = (text: string) => sanitize(text).split('\n');
   return [code([
     'CHANGE your standing instructions (MAILTRIX.md). They count for every account.',
     `Based on: ${revision === null ? 'the file as you changed it yourself' : `revision ${revision}`}`, `Size: ${count(Buffer.byteLength(before), 'byte')} before, ${count(Buffer.byteLength(after), 'byte')} after`,
-    ...(complete ? ['The complete new text:', ...lines(after).map((line) => `│ ${line}`.trimEnd())] : ['Changes, "-" goes and "+" is new:', ...shortDiff(compareLines(sanitize(before), sanitize(after)), 3)]),
+    ...(complete ? ['The complete new text:', ...revealed(after).split('\n').map((line) => `│ ${line}`.trimEnd())] : ['Changes, "-" goes and "+" is new:', ...shortDiff(compareLines(revealed(before), revealed(after)), 3)]),
   ])];
 }
 
@@ -147,7 +148,7 @@ const RULE_HEADS = {
 } as const;
 export function rulePreview(account: AccountName, kind: keyof typeof RULE_HEADS, rule: { id: number | null; name: string; match: RuleMatch; action: RuleAction }, acts: string | null): ChatMessage {
   return [code([
-    RULE_HEADS[kind], accountLine(account), ...(acts === null ? [] : [acts]), ...(rule.id === null ? [] : [`Number: ${rule.id}`]), 'Name:', quotedLine(rule.name),
-    'For mail with:', quotedLine(JSON.stringify(rule.match)), 'It does:', quotedLine(JSON.stringify(rule.action)),
+    RULE_HEADS[kind], accountLine(account), ...(acts === null ? [] : [acts]), ...(rule.id === null ? [] : [`Number: ${rule.id}`]), 'Name:', exactLine(rule.name),
+    'For mail with:', exactLine(JSON.stringify(rule.match)), 'It does:', exactLine(JSON.stringify(rule.action)),
   ])];
 }

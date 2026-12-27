@@ -24,6 +24,12 @@ export function sanitize(text: string): UntrustedText {
   return untrustedText(text.toWellFormed().replace(LINE_BREAKS, '\n').replace(INVISIBLE, ''));
 }
 
+/** What nobody would see in a text, and the sign that marks it here. */
+const UNSEEN = new RegExp(`${INVISIBLE.source}|[\\u2028\\u2029\\u27e8]|[ \\t](?=[ \\t]*$)`, 'gmu');
+/** Shows by its number each character that `sanitize` would take away, and blanks at the end of a line. Different texts stay different. */
+export const revealed = (text: string): UntrustedText =>
+  untrustedText(text.toWellFormed().replace(UNSEEN, (char) => `\u27e8U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}\u27e9`));
+
 /** Sanitizes, escapes and wraps. The only producer of WrappedText. */
 export function wrapUntrusted(text: string): WrappedText {
   return enclose(escapeMarkup(text));

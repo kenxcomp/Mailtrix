@@ -5,6 +5,7 @@ import { digestOf } from '../instructions/source.ts';
 import { endConfirmation, expiredConfirmations, finishConfirmation, rejectUndecided, requestsOf, revokedConfirmations, unfinishedConfirmations, type Confirmation } from '../storage/chat-confirmations.ts';
 import { recoverInbox } from '../storage/chat-inbox.ts';
 import { queueLine, recoverOutbox } from '../storage/chat-outbox.ts';
+import { dueDenied, logDenied } from '../storage/chat-senders.ts';
 import { finishRequests, isUnderWay } from './chat-results.ts';
 import { instructionsInForce } from './instruction-state.ts';
 
@@ -28,15 +29,17 @@ export function recoverBot(db: DatabaseSync, botId: string | null, now: number):
   recoverOutbox(db, botId);
 }
 
-/** Whether there is anything to do for `sweepConfirmations`. Without the write lock. */
+/** Whether there is anything to do for `sweepChats`. Without the write lock. */
 export const hasSweep = (db: DatabaseSync, now: number, isActive: (id: string) => boolean): boolean =>
-  expiredConfirmations(db, now).length > 0 || revokedConfirmations(db).length > 0 || unfinishedConfirmations(db).some((c) => c.state === 'accepted' && !isActive(c.id));
+  expiredConfirmations(db, now).length > 0 || revokedConfirmations(db).length > 0 || dueDenied(db, now).length > 0 || unfinishedConfirmations(db).some((c) => c.state === 'accepted' && !isActive(c.id));
 
 /**
  * At every tick: codes whose time is over or whose bot has other settings now, and confirmed work whose operation another
- * process had begun. Nobody is told about the first two before they ask.
+ * process had begun. Nobody is told about the first two before they ask. Also the last refused messages, which no later one
+ * brings to the log.
  */
-export function sweepConfirmations(db: DatabaseSync, home: string, now: number, isActive: (id: string) => boolean): void {
+export function sweepChats(db: DatabaseSync, home: string, now: number, isActive: (id: string) => boolean): void {
+  for (const id of dueDenied(db, now)) logDenied(db, id, now);
   for (const c of revokedConfirmations(db)) endConfirmation(db, c, 'revoked', now);
   for (const c of expiredConfirmations(db, now)) endConfirmation(db, c, 'expired', now);
   for (const c of unfinishedConfirmations(db)) if (c.state === 'accepted' && !isActive(c.id)) settle(db, home, c, now);

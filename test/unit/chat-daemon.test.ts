@@ -208,6 +208,30 @@ test('Feishu: a lost connection and a restart between the preview and the code',
   assert.equal(f.server.mailbox('Archive').messages.length, 1);
 });
 
+test('a draft that is changed while it is being sent stays the one of the chat', async (t) => {
+  const f = await setup(t);
+  f.services.chats.enable('tg');
+  await f.start();
+  await f.until(() => f.state() === 'ok');
+  const send = async (text: string) => { await f.ask(`/body ${text}`); assert.match(await f.ask('/send'), CODE_LINE); };
+  await f.ask('/new eve@typed.test');
+  await send('The first text.');
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  f.smtp.fault = ({ name }) => (name === 'MESSAGE' ? { kind: 'wait', until: held } : undefined);
+  f.bot.say(f.code());
+  await f.until(() => f.smtp.commands.some(({ name }) => name === 'MESSAGE'), 'the text at the server');
+  assert.match(await f.ask('/body The second text.'), /The second text\./);
+  release();
+  await f.until(() => f.bot.texts().some((text) => text.startsWith('Done.')), 'the report');
+  assert.match((await simpleParser(f.smtp.deliveries[0]!.data)).text!, /The first text\./);
+  assert.match(await f.ask('/draft'), /The second text\./);
+  // Without a change it goes away as before.
+  assert.match(await f.ask('/send'), CODE_LINE);
+  assert.match(await f.ask(f.code()), /^Done\./);
+  assert.match(await f.ask('/draft'), /There is no draft/);
+});
+
 test('a forward with the files of the original and one from the chat, a folder and a deletion', async (t) => {
   const f = await setup(t);
   f.server.mailbox('Projects');

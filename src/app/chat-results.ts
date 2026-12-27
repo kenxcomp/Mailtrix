@@ -6,6 +6,7 @@ import type { RequestWithStatus } from '../storage/approvals.ts';
 import { endConfirmation, finishConfirmation, rejectUndecided, requestsOf, type Confirmation } from '../storage/chat-confirmations.ts';
 import { getConversation, setConversationDraft } from '../storage/chat-conversations.ts';
 import { queueLine } from '../storage/chat-outbox.ts';
+import { getDraft } from '../storage/drafts.ts';
 
 /** What is known of one request beside its state in the database. */
 export interface Told { reason?: string; notes?: readonly string[] }
@@ -27,8 +28,8 @@ export function finishRequests(db: DatabaseSync, c: Confirmation, now: number, t
   const result: ConfirmationResult = done === requests.length ? 'done' : unknown > 0 ? 'unknown' : done > 0 ? 'partial' : 'failed';
   if (isCut) endConfirmation(db, c, 'interrupted', now); else finishConfirmation(db, c, result, now, { done, unknown, failed: requests.length - done - unknown });
   const conversation = getConversation(db, c.conversationId);
-  // What is sent is no draft to work on any more.
-  if (result === 'done' && c.draftId !== null && conversation?.draftId === c.draftId) setConversationDraft(db, c.conversationId, null);
+  // What is sent is no draft to work on any more, unless the user has gone on with it meanwhile.
+  if (result === 'done' && c.draftId !== null && conversation?.draftId === c.draftId && getDraft(db, c.draftId)?.revision === c.draftRevision) setConversationDraft(db, c.conversationId, null);
   const nameOf = ({ request }: RequestWithStatus, index: number) => (conversation && request.target_message_id !== null ? handleOf(conversation.handles, request.target_message_id) : null) ?? `number ${index + 1}`;
   const lines = requests.flatMap((one, index) => {
     const { reason, notes = [] } = told.get(one.request.id) ?? {};

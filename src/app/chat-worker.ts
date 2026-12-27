@@ -8,7 +8,7 @@ import { getBot, listBots, type BotRow } from '../storage/chat-bots.ts';
 import type { LlmRunner } from '../triage/runner.ts';
 import type { ApprovingContext } from './action-ports.ts';
 import { createChatPorts } from './chat-ports.ts';
-import { hasSweep, sweepConfirmations } from './chat-recovery.ts';
+import { hasSweep, sweepChats } from './chat-recovery.ts';
 import { ChatRunner, type RunnerContext } from './chat-runner.ts';
 import { carryOutConfirmed } from './confirmed.ts';
 
@@ -79,7 +79,7 @@ export function createChatBots(deps: ChatBotDeps): ChatBots {
     try {
       const isActive = (id: string) => deciding > 0 || active.has(id);
       if (!hasSweep(db, now(), isActive)) return;
-      await writer.runShared(() => { sweepConfirmations(db, home, now(), isActive); });
+      await writer.runShared(() => { sweepChats(db, home, now(), isActive); });
       lookAll();
     } catch (error) {
       logFailure('chat.sweep_failed', error);

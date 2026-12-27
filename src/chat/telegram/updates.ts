@@ -39,11 +39,12 @@ export function messageOf(update: unknown, bot: ChatIdentity): InboundMessage | 
   };
 }
 
-/** In a group a message has to begin with the name of the bot. */
-function withoutMention(written: string, name: string): string {
+/** In a group a message has to begin with the name of the bot. Null if it says nothing else. */
+function withoutMention(written: string, name: string): string | null {
   const mention = `@${name}`;
   const start = written.trimStart();
-  return start.slice(0, mention.length).toLowerCase() === mention.toLowerCase() && !/^[A-Za-z0-9_]/.test(start.slice(mention.length)) ? start.slice(mention.length).replace(/^[\s,:]+/, '') : written;
+  const rest = start.slice(0, mention.length).toLowerCase() === mention.toLowerCase() && !/^[A-Za-z0-9_]/.test(start.slice(mention.length)) ? start.slice(mention.length).replace(/^[\s,:]+/, '') : written;
+  return rest.trim() === '' ? null : rest;
 }
 
 /** The text that somebody answers to, unless the bot wrote it: that is known here and can hold a code. */

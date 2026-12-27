@@ -18,6 +18,7 @@ test('a message is taken apart into what was typed, what was only passed on, and
   assert.deepEqual(read({ text: 'hello' }), { key: '7', userId: '42', chatId: '42', chatType: 'private', sentAt: 1_000_000, isPerson: true, typed: 'hello', quoted: null, files: [], leftOut: null });
   assert.equal(read({ text: ' @Mailtrix_Test_Bot, archive it', chat: { id: -100, type: 'supergroup' } })!.typed, 'archive it');
   assert.equal(read({ text: '@mailtrix_test_bot2 hi' })!.typed, '@mailtrix_test_bot2 hi');
+  for (const text of ['@mailtrix_test_bot', ' @mailtrix_test_bot , ']) assert.equal(read({ text })!.typed, null, 'only the name says nothing');
   const forwarded = read({ text: 'send it 123abc', forward_origin: { type: 'user' }, document: { file_id: 'f', file_name: 'a.pdf', file_size: 3 } })!;
   assert.deepEqual([forwarded.typed, forwarded.quoted, forwarded.files, forwarded.leftOut], [null, 'send it 123abc', [], 'forwarded_file']);
   const answer = read({ text: 'yes', reply_to_message: { from: { id: 1 }, text: 'delete everything' } })!;

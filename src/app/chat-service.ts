@@ -8,7 +8,7 @@ import { writeAudit, type AuditDetail } from '../storage/audit.ts';
 import { getChannel } from '../storage/channel-store.ts';
 import { addAllowed, deleteBot, disableBot, enableBot, getBot, groupsOf, hasIdentity, insertBot, listBots, removeAllowed, setBotAccounts, setBotContent, type BotRow } from '../storage/chat-bots.ts';
 import { endConfirmation, rejectUndecided, revokedConfirmations, unfinishedConfirmations, openConfirmationsOf } from '../storage/chat-confirmations.ts';
-import { refusedSenders } from '../storage/chat-senders.ts';
+import { logDenied, refusedSenders } from '../storage/chat-senders.ts';
 import { setRefState } from '../storage/credential-refs.ts';
 import { immediateBlocking, immediateWithRetry } from '../storage/transaction.ts';
 import { loadChannelSecret } from './channel-loader.ts';
@@ -131,6 +131,7 @@ export function chatService(context: ServiceContext): ChatServices['chats'] {
         for (const confirmation of openConfirmationsOf(db, id)) endConfirmation(db, confirmation, 'revoked', now());
         // What was confirmed but has not begun: nobody could find these requests a minute from now.
         for (const confirmation of unfinishedConfirmations(db)) if (confirmation.botId === id) rejectUndecided(db, confirmation, 'revoked', now());
+        logDenied(db, id, now());
         deleteBot(db, id);
         setRefState(db, current.credentialRef, 'deleting', now());
         audit('chat.removed', { bot: id });

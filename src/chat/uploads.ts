@@ -55,6 +55,14 @@ async function keepFile(c: ChatContext, t: Turn, file: ChatFile): Promise<{ plac
   }));
 }
 
+/** Null if it is in the draft now. Else why not: the file itself is kept already. */
+async function attached(c: ChatContext, t: Turn, place: number): Promise<MailtrixError | null> {
+  try { await attachUpload(c, t, place); return null; } catch (error) {
+    if (!(error instanceof MailtrixError) || error instanceof BotChanged || t.signal.aborted) throw error;
+    return error;
+  }
+}
+
 /** Takes the files of one message. `alone`: it said nothing else, so with a draft open they go right into it. Resolves with what to tell. */
 export async function takeFiles(c: ChatContext, t: Turn, files: readonly ChatFile[], alone: boolean): Promise<ChatMessage> {
   const lines = [...accountLines(c, t)];
@@ -62,10 +70,9 @@ export async function takeFiles(c: ChatContext, t: Turn, files: readonly ChatFil
     try {
       const { place, staged } = await keepFile(c, t, file);
       const about = [...fileLine(staged), ...fileWarnings([staged])];
-      if (alone && currentDraft(c.db, t)?.state === 'ready' && !isWithheld(c, t)) {
-        await attachUpload(c, t, place);
-        lines.push('Attached to the draft:', ...about);
-      } else lines.push(`Received as number ${place}:`, ...about, `Put it into a draft with: /attach ${place}`);
+      const refused = alone && currentDraft(c.db, t)?.state === 'ready' && !isWithheld(c, t) ? await attached(c, t, place) : undefined;
+      if (refused === null) lines.push('Attached to the draft:', ...about);
+      else lines.push(`Received as number ${place}:`, ...about, ...(refused ? [`It could not be put into the draft: ${refused.safeMessage}.`] : []), `Put it into a draft with: /attach ${place}`);
     } catch (error) {
       if (!(error instanceof MailtrixError) || error instanceof BotChanged || t.signal.aborted) throw error;
       lines.push('A file was not taken:', ...(file.name === null ? [] : [quotedLine(file.name)]), `${error.safeMessage}.`);

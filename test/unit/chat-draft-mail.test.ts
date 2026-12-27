@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { CHAT_QUESTIONS, CHAT_TEXT, CODE_LINE, type ChatContent } from '../../src/domain/contracts/chat-names.ts';
+import { stepPrompt } from '../../src/chat/history.ts';
 import { getBot, setBotContent } from '../../src/storage/chat-bots.ts';
 import { setConversationDraft } from '../../src/storage/chat-conversations.ts';
 import { getDraft } from '../../src/storage/drafts.ts';
@@ -183,4 +184,25 @@ test('another account begins without a draft and without its mark', async (t) =>
   assert.match(await f.send('/send'), CODE_LINE);
   await f.send('/account b');
   assert.deepEqual([f.flag(), f.confirmations()], [0, ['request ended changed']]);
+});
+
+test('a wish never becomes the text of a draft when no model writes it', async (t) => {
+  const f = setup(t);
+  await f.send('/new x@typed.test');
+  await f.send('/subject Invoice');
+  const before = f.draft();
+  f.texts.draft = '';
+  f.script.push({ step: 'revise_draft', wish: 'write a polite refusal' }, { step: 'reply', text: 'It did not work.' });
+  assert.match(await f.send('refuse politely'), /It did not work/);
+  assert.match(f.asked.at(-1)!.user, /Result:\nError: /);
+  assert.deepEqual(f.draft(), before);
+});
+
+test('an earlier step of the turn that can repeat a body is not in a question at the lower level', () => {
+  const told = { metadata: 'Drafted.', full: null };
+  const taken = [{ step: '{"step":"show_mail"}', told, usedMail: false }, { step: '{"step":"draft_new","intent":"BODYTEXT"}', told, usedMail: true }];
+  const user = (level: 'full' | 'metadata') => stepPrompt({ earlier: [], message: 'go on', first: [], taken, isFull: true }, level, '').request.user;
+  assert.match(user('full'), /BODYTEXT/);
+  assert.match(user('metadata'), /show_mail[\s\S]*left out here/);
+  assert.doesNotMatch(user('metadata'), /BODYTEXT/);
 });

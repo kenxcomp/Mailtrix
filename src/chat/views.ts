@@ -3,7 +3,7 @@ import { required } from '../app/service-context.ts';
 import { createQueries } from '../app/queries.ts';
 import { count, quotedLine, time } from '../approval/preview.ts';
 import { attachmentWarnings } from '../compose/attachment-warnings.ts';
-import { escapeMarkup, sanitize, unwrap, wrapTruncated } from '../content/boundary.ts';
+import { escapeMarkup, revealed, sanitize, unwrap, wrapTruncated } from '../content/boundary.ts';
 import type { MessageRow } from '../domain/contracts/schemas.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
 import type { AttachedFile } from '../domain/contracts/write-schemas.ts';
@@ -195,5 +195,5 @@ export function listSections(c: ChatContext, t: Turn): View {
 export function showInstructions(c: ChatContext): View {
   const { text, problem } = instructionsInForce(c.db, c.home);
   const head = [`Your standing instructions (MAILTRIX.md), ${count(Buffer.byteLength(text), 'byte')}. They count for every account.`, ...(problem === null ? [] : [`The file cannot be used now (${problem}). This is the newest text of the history.`])];
-  return { shown: [code([...head, ...(text.trim() === '' ? ['They are empty.'] : ['', ...sanitize(text).split('\n')])])], told: both(text.trim() === '' ? 'The instructions are empty.' : `<current_instructions>\n${escapeMarkup(text)}\n</current_instructions>`) };
+  return { shown: [code([...head, ...(text.trim() === '' ? ['They are empty.'] : ['', ...revealed(text).split('\n')])])], told: both(text.trim() === '' ? 'The instructions are empty.' : `<current_instructions>\n${escapeMarkup(text)}\n</current_instructions>`) };
 }

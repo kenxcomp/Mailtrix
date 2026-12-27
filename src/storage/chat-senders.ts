@@ -17,15 +17,17 @@ export function recordRefused(db: DatabaseSync, botId: string, sender: Pick<Refu
       .run(botId, LIMITS.chatRefusedSendersMax);
   }
   db.prepare('UPDATE chat_bots SET denied_count = denied_count + 1 WHERE id = ?').run(botId);
-  logDenied(db, botId, now);
+  if (dueDenied(db, now).includes(botId)) logDenied(db, botId, now);
 }
 
-/** Also called now and then without a new message, so that the last ones are not left out of the log. */
+/** The bots whose number may go to the log now. A time in the future means that the clock was set back. */
+export const dueDenied = (db: DatabaseSync, now: number): string[] =>
+  db.prepare('SELECT id FROM chat_bots WHERE denied_count > 0 AND (denied_logged_at IS NULL OR denied_logged_at > ?1 OR ?1 - denied_logged_at >= ?2) ORDER BY id').all(now, LIMITS.chatDeniedLogMs).map((row) => String(row['id']));
+
+/** Writes the number of refused messages since the last time, if there are any. */
 export function logDenied(db: DatabaseSync, botId: string, now: number): void {
-  const row = db.prepare('SELECT denied_count, denied_logged_at FROM chat_bots WHERE id = ? AND denied_count > 0').get(botId);
-  const last = row?.['denied_logged_at'] as number | null | undefined;
-  // A time in the future means that the clock was set back.
-  if (!row || (typeof last === 'number' && last <= now && now - last < LIMITS.chatDeniedLogMs)) return;
+  const row = db.prepare('SELECT denied_count FROM chat_bots WHERE id = ? AND denied_count > 0').get(botId);
+  if (!row) return;
   writeAudit(db, { at: now, actor: 'daemon', event: 'chat.denied', detail: { bot: botId, count: Number(row['denied_count']) } });
   db.prepare('UPDATE chat_bots SET denied_count = 0, denied_logged_at = ? WHERE id = ?').run(now, botId);
 }

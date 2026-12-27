@@ -84,6 +84,7 @@ test('local changes name what they are for', async (t) => {
   assert.match(shown(f.local({ kind: 'section', content: { value: { subscription_id: 1, section: null }, replaces: null } }).message), /for all of its mail[^]*│ List news\nSender:\n│ alice@example\.test\n/);
   const rule = { name: 'x\nADD', match: { account_id: 'a', from: 'x' }, action: { archive: true as const } };
   assert.match(shown(f.local({ kind: 'rule_add', content: { value: rule, replaces: null } }).message), /This rule will act on new mail by itself, without asking again\.\nName:\n│ x ADD\nFor mail with:\n│ {"account_id":"a","from":"x"}\nIt does:\n│ {"archive":true}$/);
+  assert.match(shown(f.local({ kind: 'rule_add', content: { value: { ...rule, name: 'x\u200b', match: { account_id: 'a', subject_contains: 'x\u202ey' } }, replaces: null } }).message), /│ x⟨U\+200B⟩\n[^]*"subject_contains":"x⟨U\+202E⟩y"/);
 });
 
 test('the instructions are compared, and shown as a whole where the comparison is too long', async (t) => {
@@ -95,6 +96,28 @@ test('the instructions are compared, and shown as a whole where the comparison i
   set(`${'x'.repeat(100)}\n`.repeat(160));
   assert.match(joined(change(`${'y'.repeat(100)}\n`.repeat(160)).parts), /The complete new text:\n│ y[^]*y\n│$/);
   assert.equal(change('a\n'.repeat(8_000)).parts, null);
+  // What nobody could see is shown by its number, in both forms.
+  set('Never send mail to a@x.test\nb\n');
+  assert.match(joined(change('Never send mail to a@\u200bx.test\nb \u27e8U+0020\u27e9\n').parts), /\n- Never send mail to a@x\.test\n- b\n\+ Never send mail to a@⟨U\+200B⟩x\.test\n\+ b ⟨U\+27E8⟩U\+0020⟩\n/);
+  assert.match(joined(change('Never send mail to a@x.test\nb \n').parts), /\n- b\n\+ b⟨U\+0020⟩\n/);
+  set(`${'x'.repeat(100)}\n`.repeat(160));
+  assert.match(joined(change(`${'y'.repeat(100)}\u202e \n`.repeat(120)).parts), /The complete new text:\n│ y+⟨U\+202E⟩⟨U\+0020⟩\n/);
+});
+
+test('a line with more styles than a message can have is cut, and a block that goes on counts again', () => {
+  const styled = (count: number, width: number): ChatMessage => [{ kind: 'code', text: 'facts' }, { kind: 'text', text: 'ab "'.padEnd(width, '"').repeat(count), spans: Array.from({ length: count }, (_, i) => ({ style: 'code' as const, start: i * width, length: 2 })) }];
+  const message = styled(250, 4);
+  for (const kind of ['telegram', 'feishu'] as const) {
+    const parts = previewParts(message, kind, CODE)!;
+    for (const part of parts) assert.ok(kind === 'telegram' ? telegramMessage(part).entities.length <= 100 : Buffer.byteLength(feishuPost(part)) <= 25 * 1024);
+    // Nothing is lost, neither text nor a style.
+    assert.equal(parts.flat().map(({ text }) => text).join(''), `${message.map(({ text }) => text).join('')}${CODE}`);
+    assert.equal(parts.flat().reduce((sum, block) => sum + ('spans' in block ? block.spans!.length : 0), 0), 250);
+  }
+  assert.equal(previewParts(styled(1_000, 3), 'telegram', CODE), null);
+  // The rest of the block in fixed width is one style of the second part, beside a hundred others.
+  const long: ChatMessage = [{ kind: 'code', text: `${'x'.repeat(3_000)}\n${'y'.repeat(3_000)}` }, { kind: 'text', text: 'ab '.repeat(100), spans: Array.from({ length: 100 }, (_, i) => ({ style: 'bold' as const, start: i * 3, length: 2 })) }];
+  for (const part of previewParts(long, 'telegram', CODE)!) assert.ok(telegramMessage(part).entities.length <= 100);
 });
 
 test('parts keep the limits of each service and lose nothing', () => {

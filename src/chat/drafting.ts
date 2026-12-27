@@ -3,7 +3,7 @@ import { writeOut } from '../app/draft-worker.ts';
 import { aboutNew, placesOf, prepareDraft, refusable, written } from '../app/drafts.ts';
 import { storeAttachments } from '../app/attachment-files.ts';
 import { assertReady } from '../app/requests.ts';
-import { revisable, revisedText } from '../app/revise-draft.ts';
+import { revisable, revisedText, unanswered } from '../app/revise-draft.ts';
 import { required } from '../app/service-context.ts';
 import type { NewDraft } from '../app/write-services.ts';
 import { finishedBody } from '../compose/body.ts';
@@ -117,7 +117,9 @@ async function textFor(c: ChatContext, t: Turn, draft: StoredDraft & { hasMail: 
   const owner = ownerOf(c.db, t);
   if (draft.text.trim() !== '') return { text: await revisedText(runner, owner, draft, revisable(draft, wish), t.signal), usedMail: false };
   const source = draft.messageId === null ? null : readSource(c.db, draft.messageId);
-  const { written: { text }, usedMail } = await writeOut(runner, owner, draft.messageId, { kind: draft.kind, author: 'chat', intent: wish, source, bodyFormat: draft.bodyFormat }, t.signal, c.bot.content);
+  const { written: { text, fallbackReason }, usedMail } = await writeOut(runner, owner, draft.messageId, { kind: draft.kind, author: 'chat', intent: wish, source, bodyFormat: draft.bodyFormat }, t.signal, c.bot.content);
+  // The wish is an instruction, and nobody may take it for the text of the mail.
+  if (fallbackReason !== null) throw unanswered(fallbackReason === 'no_model' ? null : fallbackReason);
   return { text, usedMail };
 }
 

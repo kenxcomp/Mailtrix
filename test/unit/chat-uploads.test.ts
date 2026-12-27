@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { ChatFile } from '../../src/chat/transport.ts';
 import { LIMITS } from '../../src/domain/contracts/limits.ts';
+import { addFile } from '../../src/storage/attachment-files.ts';
+import { setAttachments } from '../../src/storage/draft-attachments.ts';
 import { getDraft } from '../../src/storage/drafts.ts';
 import { seedBot, seedConversation, sha, talk } from './chat-support.ts';
 import { DAY, hubHome } from './hub-support.ts';
@@ -54,6 +56,17 @@ test('a file with a caption waits, and the caption is dealt with', async (t) => 
   const ids = f.said.map(({ id }) => id);
   assert.equal(new Set(ids).size, ids.length);
   assert.ok(ids.every((id) => id.length <= 50), ids.join());
+});
+
+test('a file that the draft cannot take is kept, and the user is told so', async (t) => {
+  const f = setup(t);
+  await f.send('/new x@typed.test');
+  const first = f.draft();
+  setAttachments(f.db, 'chat', first, Array.from({ length: LIMITS.attachmentsMax }, (_, n) => { const file = { sha256: sha(`${n}`), filename: `${n}.txt`, mime_type: 'text/plain', size: 1, origin: 'file' as const }; addFile(f.db, 'a', file, f.now()); return { ...file, source_position: null }; }), { settled: true }, f.now());
+  const answer = await f.send(null, { files: [f.file('more.txt')] });
+  assert.match(answer, /Received as number 1:\n│ more\.txt[\s\S]*could not be put into the draft: .+\.\nPut it into a draft with: \/attach 1/);
+  assert.doesNotMatch(answer, /not taken/);
+  assert.equal(f.rows('SELECT count(*) FROM chat_files').join(), '1');
 });
 
 test('a file that is too large, fails or comes too often is refused by name and leaves nothing', async (t) => {

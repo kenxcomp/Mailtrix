@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { hasSweep, sweepChats } from '../../src/app/chat-recovery.ts';
 import { test, type TestContext } from 'node:test';
 import { CHAT_TEXT } from '../../src/domain/contracts/chat-names.ts';
 import type { NewChatBot } from '../../src/app/chat-services.ts';
@@ -106,5 +107,18 @@ test('the last twenty strangers are kept as ids, and the log gets their number o
   await f.clock.advance(60 * 60 * 1000);
   refuse(25);
   assert.equal(f.services.chats.senders('phone')[0]!.count, 2);
-  assert.deepEqual(f.rows("SELECT json_extract(detail_json, '$.count') FROM audit_log WHERE event = 'chat.denied'"), ['1', '25']);
+  const logged = () => f.rows("SELECT json_extract(detail_json, '$.count') FROM audit_log WHERE event = 'chat.denied'");
+  assert.deepEqual(logged(), ['1', '25']);
+  // The last ones come to the log without another message, but not before their hour is over.
+  const now = () => f.clock.now().getTime();
+  const sweep = () => { if (hasSweep(f.db, now(), () => false)) immediate(f.db, () => { sweepChats(f.db, f.home, now(), () => false); }); };
+  refuse(25); refuse(24);
+  sweep();
+  assert.deepEqual(logged(), ['1', '25']);
+  await f.clock.advance(60 * 60 * 1000);
+  sweep(); sweep();
+  assert.deepEqual(logged(), ['1', '25', '2']);
+  refuse(24);
+  await f.services.chats.remove('phone');
+  assert.deepEqual(logged(), ['1', '25', '2', '1']);
 });

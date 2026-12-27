@@ -9,6 +9,8 @@ import type { Block, ChatMessage } from './transport.ts';
 const ENTITIES_MAX = 100;
 /** A line without an end is cut here. At most six bytes stand for one unit in JSON, so it fits into any part. */
 const FEISHU_LINE_CHARS = 3_000;
+/** So many styles of one line fit beside its longest text. */
+const FEISHU_LINE_SPANS = 36;
 /** What a paragraph and its style cost at most as JSON of a post. */
 const NODE_BYTES = 90;
 
@@ -36,12 +38,13 @@ function split(message: ChatMessage, kind: ChatBotKind, last: string | null): Ch
     const spans = block.kind === 'text' ? flatSpans(block.text, block.spans ?? []) : [];
     let open: { from: number; to: number } | null = null;
     const close = () => { if (open) part.push(pieceOf(block, spans, open.from, open.to)); open = null; };
-    for (const line of linesOf(block, spans, kind === 'telegram' ? room : FEISHU_LINE_CHARS)) {
+    for (const line of kind === 'telegram' ? linesOf(block, spans, room, ENTITIES_MAX) : linesOf(block, spans, FEISHU_LINE_CHARS, FEISHU_LINE_SPANS)) {
       const cost = kind === 'telegram' ? line.to - line.from + 1 : Buffer.byteLength(JSON.stringify(block.text.slice(line.from, line.to))) + NODE_BYTES * (1 + 2 * line.spans);
-      const marks = block.kind === 'code' ? (open ? 0 : 1) : line.spans;
-      if (used > 0 && (used + cost > room + (kind === 'telegram' ? 1 : 0) || (kind === 'telegram' && entities + marks > ENTITIES_MAX))) { close(); next(); }
+      const marks = () => (block.kind === 'code' ? (open ? 0 : 1) : line.spans);
+      if (used > 0 && (used + cost > room + (kind === 'telegram' ? 1 : 0) || (kind === 'telegram' && entities + marks() > ENTITIES_MAX))) { close(); next(); }
       used += cost;
-      entities += marks;
+      // Anew: a block in fixed width that goes on in the next part is one more there.
+      entities += marks();
       open = { from: (open as { from: number } | null)?.from ?? line.from, to: line.to };
     }
     close();
@@ -50,21 +53,25 @@ function split(message: ChatMessage, kind: ChatBotKind, last: string | null): Ch
   return parts.length > LIMITS.previewPartsMax ? null : parts;
 }
 
-/** The lines of a block, a too long one in pieces. `spans`: how many styles touch it. */
-function linesOf({ text }: Block, spans: readonly Span[], maxChars: number): Line[] {
+/** The lines of a block, one that is too long or has too many styles in pieces. `spans`: how many styles touch it. */
+function linesOf({ text }: Block, spans: readonly Span[], maxChars: number, maxSpans: number): Line[] {
   const lines: Line[] = [];
   let first = 0;
   let from = 0;
   for (const whole of text.split('\n')) {
     let rest = whole;
     do {
-      const piece = cutUnits(rest, maxChars);
-      const to = from + piece.length;
+      let to = from + cutUnits(rest, maxChars).length;
       while (first < spans.length && spans[first]!.start + spans[first]!.length <= from && spans[first]!.start < from) first += 1;
       let touching = 0;
-      for (let at = first; at < spans.length && spans[at]!.start < to; at += 1) if (spans[at]!.start + spans[at]!.length > from) touching += 1;
+      for (let at = first; at < spans.length && spans[at]!.start < to; at += 1) {
+        if (spans[at]!.start + spans[at]!.length <= from) continue;
+        // Never at `from`: far fewer styles than this can stand at one place.
+        if (touching === maxSpans) { to = spans[at]!.start; break; }
+        touching += 1;
+      }
       lines.push({ from, to, spans: touching });
-      rest = rest.slice(piece.length);
+      rest = rest.slice(to - from);
       from = to;
     } while (rest !== '');
     from += 1;

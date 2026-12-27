@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { carryOutConfirmed } from '../../src/app/confirmed.ts';
-import { recoverChats, sweepConfirmations } from '../../src/app/chat-recovery.ts';
+import { recoverChats, sweepChats } from '../../src/app/chat-recovery.ts';
 import { instructionsInForce } from '../../src/app/instruction-state.ts';
 import { replaceInstructions } from '../../src/app/instruction-service.ts';
 import { requestAction } from '../../src/app/requests.ts';
@@ -157,7 +157,7 @@ test('the sweep ends what is over without a word', async (t) => {
   const f = local(t);
   await f.category();
   f.clock.jump(16 * 60_000);
-  immediate(f.db, () => sweepConfirmations(f.db, f.home, f.now(), () => false));
+  immediate(f.db, () => sweepChats(f.db, f.home, f.now(), () => false));
   assert.deepEqual([f.confirmations(), f.lines()], [['category ended expired 0'], []]);
   await f.answer(f.code());
   assert.equal(f.lines().at(-1), `${CHAT_TEXT.nothingWaiting}\n${CHAT_TEXT.ended.expired}`);

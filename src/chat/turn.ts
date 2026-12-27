@@ -68,7 +68,7 @@ export async function runTurn(c: ChatContext, t: Turn, { earlier, message, first
     }
     const told = await take(c, { ...t, usedMail }, step);
     if (told === null) return;
-    taken.push({ step: JSON.stringify(step), told });
+    taken.push({ step: JSON.stringify(step), told, usedMail });
   }
   await say(c, t, [own(`This needs more than ${LIMITS.chatStepsMax} steps, so it was not finished. Ask for one thing at a time, or use a command: /help`)]);
 }

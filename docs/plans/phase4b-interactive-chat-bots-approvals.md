@@ -141,7 +141,7 @@ Feishu WebSocket ────┘   (one transaction)   └─ model loop┘     
 | `chat_bot_accounts` | `bot_id`, `account_id` (cascade), `position`. The first one is the default |
 | `chat_allowed` | `bot_id`, `kind` user/chat, `external_id`; primary key over all three |
 | `chat_refused_senders` | `bot_id`, `user_id`, `chat_id`, `chat_type`, `count`, `last_at`; the newest 20 of a bot; ids only |
-| `chat_conversations` | `id`, `bot_id`, `chat_id`, `user_id`, UNIQUE over these; `account_id`, `draft_id`, `handles_json` |
+| `chat_conversations` | `id`, `bot_id`, `chat_id`, `user_id`, UNIQUE over these; `account_id`, `draft_id`, `draft_has_mail`, `handles_json` |
 | `chat_inbox` | `id`, `bot_id`, `external_key` UNIQUE per bot, `conversation_id`, `sent_at`, `received_at`, `payload_json` (NULL once done), `state` waiting/running/done, `attempts` |
 | `chat_entries` | `conversation_id`, `account_id`, `at`, `role` user/bot/tool, `text`, `has_mail`, `is_typed` |
 | `chat_confirmations` | `id`, `conversation_id`, `account_id` (cascade, NULL for instructions), `bot_revision`, `kind`, `content_json`, `sha256`, `preview_sha256`, `draft_id`, `draft_revision`, `state`, `reason`, `attempts`, `created_at`, `shown_at`, `expires_at`, `decided_at`, `inbox_id`. Unique partial index: one `preparing` or `waiting` row per conversation. Trigger: content, hash and identity never change; `waiting` needs `shown_at`; an end is final; `accepted` needs `inbox_id` |
@@ -509,4 +509,7 @@ What the code settles beyond the sections above. Nothing here changes a requirem
 - **MCP and foreign keys.** SQLite reads the tables that refer to `approval_requests` and `drafts` by itself. The authorizer answers such a read of a table `chat_*` with nothing and still refuses every statement that reads one.
 - **Report after a crash during an operation** comes when its claim has run out (10 minutes, 20 with files), as in P3 6.5.
 - **Refused login:** the bot starts again after a change of its settings or a restart of the daemon.
+- **Access and level are asked again** in the transaction that starts a stored message, before each question, step, download and part of an answer. A message that waited under other settings is left to the next worker, which applies 6.4 to it once more.
+- **A draft that can repeat a body** is marked (`draft_has_mail`) when a model wrote it with one before it, until a new draft begins. A bot at `metadata` gives nothing of it and does not change or send it; at `full` with a lower policy of the account only the user still has it, not a model.
+- **What nobody could see** in the instructions, in a rule or in a label is shown by its number in a preview, such as `⟨U+200B⟩`, also blanks at the end of a line.
 - **Not run:** the smoke tests 18 to 22 of the README. They need real bots of the user.
