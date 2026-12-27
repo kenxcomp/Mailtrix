@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import type { Category } from '../domain/contracts/enums.ts';
 import type { TriageDecision } from '../domain/types.ts';
 import { insertMessageNotifications } from './notification-store.ts';
 import { loadRulebook, type StoredRule } from './rulebook.ts';
@@ -47,8 +48,9 @@ export class TriageStorage {
       const { version, rules } = loadRulebook(this.#db);
       const decision = decide(rules);
       const now = this.#now().getTime();
-      this.#db.prepare(`INSERT OR REPLACE INTO triage_results (message_id, engine, category, severity, summary, reason, fallback_reason, rulebook_version, profile_id, notify_suppressed, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      // The user's own category stays: a new answer of the model is no word of the user.
+      this.#db.prepare(`INSERT OR REPLACE INTO triage_results (message_id, engine, category, severity, summary, reason, fallback_reason, rulebook_version, profile_id, notify_suppressed, created_at, user_category)
+        VALUES (?1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT user_category FROM triage_results WHERE message_id = ?1))`).run(
         messageId, decision.engine, decision.category, decision.severity, decision.summary, decision.reason, decision.fallbackReason, version, profileId, decision.hidden ? 1 : 0, now,
       );
       this.#db.prepare("UPDATE triage_jobs SET state = 'done' WHERE message_id = ?").run(messageId);
@@ -57,6 +59,11 @@ export class TriageStorage {
       insertMessageNotifications(this.#db, { messageId, severity: decision.severity, suppressed: decision.mute ? 'muted' : decision.hidden ? 'instructions' : null, stormExempt: decision.stormExempt, now });
     });
   }
+}
+
+/** Null: back to what the model or a rule said. Severity, alerts and summary stay. False without a triage result. */
+export function setUserCategory(db: DatabaseSync, messageId: number, category: Category | null): boolean {
+  return db.prepare('UPDATE triage_results SET user_category = ? WHERE message_id = ?').run(category, messageId).changes > 0;
 }
 
 /** Interrupted jobs start again. Call before any work: at the start for all accounts, later for one with a new generation. */

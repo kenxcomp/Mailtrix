@@ -1,0 +1,48 @@
+import type { DatabaseSync } from 'node:sqlite';
+import type { ChatBotKind, ChatContent, ChatType } from '../domain/contracts/chat-names.ts';
+import type { Writer } from '../storage/writer.ts';
+import type { LlmRunner } from '../triage/runner.ts';
+import type { ChatFile, ChatMessage, SendOutcome } from './transport.ts';
+
+export type ChatCheckpoint = 'chat.received' | 'chat.stored' | 'chat.proposed' | 'chat.part_sent' | 'chat.shown' | 'chat.before_decision' | 'chat.decided' | 'chat.request_done' | 'chat.finished' | 'chat.reported';
+
+/** The settings under which a worker of a bot runs. After a change of any of them another one takes its place. */
+export interface RunningBot {
+  id: string; kind: ChatBotKind; name: string; content: ChatContent; accountIds: readonly string[]; revision: number;
+  /** Names this one among bots that had the same id before it. */
+  createdAt: number;
+}
+
+/** What a chat may ask of the rest of the program beside the database. Made in `src/app/chat-ports.ts`. */
+export interface ChatPorts {
+  /** The models of an account, under its egress policy and daily limit. */
+  runnerFor: (accountId: string) => LlmRunner;
+  /** The name of an own folder as the mail server writes it. Changes nothing there. */
+  findFolder: (accountId: string, folder: string, signal: AbortSignal) => Promise<string>;
+  /** Operations, or attachments to fetch, wait in the database. */
+  onWork: () => void;
+}
+
+/** What every part of a running bot works with. Nothing here gives a way to a login, a policy or another secret. */
+export interface ChatContext {
+  bot: RunningBot; home: string; db: DatabaseSync; writer: Writer; now: () => number;
+  /** Aborts when this worker has to end. */
+  stop: AbortSignal;
+  reach: (name: ChatCheckpoint) => Promise<void>;
+  speaker: { say: (chat: { id: string; type: ChatType }, message: ChatMessage, id: string, signal: AbortSignal) => Promise<SendOutcome> };
+  /** A file of an admitted message. At most `maxBytes`, checked while it is loaded. */
+  load: (file: ChatFile, maxBytes: number, signal: AbortSignal) => Promise<Uint8Array>;
+  ports: ChatPorts;
+  /** Rejects when this worker has to end. */
+  sleep: (ms: number) => Promise<void>;
+  /** Lines wait in the outbox. */
+  onLine: () => void;
+  /** The previews that are being shown, by conversation. */
+  showing: Map<number, Showing>;
+}
+
+/** `isLast`: its last part is on the way, so that the user may see it before the answer of the service is here. */
+export interface Showing { isLast: boolean; done: Promise<void> }
+
+/** One message that is being dealt with, and the account it is about (invariant I-38). */
+export interface Turn { conversationId: number; accountId: string; inboxId: number; signal: AbortSignal }

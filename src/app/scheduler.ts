@@ -117,6 +117,8 @@ export function startScheduler(deps: SchedulerDeps): void {
     running.get(worker)?.bells.sync.ring();
   };
 
+  deps.chats.onWork = () => { for (const worker of deps.reload()) for (const work of ['write', 'act'] as const) running.get(worker)?.bells[work].ring(); };
+
   const scheduled = new Bell();
   const wait = (): number | null => {
     const due = deps.schedules.nextDue();

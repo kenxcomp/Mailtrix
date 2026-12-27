@@ -1,11 +1,12 @@
 import { intactContent } from '../approval/content.ts';
-import { notImplemented } from '../domain/errors.ts';
 import { getRequest, listRequests, rejectRequest } from '../storage/approvals.ts';
+import { withdrawConfirmation } from '../storage/chat-confirmations.ts';
 import { readSource } from '../storage/source-messages.ts';
 import { immediateBlocking, readTransaction } from '../storage/transaction.ts';
 import { toApproval, toPreview } from './approval-view.ts';
 import { approve, invalidApproval } from './approve.ts';
 import { requestAction, toReceipt, type MailWish } from './requests.ts';
+import { categorize } from './user-category.ts';
 import { required, rowId, type ServiceContext } from './service-context.ts';
 import type { RequestReceipt, WriteServices } from './write-services.ts';
 
@@ -20,8 +21,8 @@ export function approvalService(context: ServiceContext): Pick<WriteServices, 'a
       label: (id, label) => request(id, { action: 'label', label }),
       archive: (id) => request(id, { action: 'archive' }),
       quarantine: (id) => request(id, { action: 'quarantine' }),
-      move: () => notImplemented('moving to a folder'),
-      setCategory: () => notImplemented('an own category'),
+      move: (id, folder) => request(id, { action: 'move', folder }),
+      setCategory: (id, category) => immediateBlocking(db, () => categorize(db, 'cli', now(), required(readSource(db, rowId(id, 'message')), 'message'), category)),
       delete: (id, { permanent = false } = {}) => request(id, { action: 'delete', permanent }),
     },
     approvals: {
@@ -37,7 +38,8 @@ export function approvalService(context: ServiceContext): Pick<WriteServices, 'a
         immediateBlocking(db, () => {
           const { request, status } = required(getRequest(db, id, now()), 'request');
           if (status.state !== 'pending') throw invalidApproval(status.state === 'expired' ? 'expired' : 'not_pending');
-          rejectRequest(db, request, now());
+          withdrawConfirmation(db, id, 'cli', now());
+          rejectRequest(db, 'cli', request, now());
         });
       },
     },

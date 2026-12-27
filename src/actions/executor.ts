@@ -7,6 +7,7 @@ import type { AccountConfig, WriteSettings } from '../domain/types.ts';
 import type { AuditActor, AuditDetail } from '../storage/audit.ts';
 import { audit, endOperation, failOperation, getOperation, isEndLogged, stateOf } from '../storage/operations.ts';
 import { immediateWithRetry } from '../storage/transaction.ts';
+import { refusedFolders } from '../storage/write-settings.ts';
 import { deliver } from './deliver.ts';
 import { assertMayRelease, DispatchRefused, dispatchNow, prepareNow, type Claimed } from './dispatch.ts';
 import { PartialChange, type KenotexItems } from './ports.ts';
@@ -91,9 +92,6 @@ export async function execute(deps: ExecutorDeps, claimed: Claimed, work: Work, 
   return finish(deps, claimed, end, about);
 }
 
-/** Moving a message there is deleting or quarantining it, which has a policy of its own. The archive is no such folder. */
-const refusedFoldersOf = ({ folders }: WriteSettings): string[] => (['junk', 'trash', 'drafts', 'sent'] as const).flatMap((name) => folders[name]?.path ?? []);
-
 async function overtime(signal: AbortSignal): Promise<never> {
   if (!signal.aborted) await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
   await delay(LAST_WORD_MS, undefined, { ref: false });
@@ -121,19 +119,19 @@ async function perform(deps: ExecutorDeps, work: Work, account: AccountConfig, s
       const sent = await deliver(deps, writer, work.kind, work, account, dispatchWith);
       return sent === null ? { outcome: 'done', detail: {} } : { outcome: 'done', detail: { refused_recipients: sent.refusedRecipients.length, sent_copy: sent.sentCopy }, sent };
     }
-    return { outcome: await change(writer, work, refusedFoldersOf(settings), dispatchWith({})), detail: {} };
+    return { outcome: await change(writer, work, refusedFolders(settings), dispatchWith({})), detail: {} };
   } finally {
     // The result is known. A connection that does not close cannot change it.
     await writer.close().catch(() => {});
   }
 }
 
-function change(writer: MailWriter, work: Extract<Work, { target: unknown }>, refusedFolders: readonly string[], dispatch: Dispatch): Promise<ActionResult> {
+function change(writer: MailWriter, work: Extract<Work, { target: unknown }>, refused: readonly string[], dispatch: Dispatch): Promise<ActionResult> {
   switch (work.kind) {
     case 'label': return writer.applyLabel(work.target, work.label, dispatch);
     case 'archive': return writer.archive(work.target, dispatch);
     case 'quarantine': return writer.quarantine(work.target, dispatch);
-    case 'move': return writer.move(work.target, refusedFolders, dispatch);
+    case 'move': return writer.move(work.target, refused, dispatch);
     case 'delete': return work.permanent ? writer.erase(work.target, dispatch) : writer.trash(work.target, dispatch);
   }
 }

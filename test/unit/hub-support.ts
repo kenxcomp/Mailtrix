@@ -20,6 +20,7 @@ import type { EgressState, Question } from '../../src/triage/ports.ts';
 import type { RunResult } from '../../src/triage/runner.ts';
 import { FakeClock, FakeZone, MemoryCredentialStore, RecordingNotifier } from '../support/fakes.ts';
 import { tempDir } from '../support/system.ts';
+import { VendorNet } from '../support/vendor-net.ts';
 
 export const HOUR = 3_600_000;
 export const DAY = 24 * HOUR;
@@ -36,7 +37,9 @@ export function hubHome(t: TestContext) {
   const zone = new FakeZone('UTC');
   const home = prepareHome(join(tempDir(t), 'home'));
   const credentials = new MemoryCredentialStore();
-  const services = createServices({ home, clock, zone: zone.read, credentials, http: async () => { throw new Error('no network'); } });
+  /** Reaches nothing but the fakes that a test adds to it. */
+  const net = new VendorNet(t, clock);
+  const services = createServices({ home, clock, zone: zone.read, credentials, http: net.transport });
   const db = openDatabase(home, 'readwrite');
   t.after(() => { services.close(); db.close(); });
   const now = () => clock.now().getTime();
@@ -62,12 +65,12 @@ export function hubHome(t: TestContext) {
       seed.body ?? `body ${uid}`, seed.body ?? `body ${uid}`, seed.bulk || seed.list ? 1 : 0, JSON.stringify({ level: seed.level ?? 'none', codes: seed.level === 'high' ? ['display_name_spoof'] : [], verifiedAuthentication: [] })).lastInsertRowid);
     db.prepare('INSERT INTO message_locations SELECT e.id, ?, ?, ?, 0, NULL FROM mailbox_epochs e JOIN mailboxes b ON b.id = e.mailbox_id WHERE b.account_id = ?').run(uid, id, seed.seen ? 1 : 0, of);
     if (seed.waiting) db.prepare("INSERT INTO triage_jobs (message_id, state) VALUES (?, 'pending')").run(id);
-    else db.prepare("INSERT INTO triage_results VALUES (?, 'llm', ?, ?, ?, 'because', NULL, 1, NULL, 0, 0)").run(id, seed.category ?? 'work', severity, seed.summary ?? 'a stored summary');
+    else db.prepare("INSERT INTO triage_results VALUES (?, 'llm', ?, ?, ?, 'because', NULL, 1, NULL, 0, 0, NULL)").run(id, seed.category ?? 'work', severity, seed.summary ?? 'a stored summary');
     if (seed.list) catalog(db, of, id, { key: untrustedText(seed.list), displayName: untrustedText(`List ${seed.list}`), hasUnsubscribe: true }, from, at);
     return id;
   };
   const rows = (sql: string) => db.prepare(sql).all().map((row) => Object.values(row).map((value) => value ?? '-').join(' '));
-  return { home, clock, zone, credentials, services, db, now, account, mail, rows };
+  return { home, clock, zone, net, credentials, services, db, now, account, mail, rows };
 }
 export type HubHome = ReturnType<typeof hubHome>;
 

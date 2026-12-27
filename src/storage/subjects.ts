@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { Priority, Severity } from '../domain/contracts/enums.ts';
+import type { Category, Priority, Severity } from '../domain/contracts/enums.ts';
 import type { SecuritySignals } from '../domain/types.ts';
 import { readSignals } from '../security/threat.ts';
 import { threadFacts } from './thread-facts.ts';
@@ -13,6 +13,12 @@ export interface StoredSubject {
   threadSeverity: Severity | null;
   /** A visible message of the thread is flagged. */
   threadFlagged: boolean;
+}
+
+/** What was stored for the message, and the user's own word, which goes before it and before every rule. */
+export function storedCategory(db: DatabaseSync, messageId: number): { category: Category | null; own: Category | null } {
+  const row = db.prepare('SELECT category, user_category FROM triage_results WHERE message_id = ?').get(messageId);
+  return { category: (row?.['category'] ?? null) as Category | null, own: (row?.['user_category'] ?? null) as Category | null };
 }
 
 export function loadSubject(db: DatabaseSync, messageId: number): StoredSubject | null {

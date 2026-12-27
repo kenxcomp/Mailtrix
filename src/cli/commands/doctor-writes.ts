@@ -34,12 +34,12 @@ function checkRule(db: DatabaseSync, { id, name, match, action, authorization }:
   return missing.length === 0 ? { name: about, ok: true, detail: `"${plainLine(name)}" acts on mail` } : { name: about, ok: false, detail: `"${plainLine(name)}" cannot do everything; missing: ${missing.join(', ')}` };
 }
 
-const MOVES = { apply_label: { kind: 'label', folder: null }, archive: { kind: 'archive', folder: 'archive' }, quarantine: { kind: 'quarantine', folder: 'junk' } } as const satisfies Record<string, { kind: keyof typeof NEEDED_POLICY; folder: SpecialFolder | null }>;
+const MOVES = { apply_label: { kind: 'label', folder: null }, archive: { kind: 'archive', folder: 'archive' }, quarantine: { kind: 'quarantine', folder: 'junk' }, move_to: { kind: 'move', folder: null } } as const satisfies Record<string, { kind: keyof typeof NEEDED_POLICY; folder: SpecialFolder | null }>;
 
 function missingFor(db: DatabaseSync, action: RuleAction, account: AccountConfig, kenotex: KenotexSettings): string[] {
   const { policy, folders } = readWriteSettings(db, account.id);
   const needs: { kind: keyof typeof NEEDED_POLICY; folder: SpecialFolder | null }[] = [
-    ...(['apply_label', 'archive', 'quarantine'] as const).filter((name) => action[name] !== undefined).map((name) => MOVES[name]),
+    ...(['apply_label', 'archive', 'quarantine', 'move_to'] as const).filter((name) => action[name] !== undefined).map((name) => MOVES[name]),
     ...(action.draft?.save === 'provider' ? [{ kind: 'save_draft', folder: 'drafts' } as const] : []),
   ];
   return [...new Set([

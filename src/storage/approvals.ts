@@ -1,8 +1,9 @@
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import type { ApprovalColumns } from '../domain/contracts/canonical.ts';
 import { APPROVAL_ACTIONS, NEEDED_POLICY, policyCovers, type ApprovalAction, type ApprovalState, type OperationOutcome, type RequestActor, type WritePolicy } from '../domain/contracts/writes.ts';
+import type { ConfirmationEndReason } from '../domain/contracts/chat-names.ts';
 import { payloadHash } from '../approval/hash.ts';
-import { writeAudit } from './audit.ts';
+import { writeAudit, type AuditActor } from './audit.ts';
 
 type Row = Record<string, SQLOutputValue>;
 
@@ -90,19 +91,19 @@ export function insertRequest(db: DatabaseSync, columns: Omit<StoredRequest, 'pa
 }
 
 /** The answer of the user to exactly this content. The caller has checked everything in this transaction. */
-export function approveRequest(db: DatabaseSync, request: StoredRequest, now: number): void {
+export function approveRequest(db: DatabaseSync, actor: AuditActor, request: StoredRequest, now: number): void {
   db.prepare("INSERT INTO approval_decisions (request_id, decision, payload_sha256, decided_at) VALUES (?, 'approved', ?, ?)").run(request.id, request.payload_sha256, now);
   writeAudit(db, {
-    at: now, actor: 'cli', event: 'approval.approved', accountId: request.account_id, messageId: request.target_message_id, approvalId: request.id,
+    at: now, actor, event: 'approval.approved', accountId: request.account_id, messageId: request.target_message_id, approvalId: request.id,
     detail: { kind: request.action, payload_sha256: request.payload_sha256 },
   });
 }
 
 /** `outcome`: why, when it was not the user's own word. */
-export function rejectRequest(db: DatabaseSync, request: StoredRequest, now: number, outcome: 'policy' | null = null): void {
+export function rejectRequest(db: DatabaseSync, actor: AuditActor, request: StoredRequest, now: number, outcome: 'policy' | ConfirmationEndReason | null = null): void {
   db.prepare("INSERT INTO approval_decisions (request_id, decision, payload_sha256, decided_at) VALUES (?, 'rejected', ?, ?)").run(request.id, request.payload_sha256, now);
   writeAudit(db, {
-    at: now, actor: 'cli', event: 'approval.rejected', accountId: request.account_id, messageId: request.target_message_id, approvalId: request.id, outcome,
+    at: now, actor, event: 'approval.rejected', accountId: request.account_id, messageId: request.target_message_id, approvalId: request.id, outcome,
     detail: { kind: request.action, payload_sha256: request.payload_sha256 },
   });
 }
@@ -112,5 +113,5 @@ export function rejectRequestsAbove(db: DatabaseSync, accountId: string, policy:
   const above = APPROVAL_ACTIONS.filter((action) => !policyCovers(policy, NEEDED_POLICY[action]));
   const found = db.prepare(`SELECT ${COLUMNS} FROM approval_requests q LEFT JOIN approval_decisions d ON d.request_id = q.id
     WHERE q.account_id = ? AND q.action IN (SELECT value FROM json_each(?)) AND ${IS_OPEN} ORDER BY q.created_at, q.id`).all(accountId, JSON.stringify(above), now);
-  for (const row of found) rejectRequest(db, toRequest(row), now, 'policy');
+  for (const row of found) rejectRequest(db, 'cli', toRequest(row), now, 'policy');
 }

@@ -8,6 +8,8 @@ export interface MailRow {
   id: number; subject: string; fromName: string | null; fromAddress: string | null; receivedAt: number; isBulk: boolean; security: SecuritySignals;
   /** As stored. Null before the mail was triaged. */
   category: Category | null; severity: Severity | null;
+  /** The user's own word, which goes before the rules. */
+  ownCategory?: Category | null;
   /** The mailing list, `subscriptions.id`. */
   listId: number | null;
 }

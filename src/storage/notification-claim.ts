@@ -13,7 +13,7 @@ import { DeliveryRows, DUE_AT } from './deliveries.ts';
 import type { NoticeFacts } from './notices.ts';
 import { authKey } from './notification-store.ts';
 import { loadRulebook, type StoredRule } from './rulebook.ts';
-import { loadSubject, type StoredSubject } from './subjects.ts';
+import { loadSubject, storedCategory, type StoredSubject } from './subjects.ts';
 import { IS_READ, IS_VISIBLE } from './visibility.ts';
 import type { Owner, Writer } from './writer.ts';
 
@@ -27,7 +27,7 @@ export type ClaimedNotification = Common & (
 /** `channel` is the setup under which the text is made. */
 export type ClaimResult = { kind: 'claimed'; notification: ClaimedNotification; channel: ChannelConfig } | { kind: 'suppressed' } | null;
 
-type IsMuted = (rules: StoredRule[], subject: StoredSubject, category: Category | null) => boolean;
+type IsMuted = (rules: StoredRule[], subject: StoredSubject, category: Category | null, own: Category | null) => boolean;
 
 export class NotificationStorage {
   readonly #db: DatabaseSync;
@@ -129,8 +129,8 @@ export class NotificationStorage {
     const state = this.#db.prepare(`SELECT ${IS_VISIBLE} AS visible, ${IS_READ} AS seen FROM messages m WHERE m.id = ?`).get(messageId);
     if (state?.['visible'] !== 1) return 'not_visible';
     if (state['seen'] === 1) return 'already_read';
-    const category = (this.#db.prepare('SELECT category FROM triage_results WHERE message_id = ?').get(messageId)?.['category'] ?? null) as Category | null;
-    return this.#isMuted(loadRulebook(this.#db).rules, loadSubject(this.#db, messageId)!, category) ? 'muted' : null;
+    const { category, own } = storedCategory(this.#db, messageId);
+    return this.#isMuted(loadRulebook(this.#db).rules, loadSubject(this.#db, messageId)!, category, own) ? 'muted' : null;
   }
 
   /** Thread cooldown, then storm control. Both look at a span with two ends, as the clock may have been set back. A row held back by the storm limit is added to the summary of its window. */

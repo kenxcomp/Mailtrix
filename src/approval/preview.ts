@@ -12,7 +12,7 @@ export const QUOTE_MARK = '│ ';
 const quoted = (text: string): string => sanitize(text).split('\n').map((line) => `${QUOTE_MARK}${line}`).join('\n');
 export const quotedLine = (text: string): string => `${QUOTE_MARK}${singleLine(text, Number.MAX_SAFE_INTEGER)}`;
 
-const ACTIONS: Record<ApprovalAction, { what: string; undo: string }> = {
+export const ACTIONS: Record<ApprovalAction, { what: string; undo: string }> = {
   send: { what: 'SEND a message', undo: 'This cannot be undone.' },
   forward: { what: 'FORWARD a message', undo: 'This cannot be undone.' },
   delete: { what: 'DELETE a message (move it to the trash)', undo: 'You can undo this in the mailbox while the message is in the trash.' },
@@ -23,12 +23,12 @@ const ACTIONS: Record<ApprovalAction, { what: string; undo: string }> = {
   kenotex_todo: { what: 'CREATE A TODO in Kenotex', undo: 'You can undo this in Kenotex.' },
   kenotex_event: { what: 'CREATE AN EVENT in Kenotex', undo: 'You can undo this in Kenotex.' },
 };
-const ERASE = { what: 'ERASE a message for good', undo: 'This cannot be undone.' };
+export const ERASE = { what: 'ERASE a message for good', undo: 'This cannot be undone.' };
 const ACTORS: Record<RequestActor, string> = { cli: 'you, on the command line', mcp: 'an agent, over MCP', daemon: 'Mailtrix, in the background', chat: 'you, in a chat' };
-const ORIGINS: Record<RecipientOrigin, string> = {
+export const ORIGINS: Record<RecipientOrigin, string> = {
   sender: 'sender of the original', original: 'in To or Cc of the original', user: 'named by you', agent: 'named by an agent', rule: 'named by a rule',
 };
-const WARNINGS: Record<WarningCode, string> = {
+export const WARNINGS: Record<WarningCode, string> = {
   reply_to_mismatch: 'The original asks for answers to an address other than its sender:',
   reply_to_unknown: 'The original was stored by an earlier version. It is not known whether it asks for answers to another address.',
   address_skipped: 'Addresses of the original that Mailtrix cannot write to were left out. Number:',
@@ -80,8 +80,8 @@ export function previewText(facts: PreviewFacts): string {
 /** Shown above the place where the answer is typed. */
 export const CODE_QUESTION = `Type the first ${LIMITS.approvalCodeChars} characters of the hash to approve, anything else to stop: `;
 
-const time = (at: number): string => `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
-const count = (n: number, what: string): string => `${n} ${what}${n === 1 ? '' : 's'}`;
+export const time = (at: number): string => `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+export const count = (n: number, what: string): string => `${n} ${what}${n === 1 ? '' : 's'}`;
 
 function originalOf(source: SourceMessage, { action }: RequestContent): string[] {
   const { level, codes } = source.security;

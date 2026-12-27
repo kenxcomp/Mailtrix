@@ -1,6 +1,7 @@
 import { LIMITS } from '../domain/contracts/limits.ts';
 import { escapeHtml, readAllowed, writeHtml } from './html-allowlist.ts';
-import { linksOf, readableText } from './html-text.ts';
+import type { StyledText } from './styled-text.ts';
+import { linksOf, readableText, styledText } from './html-text.ts';
 
 const START = '<!DOCTYPE html>\n<html><head><meta charset="utf-8"></head><body>\n';
 const END = '</body></html>\n';
@@ -25,6 +26,8 @@ export function isCleanDocument(html: string): boolean {
 
 /** The plain part of a message, a pure function of its HTML part. Every link target is written out. */
 export const plainOf = (html: string): string => readableText(readAllowed(contentOf(html) ?? html));
+/** The same with its styles. The text is always the same as that of `plainOf`. */
+export const styledOf = (html: string): StyledText => styledText(readAllowed(contentOf(html) ?? html));
 
 /** The links of a stored HTML part and what they show. */
 export const documentLinks = (html: string): { href: string; text: string }[] => linksOf(readAllowed(contentOf(html) ?? html));

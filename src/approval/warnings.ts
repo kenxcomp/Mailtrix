@@ -50,7 +50,7 @@ export function messageWarnings(facts: MessageFacts): Warning[] {
     // Names tell something only if others of the original are included.
     add('attachments_omitted', omitted.length > 0, omitted.length < source.attachments.length ? shortList(omitted) : []);
   }
-  addresses('new_recipient', ({ origin }) => origin === 'agent' || origin === 'rule' || (origin === 'user' && answers));
+  addresses('new_recipient', ({ origin }) => origin === 'agent' || origin === 'rule' || (origin === 'user' && (answers || author === 'chat')));
   addresses('external_domain', ({ address }) => !isSender(address) && !sameAddress(address, from)
     && (SHARED_MAIL_DOMAINS.has(domainOf(from)) || domainOf(address) !== domainOf(from)));
   addresses('lookalike_address', ({ address }) => isHomograph(hostOf(address)) || looksLike(address, from) || (source?.fromAddress != null && looksLike(address, source.fromAddress)));
@@ -87,7 +87,8 @@ function skippedOf(kind: DraftKind, source: SourceMessage, from: string, recipie
 }
 
 function newLinks({ text, source, intent, author }: MessageFacts): string[] {
-  const known = linksIn([source?.subject, source?.fromName, source?.fromAddress, source?.bodyText, source?.bodyMain, ...(source?.attachments ?? []), author === 'mcp' ? '' : intent].join('\n'));
+  // Notes of a model can repeat a link that a mail had asked it for.
+  const known = linksIn([source?.subject, source?.fromName, source?.fromAddress, source?.bodyText, source?.bodyMain, ...(source?.attachments ?? []), author === 'mcp' || author === 'chat' ? '' : intent].join('\n'));
   const exact = new Set(known);
   // A quote can end in the middle of a link.
   const cut = /(\S+)\n(?:> )?\[\d+ more characters of the original are not included\]/.exec(text)?.[1];

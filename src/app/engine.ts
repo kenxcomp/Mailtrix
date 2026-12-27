@@ -11,6 +11,7 @@ import { listAccounts } from '../storage/accounts.ts';
 import { sweepBackup } from '../storage/backup.ts';
 import { watchChanges } from '../storage/change-watch.ts';
 import { openDatabase } from '../storage/database.ts';
+import { deleteOldChats } from '../storage/chat-retention.ts';
 import { deleteOldDrafts, recoverDrafts } from '../storage/drafts.ts';
 import { EgressStorage } from '../storage/egress.ts';
 import { MailStore } from '../storage/mail-store.ts';
@@ -28,6 +29,7 @@ import { AccountWorker } from './account-worker.ts';
 import { cleanAttachments } from './attachment-cleanup.ts';
 import { createKenotexItems } from '../kenotex/client.ts';
 import { kenotexOptions } from './action-ports.ts';
+import { recoverChats } from './chat-recovery.ts';
 import { createChatBots } from './chat-worker.ts';
 import { connectSocket } from '../chat/socket.ts';
 import { createChannelDelivery } from './channel-worker.ts';
@@ -129,7 +131,7 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
   const timings = { ...LIMITS, ...deps.timings };
   const db = openDatabase(home, 'readwrite', undefined, { holdsDaemonLock: deps.holdsDaemonLock ?? false, now: () => clock.now() });
   try {
-    await immediateWithRetry(db, () => { recoverJobs(db); recoverNotifications(db); recoverReports(db); recoverDrafts(db); takeBack(db, clock.now().getTime()); deleteOldDrafts(db, clock.now().getTime()); deleteOldRuns(db, clock.now().getTime()); });
+    await immediateWithRetry(db, () => { recoverJobs(db); recoverNotifications(db); recoverReports(db); recoverDrafts(db); recoverChats(db, home, clock.now().getTime()); takeBack(db, clock.now().getTime()); deleteOldDrafts(db, clock.now().getTime()); deleteOldRuns(db, clock.now().getTime()); deleteOldChats(db, clock.now().getTime()); });
     ensureInstructions(db, home, 'daemon', () => clock.now().getTime());
     // Mail does not wait for housekeeping. The next day or start tries again.
     await cleanAttachments(db, home, () => clock.now().getTime()).catch((error: unknown) => { logger.log('error', 'attachments.failed', { code: error instanceof MailtrixError ? error.code : 'unknown' }); });
@@ -142,18 +144,18 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
   const vitals = new Vitals();
   const writer = new Writer(db, vitals.assertAlive);
   const now = () => clock.now();
-  const reach = async (name: EngineCheckpoint, accountId: string, channelId?: string, scheduleId?: string): Promise<void> => {
+  const reach = async (name: EngineCheckpoint, accountId: string, channelId?: string, scheduleId?: string, botId?: string): Promise<void> => {
     vitals.assertAlive();
     if (!deps.checkpoint) return;
     try {
-      await deps.checkpoint(name, { accountId, ...(channelId === undefined ? {} : { channelId }), ...(scheduleId === undefined ? {} : { scheduleId }) });
+      await deps.checkpoint(name, { accountId, ...(channelId === undefined ? {} : { channelId }), ...(scheduleId === undefined ? {} : { scheduleId }), ...(botId === undefined ? {} : { botId }) });
     } catch (error) {
       vitals.kill(error);
     }
     vitals.assertAlive();
   };
   const triage = new TriageStorage(db, writer, now, (messageId, rules, at) => actOnMail(db, messageId, rules, at));
-  const notifications = new NotificationStorage(db, writer, now, (rules, subject, category) => applyRules(rules, subject, category).mute);
+  const notifications = new NotificationStorage(db, writer, now, (rules, subject, category, own) => applyRules(rules, subject, category, own).mute);
   const http = deps.http ?? createHttpTransport();
   const redactor = deps.redactor ?? createRedactor();
   const zone = deps.zone ?? systemZone;
@@ -254,10 +256,13 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
       started = true;
       startScheduler({
         clock, logger, vitals, reloadMs: timings.accountReloadMs, reload, track: (task) => { void track(task); },
-        chats: createChatBots({ sockets: deps.sockets ?? connectSocket }), channels, schedules, reports, changed: watchChanges(db), recordInstructions,
+        chats: createChatBots({
+          home, db, writer, clock, vitals, logger, http, credentials, redactor, tokens, pacers, runnerFor, sockets: deps.sockets ?? connectSocket, random: deps.random ?? Math.random, kenotexDir: deps.kenotexDir ?? null,
+          timings: deps.timings ?? {}, reach: (name, botId) => reach(name, '', undefined, undefined, botId), operationReach: (name) => reach(name, ''), track: (task) => { void track(task); },
+        }), channels, schedules, reports, changed: watchChanges(db), recordInstructions,
         daily: async () => {
           sweepBackup(db, home, now());
-          await immediateWithRetry(db, () => { vitals.assertAlive(); deleteOldDrafts(db, now().getTime()); deleteOldRuns(db, now().getTime()); });
+          await immediateWithRetry(db, () => { vitals.assertAlive(); deleteOldDrafts(db, now().getTime()); deleteOldRuns(db, now().getTime()); deleteOldChats(db, now().getTime()); });
           await cleanAttachments(db, home, () => now().getTime(), vitals.assertAlive);
         },
       });

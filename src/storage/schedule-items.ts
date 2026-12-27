@@ -7,7 +7,7 @@ import { IS_UNREAD, IS_VISIBLE } from './visibility.ts';
 /** What is new for one schedule. `above`: only mail that was stored after this one. `since`: only mail received from then on. */
 export interface MailWindow { above: number; since: number; upto: number }
 
-const COLUMNS = `m.id, m.subject, m.from_name, m.from_address, m.received_at, m.is_bulk, m.security_json, r.category, r.severity,
+const COLUMNS = `m.id, m.subject, m.from_name, m.from_address, m.received_at, m.is_bulk, m.security_json, r.category, r.user_category, r.severity,
   (SELECT d.subscription_id FROM digest_entries d WHERE d.message_id = m.id) AS list_id`;
 const TABLES = 'messages m LEFT JOIN triage_results r ON r.message_id = m.id';
 const NEWEST_FIRST = 'm.received_at DESC, m.id DESC';
@@ -16,7 +16,7 @@ function toMail(row: Record<string, SQLOutputValue>): MailRow {
   return {
     id: Number(row['id']), subject: String(row['subject']), fromName: row['from_name'] as string | null, fromAddress: row['from_address'] as string | null,
     receivedAt: Number(row['received_at']), isBulk: row['is_bulk'] === 1, security: readSignals(String(row['security_json'])),
-    category: row['category'] as Category | null, severity: row['severity'] as Severity | null, listId: row['list_id'] as number | null,
+    category: row['category'] as Category | null, ownCategory: row['user_category'] as Category | null, severity: row['severity'] as Severity | null, listId: row['list_id'] as number | null,
   };
 }
 

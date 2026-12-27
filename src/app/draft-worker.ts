@@ -26,9 +26,11 @@ import { draftsFolder, refusable } from './drafts.ts';
 import { assertComplete } from './requests.ts';
 import { required } from './service-context.ts';
 
-const question = (messageId: number | null, notes: Notes): Question<string> => ({
+type Content = 'full' | 'metadata';
+/** `most`: what may be in the question even if the account allows more. */
+const question = (messageId: number | null, notes: Notes, most: Content): Question<string> => ({
   purpose: 'draft', messageId, schema: () => DRAFT_JSON_SCHEMA,
-  prompt: (content, { instructions }) => draftPrompt(notes, content, instructions),
+  prompt: (content, { instructions }) => draftPrompt(notes, most === 'metadata' ? most : content, instructions),
   parse(text, clean) {
     const body = cleanText(clean(parseJson(draftAnswerSchema, text).body, LIMITS.draftModelMaxChars));
     if (body.trim() === '') throw invalidOutput('the model wrote nothing');
@@ -38,8 +40,8 @@ const question = (messageId: number | null, notes: Notes): Question<string> => (
 });
 
 /** Writes the notes out, or uses them as they are. Rejects only when `signal` aborts, the account changed or storage fails. */
-export async function writeOut(runner: LlmRunner, owner: Owner, messageId: number | null, notes: Notes, signal: AbortSignal): Promise<WrittenText> {
-  const result = await runner.ask(owner, question(messageId, notes), signal);
+export async function writeOut(runner: LlmRunner, owner: Owner, messageId: number | null, notes: Notes, signal: AbortSignal, most: Content = 'full'): Promise<WrittenText> {
+  const result = await runner.ask(owner, question(messageId, notes, most), signal);
   if (result.answer !== null) return { text: result.answer, engine: 'llm', fallbackReason: null };
   // `backfill` belongs to triage and never comes from a question.
   return fallback(notes.intent, result.reason === null || result.reason === 'backfill' ? 'no_model' : result.reason);

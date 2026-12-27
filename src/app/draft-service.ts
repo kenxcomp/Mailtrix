@@ -1,12 +1,12 @@
 import { LIMITS } from '../domain/contracts/limits.ts';
 import { getAccount } from '../storage/accounts.ts';
-import { discardDraft, getDraft, insertDraft, listDrafts, replaceText } from '../storage/drafts.ts';
+import { discardDraft, editDraft, getDraft, insertDraft, listDrafts } from '../storage/drafts.ts';
 import { endSavesOf } from '../storage/operations.ts';
 import { readSource } from '../storage/source-messages.ts';
 import { immediateBlocking, immediateWithRetry, readTransaction } from '../storage/transaction.ts';
 import { Writer } from '../storage/writer.ts';
 import { finishedBody } from '../compose/body.ts';
-import { MailtrixError, notImplemented } from '../domain/errors.ts';
+import { MailtrixError } from '../domain/errors.ts';
 import { localFiles, orDiscard, stageLocalFiles, storeAttachments } from './attachment-files.ts';
 import { attachmentService } from './attachment-service.ts';
 import { queueSave, writeOut } from './draft-worker.ts';
@@ -14,6 +14,7 @@ import { aboutNew, prepareDraft, refusable, viewDraft, written } from './drafts.
 import { commandRunner } from './model-runner.ts';
 import { fetchOriginals } from './original-fetch.ts';
 import { assertReady, requestSending, toReceipt } from './requests.ts';
+import { revisable, revisedText, storeRevised } from './revise-draft.ts';
 import { required, type ServiceContext } from './service-context.ts';
 import type { WriteServices } from './write-services.ts';
 
@@ -62,11 +63,19 @@ export function draftService(context: ServiceContext): WriteServices['drafts'] {
         const draft = stored(id);
         assertReady(draft);
         finishedBody({ ...draft, text }, draft.messageId === null ? null : readSource(db, draft.messageId));
-        replaceText(db, draft, text, now());
+        editDraft(db, 'cli', draft, { written: { text, engine: 'given' } }, now());
       });
       return view(id);
     },
-    async revise() { return notImplemented('revising a draft'); },
+    async revise(id, wish) {
+      const { seen, account, clean } = readTransaction(db, () => {
+        const seen = stored(id);
+        return { seen, account: required(getAccount(db, seen.accountId), 'account'), clean: revisable(seen, wish) };
+      });
+      const text = await revisedText(commandRunner(context), account, seen, clean, new AbortController().signal);
+      await immediateWithRetry(db, () => storeRevised(db, 'cli', seen, text, now()));
+      return view(id);
+    },
     save(id) {
       accepted(immediateBlocking(db, () => {
         const draft = stored(id);
@@ -78,7 +87,7 @@ export function draftService(context: ServiceContext): WriteServices['drafts'] {
       immediateBlocking(db, () => {
         const draft = stored(id);
         if (draft.state === 'discarded') throw new MailtrixError('conflict', 'the draft was discarded already');
-        discardDraft(db, draft, now());
+        discardDraft(db, 'cli', draft, now());
         endSavesOf(db, draft.accountId, id, now());
       });
     },

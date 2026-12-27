@@ -12,7 +12,7 @@ import { validTenant } from '../oauth/tenant.ts';
 import { isActing } from '../triage/rule-engine.ts';
 import { parseEndpoint } from '../triage/llm/endpoint.ts';
 import { notes } from './drafts.ts';
-import { validLabel } from './requests.ts';
+import { validFolder, validLabel } from './requests.ts';
 import type { ChannelChange, NewAccount, NewChannel, NewLlmProfile, NewOAuthAccount } from './services.ts';
 import type { SmtpSettings } from './write-services.ts';
 
@@ -142,11 +142,13 @@ export function validRule(input: ValidRule, providerOf: (accountId: string) => A
 
 /** Nobody is there to correct a text when the rule acts, so it is checked here as for a request, and stored as it will be used. */
 function validActing(action: RuleAction, provider: AccountConfig['provider'] | null): RuleAction {
-  const { apply_label: label, draft } = action;
+  const { apply_label: label, draft, move_to: folder } = action;
+  check(folder === undefined || provider === 'imap', 'moving to a folder needs the condition account_id with an IMAP account');
   check(label === undefined || cleanLine(label) !== '', 'the label is empty');
   return {
     ...action,
     ...(label === undefined ? {} : { apply_label: provider === null ? cleanLine(label) : validLabel(label, provider) }),
+    ...(folder === undefined ? {} : { move_to: validFolder(folder, null) }),
     ...(draft === undefined ? {} : { draft: validDraft(draft) }),
   };
 }

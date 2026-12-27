@@ -20,6 +20,9 @@ export function readWriteSettings(db: DatabaseSync, accountId: string): WriteSet
   };
 }
 
+/** Moving a message there is deleting or quarantining it, which has a policy of its own. The archive is no such folder. */
+export const refusedFolders = ({ folders }: Pick<WriteSettings, 'folders'>): string[] => (['junk', 'trash', 'drafts', 'sent'] as const).flatMap((name) => folders[name]?.path ?? []);
+
 /** Always with a new generation: running work of the account ends, and a login or refresh that began earlier cannot be stored. */
 export function storeWritePolicy(db: DatabaseSync, accountId: string, policy: WritePolicy, grantedPolicy: WritePolicy, generation: string): void {
   db.prepare('UPDATE accounts SET write_policy = ?, granted_policy = ?, generation = ? WHERE id = ?').run(policy, grantedPolicy, generation, accountId);

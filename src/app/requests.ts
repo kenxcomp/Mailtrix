@@ -15,7 +15,7 @@ import { countOpen, insertRequest, openRequests, type StoredRequest } from '../s
 import { writeAudit } from '../storage/audit.ts';
 import type { StoredDraft } from '../storage/drafts.ts';
 import { messagePlaces, readSource, wasInInbox } from '../storage/source-messages.ts';
-import { readWriteSettings, smtpOf } from '../storage/write-settings.ts';
+import { readWriteSettings, refusedFolders, smtpOf } from '../storage/write-settings.ts';
 import { required } from './service-context.ts';
 import type { RequestReceipt } from './write-services.ts';
 
@@ -54,7 +54,9 @@ const BEFORE_ATTACHMENTS = { body_format: 'plain', html: null, attachments: [] }
 function store({ db, now, actor }: Requester, { account, action, source, recipients, subject, content, sameAs, draft }: Wanted): Filed {
   const messageId = source?.id ?? null;
   const recipientsJson = JSON.stringify(recipients);
-  for (const open of openRequests(db, account.id, action, messageId, now)) {
+  // What a chat asks for is bound to its own preview and code. Nobody else gets its request, and it gets none of another.
+  for (const open of actor === 'chat' ? [] : openRequests(db, account.id, action, messageId, now)) {
+    if (open.actor === 'chat') continue;
     const intact = intactContent(open)?.content;
     const stored = intact && { ...BEFORE_ATTACHMENTS, ...intact } as Record<string, unknown> & { warnings: Warning[] };
     const isSame = stored && open.recipients_json === recipientsJson && open.subject === subject && sameAs.every((key) => JSON.stringify(stored[key]) === JSON.stringify(content[key]));
@@ -79,9 +81,9 @@ export function assertPolicy({ policy }: Pick<WriteSettings, 'policy'>, action: 
   if (!policyCovers(policy, needed)) throw new Refusal('write_not_allowed', `the write policy of this account is ${policy}; this needs ${needed}`);
 }
 
-export type MailWish = { action: 'label'; label: string } | { action: 'archive' | 'quarantine' } | { action: 'delete'; permanent: boolean };
+export type MailWish = { action: 'label'; label: string } | { action: 'archive' | 'quarantine' } | { action: 'move'; folder: string } | { action: 'delete'; permanent: boolean };
 
-/** Label, archive, quarantine or delete one message. */
+/** Label, archive, quarantine, move or delete one message. */
 export function requestAction(requester: Requester, source: SourceMessage, wish: MailWish): Filed {
   const { db } = requester;
   return fileRequest(requester, { accountId: source.accountId, action: wish.action, messageId: source.id }, () => {
@@ -100,26 +102,40 @@ export function requestAction(requester: Requester, source: SourceMessage, wish:
 }
 
 const DESTINATIONS = { archive: 'archive', quarantine: 'junk', delete: 'trash' } as const satisfies Record<string, SpecialFolder>;
-type Move = { action: 'label' | 'archive' | 'quarantine' } | { action: 'delete'; permanent: boolean };
+type Move = { action: 'label' | 'archive' | 'quarantine' } | { action: 'move'; folder: string } | { action: 'delete'; permanent: boolean };
 
 /** Every place that will be changed, and where the message goes. Fixed here: copies that appear later are not touched. */
-export function targetOf(db: DatabaseSync, account: Pick<AccountConfig, 'provider'>, { folders }: Pick<WriteSettings, 'folders'>, source: SourceMessage, move: Move): { target: RemoteTarget; mailboxes: string[] } {
+export function targetOf(db: DatabaseSync, account: Pick<AccountConfig, 'provider'>, settings: Pick<WriteSettings, 'folders'>, source: SourceMessage, move: Move): { target: RemoteTarget; mailboxes: string[] } {
   const places = messagePlaces(db, source.id);
   const mailboxes = [...new Set(places.map(({ mailbox }) => mailbox))];
   // The content key of a provider with a feed is its name and the id of the message.
   if (account.provider !== 'imap') {
+    if (move.action === 'move') throw new Refusal('unsupported', `${account.provider === 'gmail' ? 'Gmail' : 'Outlook'} has no moves to a folder in Mailtrix; use a ${account.provider === 'gmail' ? 'label' : 'category'} or the archive`);
     const id = source.contentKey.slice(source.contentKey.indexOf(':') + 1);
     const target = { id, places: places.flatMap(({ remoteId }) => remoteId ?? []) };
     if (account.provider === 'outlook') return { target: { provider: 'outlook', ...target }, mailboxes };
     const inbox = mailboxes.includes('INBOX') || wasInInbox(db, source.accountId, id);
     return { target: { provider: 'gmail', ...target, inbox }, mailboxes };
   }
+  if (move.action === 'move') {
+    const destination = validFolder(move.folder, settings);
+    return { target: { provider: 'imap', locations: locationsOf(places.filter(({ mailbox }) => mailbox !== destination)), destination }, mailboxes };
+  }
   const folder = move.action === 'label' || (move.action === 'delete' && move.permanent) ? null : DESTINATIONS[move.action];
-  const destination = folder === null ? null : folders[folder]?.path;
+  const destination = folder === null ? null : settings.folders[folder]?.path;
   if (destination === undefined) throw new Refusal('mailbox_missing', `no ${folder} folder is known; set it with "mailtrix account set-folder"`);
-  const locations = places.filter(({ mailbox }) => mailbox !== destination && (move.action !== 'archive' || mailbox === 'INBOX'))
-    .map(({ mailbox, uidValidity, uid }) => ({ mailbox, uidValidity, uid }));
+  const locations = locationsOf(places.filter(({ mailbox }) => mailbox !== destination && (move.action !== 'archive' || mailbox === 'INBOX')));
   return { target: { provider: 'imap', locations, destination }, mailboxes };
+}
+const locationsOf = (places: ReturnType<typeof messagePlaces>) => places.map(({ mailbox, uidValidity, uid }) => ({ mailbox, uidValidity, uid }));
+
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+/** The name of an own folder, as the server writes it. Whether it exists is known only to the server. */
+export function validFolder(value: string, settings: Pick<WriteSettings, 'folders'> | null): string {
+  if (value.trim() === '' || value.length > LIMITS.ruleTextMaxChars || CONTROL.test(value) || !value.isWellFormed()) throw new MailtrixError('invalid_input', `the folder must have 1 to ${LIMITS.ruleTextMaxChars} characters and no control characters`);
+  const folder = value.toUpperCase() === 'INBOX' ? 'INBOX' : value;
+  if (settings && refusedFolders(settings).includes(folder)) throw new MailtrixError('invalid_input', 'this is the folder for trash, junk, drafts or sent mail; name one of your own folders');
+  return folder;
 }
 
 const GMAIL_SYSTEM_LABEL = /^(?:INBOX|SPAM|TRASH|UNREAD|STARRED|IMPORTANT|SENT|DRAFTS?|CHAT|CATEGORY_.*)$/i;
@@ -148,6 +164,7 @@ export function requestSending(requester: Requester, draft: StoredDraft): Filed 
   return fileRequest(requester, { accountId: draft.accountId, action, messageId: draft.messageId }, () => {
     assertReady(draft);
     assertComplete(draft);
+    if (draft.kind !== 'forward' && draft.text.trim() === '') throw new MailtrixError('conflict', 'the draft has no text yet');
     const account = required(getAccount(db, draft.accountId), 'account');
     const settings = readWriteSettings(db, account.id);
     assertPolicy(settings, action);

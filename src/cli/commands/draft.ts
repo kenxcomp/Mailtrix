@@ -1,6 +1,7 @@
 import { toDraftResult, toDraftRow } from '../../app/read/write-rows.ts';
 import type { Services } from '../../app/services.ts';
 import type { NewDraft, RequestReceipt } from '../../app/write-services.ts';
+import { CATEGORIES, type Category } from '../../domain/contracts/enums.ts';
 import { LIMITS } from '../../domain/contracts/limits.ts';
 import type { BodyFormat, DraftKind, DraftTarget } from '../../domain/contracts/writes.ts';
 import { given, usage, type Args } from '../args.ts';
@@ -68,6 +69,16 @@ export const draftCommands: Record<string, Command> = {
   'mail label': request((services, args) => services.mail.label(args.positional(0), args.positional(1)), ['<message-id>', '<label>']),
   'mail archive': request((services, args) => services.mail.archive(args.positional(0)), ['<message-id>']),
   'mail quarantine': request((services, args) => services.mail.quarantine(args.positional(0)), ['<message-id>']),
+  'mail move': request((services, args) => services.mail.move(args.positional(0), args.positional(1)), ['<message-id>', '<folder>']),
+  'mail category': {
+    positionals: ['<message-id>', '<category|reset>'],
+    async run(context, args) {
+      const category = args.positional(1);
+      if (category !== 'reset' && !CATEGORIES.some((known) => known === category)) throw usage(`the category must be reset or one of: ${CATEGORIES.join(', ')}`);
+      await context.withServices((services) => services.mail.setCategory(args.positional(0), category === 'reset' ? null : category as Category));
+      context.done(category === 'reset' ? 'The message has the category of the model or your rules again.' : 'The message has your category. The mail provider does not see it.');
+    },
+  },
   'mail delete': { ...request((services, args) => services.mail.delete(args.positional(0), { permanent: args.flag('permanent') }), ['<message-id>']), options: { permanent: flag } },
 };
 

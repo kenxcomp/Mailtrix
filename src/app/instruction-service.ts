@@ -7,33 +7,39 @@ import type { HubServices, InstructionRevision } from './hub-services.ts';
 import { instructionsInForce, recordHandEdit } from './instruction-state.ts';
 import { required, rowId, type ServiceContext } from './service-context.ts';
 
+type InstructionChange = { origin: 'cli' | 'edit' | 'chat'; basedOn?: string } | { origin: 'rollback'; restoredFrom: number };
+
+/**
+ * Row, rename and commit in this order, in one transaction of its own. After a crash between the last two, the file is one that
+ * the history does not know, and the next look records it as a hand edit. The caller has checked the text.
+ */
+export function replaceInstructions({ db, home, now, checkpointNow }: Pick<ServiceContext, 'db' | 'home' | 'now' | 'checkpointNow'>, text: string, change: InstructionChange, assertAlive: () => void = () => {}): StoredRevision {
+  const actor = change.origin === 'chat' ? 'chat' : 'cli';
+  const temporary = writeTemporary(home, text);
+  checkpointNow('instructions.written');
+  try {
+    return immediateBlocking(db, () => {
+      assertAlive();
+      const at = now();
+      const current = instructionsInForce(db, home);
+      if (change.origin !== 'rollback' && change.basedOn !== undefined && change.basedOn !== current.sha256) throw new MailtrixError('conflict', 'the instructions were changed meanwhile');
+      const { revision, problem } = recordHandEdit(db, home, actor, at);
+      const isSame = change.origin !== 'rollback' && revision !== null && digestOf(text) === revision.sha256;
+      if (isSame && problem === null) return revision;
+      const added = isSame ? revision : addRevision(db, { text, origin: change.origin, actor, now: at, ...(change.origin === 'rollback' ? { restoredFrom: change.restoredFrom } : {}) });
+      putInPlace(home, temporary);
+      checkpointNow('instructions.replaced');
+      return added;
+    });
+  } finally {
+    discardTemporary(temporary);
+  }
+}
+
 export function instructionService({ db, home, now, checkpointNow }: ServiceContext): HubServices['instructions'] {
   const revisionOf = (id: string): StoredRevision => required(getRevision(db, rowId(id, 'revision')), 'revision');
 
-  /**
-   * Row, rename and commit in this order, in one transaction. After a crash between the last two, the file is one that the
-   * history does not know, and the next look records it as a hand edit.
-   */
-  const replace = (text: string, change: { origin: 'cli' | 'edit'; basedOn?: string } | { origin: 'rollback'; restoredFrom: number }): InstructionRevision => {
-    const temporary = writeTemporary(home, text);
-    checkpointNow('instructions.written');
-    try {
-      return toRevision(immediateBlocking(db, () => {
-        const at = now();
-        const current = instructionsInForce(db, home);
-        if (change.origin !== 'rollback' && change.basedOn !== undefined && change.basedOn !== current.sha256) throw new MailtrixError('conflict', 'the instructions were changed meanwhile');
-        const { revision, problem } = recordHandEdit(db, home, 'cli', at);
-        const isSame = change.origin !== 'rollback' && revision !== null && digestOf(text) === revision.sha256;
-        if (isSame && problem === null) return revision;
-        const added = isSame ? revision : addRevision(db, { text, origin: change.origin, actor: 'cli', now: at, ...(change.origin === 'rollback' ? { restoredFrom: change.restoredFrom } : {}) });
-        putInPlace(home, temporary);
-        checkpointNow('instructions.replaced');
-        return added;
-      }));
-    } finally {
-      discardTemporary(temporary);
-    }
-  };
+  const replace = (text: string, change: InstructionChange) => toRevision(replaceInstructions({ db, home, now, checkpointNow }, text, change));
 
   return {
     show(id) {

@@ -3,6 +3,7 @@ import { parseContent, type RequestContent } from '../approval/content.ts';
 import { previewText } from '../approval/preview.ts';
 import { actionWarnings, mergeWarnings, messageWarnings } from '../approval/warnings.ts';
 import type { SourceMessage } from '../compose/source.ts';
+import type { Warning } from '../domain/contracts/write-schemas.ts';
 import { getAccount } from '../storage/accounts.ts';
 import type { RequestWithStatus } from '../storage/approvals.ts';
 import { getDraft } from '../storage/drafts.ts';
@@ -27,7 +28,7 @@ export function toPreview(db: DatabaseSync, found: RequestWithStatus, content: R
   const { request, status } = found;
   const source = request.target_message_id === null ? null : readSource(db, request.target_message_id);
   const account = required(getAccount(db, request.account_id), 'account');
-  const warnings = mergeWarnings(content.content.warnings, currentWarnings(db, content, source));
+  const warnings = allWarnings(db, content, source);
   return {
     ...toApproval(found), warnings, payloadSha256: request.payload_sha256, html: 'text' in content.content ? content.content.html ?? null : null,
     text: previewText({
@@ -35,6 +36,9 @@ export function toPreview(db: DatabaseSync, found: RequestWithStatus, content: R
     }),
   };
 }
+
+/** Those of the request, and what is found now. Also shown in a chat. */
+export const allWarnings = (db: DatabaseSync, content: RequestContent, source: SourceMessage | null): Warning[] => mergeWarnings(content.content.warnings, currentWarnings(db, content, source));
 
 function currentWarnings(db: DatabaseSync, request: RequestContent, source: SourceMessage | null) {
   if (request.action !== 'send' && request.action !== 'forward') return source ? actionWarnings(request.action, source) : [];

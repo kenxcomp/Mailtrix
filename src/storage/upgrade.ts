@@ -76,7 +76,17 @@ function apply(db: DatabaseSync, migrations: readonly Migration[], supported: nu
         attempt(() => writeBackup(upgrade.home, version), 'the backup before the database upgrade failed; nothing was changed');
         upgrade.reach('upgrade.backup_written');
       }
-      for (const migration of pending) attempt(() => run(db, migration), `database migration ${migration.version} failed and was rolled back`);
+      const seen: { migration: Migration; before: string }[] = [];
+      for (const migration of pending) {
+        attempt(() => {
+          if (migration.check) seen.push({ migration, before: migration.check(db) });
+          run(db, migration);
+        }, `database migration ${migration.version} failed and was rolled back`);
+      }
+      // After the last one, because a later migration could undo what an earlier one kept.
+      for (const { migration, before } of seen) {
+        attempt(() => { if (migration.check!(db) !== before) throw new Error('changed'); }, `the check of database migration ${migration.version} failed; everything was rolled back`);
+      }
       upgrade?.reach('upgrade.before_commit');
       return true;
     });
