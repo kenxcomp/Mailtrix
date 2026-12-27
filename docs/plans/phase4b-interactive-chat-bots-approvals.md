@@ -122,7 +122,7 @@ Feishu WebSocket ────┘   (one transaction)   └─ model loop┘     
 
 ## 5. Data model (migration `0005`)
 
-`rebuildsTables: true`. Backup `mailtrix.v4.backup.db`, with the rules of P3 section 5. A migration can have a new optional check, called before it and again before the commit. This one runs `integrity_check` and compares the state of the chain (`coveredThrough`, `uncovered`, `brokenAt`): it must be the same after the rebuild. A chain that was broken before does not stop the upgrade, since nothing can repair it; `audit verify` still reports it. All indexes and triggers of version 4 exist afterwards with the same text, also `approval_requests_attachments` and the three triggers of other tables (section 3). No row of an existing table changes; ids, hashes of the log and `sqlite_sequence` stay.
+`rebuildsTables: true`. Backup `mailtrix.v4.backup.db`, with the rules of P3 section 5. A migration can have a new optional check, called before it and again before the commit. This one runs `integrity_check` and compares every row of the rebuilt tables and the state of the chain (`coveredThrough`, `uncovered`, `brokenAt`): they must be the same after the rebuild. A chain that was broken before does not stop the upgrade, since nothing can repair it; `audit verify` still reports it. All indexes and triggers of version 4 exist afterwards with the same text, also `approval_requests_attachments` and the three triggers of other tables (section 3). No row of an existing table changes; ids, hashes of the log and `sqlite_sequence` stay.
 
 **Rebuilt**
 - `audit_log`, `approval_requests`: actor `chat` in addition. The columns, their order and what is hashed do not change, so `audit verify` passes over the border.
@@ -390,7 +390,7 @@ The code is the authority; this lists where a name is and what the sections abov
 - **Columns beyond section 5:** `chat_bots.discover`, `denied_count`, `denied_logged_at`; `chat_conversations.chat_type`, `created_at`, and `handles_json` as `{"next": 1, "messages": {}}`; `chat_refused_senders.chat_type`; `chat_outbox.created_at`. `chat_bots.identity_sha256` is the SHA-256 of `telegram:<bot id>` or `feishu:<app id>`.
 - **The database raises the revision of a bot itself**, for each change of its users, chats, accounts, content level, `enabled` and `discover`. A bot that loses its last account with that account is disabled.
 - **Only a finished or ended confirmation can be deleted**, apart from the removal of its bot, account or conversation.
-- **An upgrade can have a check** (`Migration.check`): a digest of the rebuilt tables that must be equal before and after, inside the transaction. The backup of version 4 is named by the setting `upgradeBackupV4`.
+- **An upgrade can have a check** (`Migration.check`): the state of the pages, a digest of every row of the rebuilt tables and the state of the chain must be equal directly before and after it, inside the transaction. The backup of version 4 is named by the setting `upgradeBackupV4`.
 - **Fakes:** `FakeTelegram`, `FakeFeishu` with its `sockets`, `ScriptedModel`, `WebSocketServer`, `createPhase4Home`, and a frame codec for tests that shares no code with the one of the program. Their own tests are `FIXTURE-25` to `FIXTURE-30`.
 
 ## 9. Acceptance tests

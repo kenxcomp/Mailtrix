@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { verifyChain } from '../audit.ts';
 import { up as writes } from './0003_writes_approvals_kenotex.ts';
@@ -35,15 +36,18 @@ const OPERATION = `id, account_id, kind, approval_id, rule_id, rule_authorizatio
 const AUDIT = 'id, at, actor, event, account_id, detail_json, message_id, approval_id, outcome, hash';
 
 /**
- * What must be the same before and after: whether every page and index is sound, and how far the chain of the log holds. A
- * chain that was broken before does not stop the upgrade, because nothing can repair it.
+ * What must be the same before and after: whether every page and index is sound, every row of the rebuilt tables, and how
+ * far the chain of the log holds. A chain that was broken before does not stop the upgrade, because nothing can repair it.
  */
 export function check(db: DatabaseSync): string {
   const problems = db.prepare('PRAGMA integrity_check').all().map((row) => String(row['integrity_check']));
   if (problems.length !== 1 || problems[0] !== 'ok') throw new Error('the database is damaged');
-  // Before migration 3 the log has no hashes.
-  const hashed = db.prepare("SELECT 1 FROM pragma_table_info('audit_log') WHERE name = 'hash'").get() !== undefined;
-  return JSON.stringify(hashed ? verifyChain(db) : null);
+  const rows = createHash('sha256');
+  for (const [table, columns] of [['approval_requests', REQUEST], ['operations', OPERATION], ['audit_log', AUDIT]] as const) {
+    rows.update(`${table}\n`);
+    for (const row of db.prepare(`SELECT ${columns} FROM ${table} ORDER BY id`).iterate()) rows.update(`${JSON.stringify(Object.values(row))}\n`);
+  }
+  return JSON.stringify([rows.digest('hex'), verifyChain(db)]);
 }
 
 /**
