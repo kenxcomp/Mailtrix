@@ -68,7 +68,7 @@ export function startApproved(db: DatabaseSync, op: NewOperation & { approvalId:
   return getOperation(db, id)!;
 }
 
-type OperationEvent = 'operation.queued' | 'operation.started' | 'operation.finished' | 'operation.refused';
+type OperationEvent = 'operation.queued' | 'operation.prepared' | 'operation.started' | 'operation.finished' | 'operation.refused';
 
 export function audit(db: DatabaseSync, actor: AuditActor, event: OperationEvent, op: Operation, now: number, outcome: string | null, detail: AuditDetail = {}): void {
   writeAudit(db, {

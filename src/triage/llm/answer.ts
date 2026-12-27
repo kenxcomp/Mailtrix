@@ -15,6 +15,10 @@ export const ANSWER_JSON_SCHEMA = {
   },
 } as const;
 
+const { required, properties } = ANSWER_JSON_SCHEMA;
+/** The same with `notify`, for a question that holds the user's instructions. */
+export const INSTRUCTED_ANSWER_JSON_SCHEMA = { ...ANSWER_JSON_SCHEMA, required: [...required, 'notify'], properties: { ...properties, notify: { type: 'boolean' } } } as const;
+
 /** Exactly one JSON object with exactly the agreed fields. Nothing is repaired or guessed. */
 export function parseJson<T>(schema: z.ZodType<T>, text: string): T {
   let value: unknown;

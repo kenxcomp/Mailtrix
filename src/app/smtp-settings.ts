@@ -18,7 +18,7 @@ export async function setSmtp(context: ServiceContext, id: string, settings: Smt
   const seen = required(getAccount(db, id), 'account');
   if (seen.provider !== 'imap') throw new MailtrixError('invalid_input', 'only an IMAP account has SMTP settings; this provider sends the mail itself');
   const smtp = validSmtp(withPreset(settings, seen));
-  const connection = await openSmtp(smtp, await credentials.get(seen.credentialRef), AbortSignal.timeout(TIMEOUT_MS), timings);
+  const { connection } = await openSmtp(smtp, await credentials.get(seen.credentialRef), AbortSignal.timeout(TIMEOUT_MS), timings);
   connection.quit();
   await immediateWithRetry(db, () => {
     if (getAccount(db, id)?.generation !== seen.generation) throw new MailtrixError('conflict', 'the account changed while its mail server was being checked');

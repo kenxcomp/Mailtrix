@@ -40,7 +40,7 @@ function currentWarnings(db: DatabaseSync, request: RequestContent, source: Sour
   if (request.action !== 'send' && request.action !== 'forward') return source ? actionWarnings(request.action, source) : [];
   const { content, recipients } = request;
   return messageWarnings({
-    kind: content.draft_kind, from: content.from, recipients, text: content.text, engine: content.engine, author: content.author, source,
+    kind: content.draft_kind, from: content.from, recipients, text: content.text, html: content.html ?? null, attachments: content.attachments ?? [], engine: content.engine, author: content.author, source,
     intent: getDraft(db, content.draft_id)?.intent ?? null,
   });
 }

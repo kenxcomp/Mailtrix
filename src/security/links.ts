@@ -28,18 +28,18 @@ export function linkSignals(link: ParsedLink): SignalCode[] {
   if (url ? url.username !== '' || url.password !== '' : /^https?:[\\/]*[^\\/?#]*@/i.test(href)) codes.push('link_credentials');
   if (isHomograph(host)) codes.push('link_homograph');
   const target = registrableDomain(host) ?? host;
-  if (visibleDomains(link.text).some((domain) => domain !== target)) codes.push('link_mismatch');
+  if (shownHosts(link.text).some((shown) => (registrableDomain(shown) ?? shown) !== target)) codes.push('link_mismatch');
   return codes;
 }
 
-/** Registrable domains that the link text shows to the reader. */
-function visibleDomains(text: string): string[] {
+/** Hosts that a text shows to the reader. */
+export function shownHosts(text: string): string[] {
   const found: string[] = [];
   for (const raw of text.normalize('NFKC').replaceAll('。', '.').split(/[\s<>()[\]{}"'“”‘’，、；|]+/u)) {
     const token = raw.replace(/^[^\p{L}\p{N}]+|[.,;:!?…]+$/gu, '');
     if (/^https?:\/\//i.test(token)) {
       const host = URL.parse(token)?.hostname;
-      if (host) found.push(registrableDomain(host) ?? host);
+      if (host) found.push(host);
       continue;
     }
     // An address such as help@example.com names a mailbox, not a destination.
@@ -52,7 +52,7 @@ function visibleDomains(text: string): string[] {
     // Without a path or `www.`, only a real ending tells a domain from a file name or a missing space.
     const bare = host.length === token.length && !/^www\./i.test(host);
     if (bare && (FILE_LIKE.has(ending) || !(info.isIcann || info.isPrivate || RESERVED.has(ending)))) continue;
-    found.push(info.domain);
+    found.push(ascii);
   }
   return found;
 }

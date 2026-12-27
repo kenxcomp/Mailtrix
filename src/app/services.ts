@@ -17,6 +17,7 @@ import { draftService } from './draft-service.ts';
 import { createHttpTransport } from './http.ts';
 import type { HubServices } from './hub-services.ts';
 import { instructionService } from './instruction-service.ts';
+import { ensureInstructions } from './instruction-state.ts';
 import { kenotexService } from './kenotex-service.ts';
 import { llmService } from './llm-service.ts';
 import type { OAuthLogin } from './login.ts';
@@ -181,6 +182,12 @@ export interface Services extends WriteServices, HubServices {
 export function createServices(deps: ServiceDeps): Services {
   const home = prepareHome(deps.home);
   const db = openDatabase(home, 'readwrite');
+  try {
+    ensureInstructions(db, home, 'cli', () => deps.clock.now().getTime());
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   const logger = deps.logger ?? silentLogger;
   const { clock, credentials, checkpoint } = deps;
   const http = deps.http ?? createHttpTransport();

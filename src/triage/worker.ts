@@ -1,10 +1,12 @@
 import { LIMITS } from '../domain/contracts/limits.ts';
 import type { ModelAnswer } from '../domain/contracts/schemas.ts';
-import { ANSWER_JSON_SCHEMA, parseAnswer } from './llm/answer.ts';
+import { ANSWER_JSON_SCHEMA, INSTRUCTED_ANSWER_JSON_SCHEMA, parseAnswer } from './llm/answer.ts';
+import { hasInstructions } from './llm/instructions.ts';
 import { decide } from './rule-engine.ts';
 import type { Owner, Question, TriageCheckpoint, TriageJob, TriageStore } from './ports.ts';
 import { buildPrompt } from './prompt.ts';
 import type { LlmRunner, RunResult } from './runner.ts';
+import { hidesAlert } from './suppression.ts';
 
 export interface TriageDeps { store: TriageStore; runner: LlmRunner; checkpoint: (name: TriageCheckpoint) => Promise<void> }
 
@@ -21,7 +23,7 @@ export async function triagePending({ store, runner, checkpoint }: TriageDeps, o
       const result = await judge(runner, owner, job, signal);
       await checkpoint('triage.before_commit');
       await store.commit(owner, job.messageId, result.answer ? result.profileId : null,
-        (rules) => decide(job.subject, rules, result.answer, result.answer ? null : result.reason));
+        (rules) => ({ ...decide(job.subject, rules, result.answer, result.answer ? null : result.reason), hidden: hidesAlert(job.subject, rules, result.answer, result.answer?.instructed ?? false) }));
     } catch (error) {
       // The first error is the one that matters. When returning the job fails too, the next start recovers it.
       await store.release(owner, job.messageId, signal.aborted).catch(() => {});
@@ -32,17 +34,20 @@ export async function triagePending({ store, runner, checkpoint }: TriageDeps, o
   }
 }
 
+/** `instructed`: the user's standing instructions were in the question. */
+type Judgement = ModelAnswer & { instructed: boolean };
+
 /** Old mail costs no model, and neither does one that ended the process several times. */
-async function judge(runner: LlmRunner, owner: Owner, job: TriageJob, signal: AbortSignal): Promise<RunResult<ModelAnswer>> {
+async function judge(runner: LlmRunner, owner: Owner, job: TriageJob, signal: AbortSignal): Promise<RunResult<Judgement>> {
   const skipped = job.origin === 'backfill' ? 'backfill' : job.unfinishedStarts >= LIMITS.triageMaxStarts ? 'repeated_crash' : null;
   return skipped ? { answer: null, reason: runner.hasModel(owner) ? skipped : null } : runner.ask(owner, triageQuestion(job), signal);
 }
 
-const triageQuestion = ({ messageId, mail }: TriageJob): Question<ModelAnswer> => ({
-  purpose: 'triage', messageId, schema: ANSWER_JSON_SCHEMA,
-  prompt: (content, { preferences }) => buildPrompt(mail, preferences, content === 'full'),
-  parse(text, clean) {
+const triageQuestion = ({ messageId, mail }: TriageJob): Question<Judgement> => ({
+  purpose: 'triage', messageId, schema: ({ instructions }) => (hasInstructions(instructions) ? INSTRUCTED_ANSWER_JSON_SCHEMA : ANSWER_JSON_SCHEMA),
+  prompt: (content, state) => buildPrompt(mail, state, content === 'full'),
+  parse(text, clean, { instructions }) {
     const answer = parseAnswer(text);
-    return { ...answer, summary: clean(answer.summary, LIMITS.modelSummaryMaxChars), reason: clean(answer.reason, LIMITS.modelReasonMaxChars) };
+    return { ...answer, instructed: hasInstructions(instructions), summary: clean(answer.summary, LIMITS.modelSummaryMaxChars), reason: clean(answer.reason, LIMITS.modelReasonMaxChars) };
   },
 });

@@ -14,6 +14,7 @@ export function readSource(db: DatabaseSync, id: number): SourceMessage | null {
     to: strings(row['to_json']), cc: strings(row['cc_json']), subject: String(row['subject']), sentAt: row['sent_at'] as number | null, receivedAt: Number(row['received_at']),
     bodyText: String(row['body_text']), bodyMain: String(row['body_main']),
     attachments: db.prepare('SELECT filename FROM attachments WHERE message_id = ? ORDER BY position').all(id).map((r) => String(r['filename'] ?? '')),
+    attachmentsCut: row['parse_status'] !== 'ok' && !String(row['content_key']).startsWith('full:'),
     messageIdHeader: row['message_id_header'] as string | null, references: row['references_json'] === null ? null : strings(row['references_json']),
     providerThread: row['provider_thread_id'] as string | null, security: readSignals(String(row['security_json'])),
   };
@@ -33,4 +34,13 @@ export function messagePlaces(db: DatabaseSync, id: number): MessagePlace[] {
 /** Whether Gmail said that the message is in the inbox when it was last asked. False also if that is not known. */
 export function wasInInbox(db: DatabaseSync, accountId: string, remoteId: string): boolean {
   return db.prepare('SELECT 1 FROM mailboxes b JOIN remote_items i ON i.epoch_id = b.current_epoch_id WHERE b.account_id = ? AND i.remote_id = ? AND i.in_inbox = 1 LIMIT 1').get(accountId, remoteId) !== undefined;
+}
+
+/** An attachment as it was found when the message was stored. */
+export interface StoredPart { filename: string | null; mimeType: string | null }
+export function storedParts(db: DatabaseSync, id: number): { size: number; parts: StoredPart[] } {
+  return {
+    size: Number(db.prepare('SELECT size FROM messages WHERE id = ?').get(id)?.['size'] ?? 0),
+    parts: db.prepare('SELECT filename, mime_type FROM attachments WHERE message_id = ? ORDER BY position').all(id).map((row) => ({ filename: row['filename'] as string | null, mimeType: row['mime_type'] as string | null })),
+  };
 }

@@ -51,27 +51,22 @@ export class SmtpConnection {
 
   async command(line: string): Promise<Reply> { return this.write(`${line}\r\n`, this.#idleMs); }
 
-  /** Sends bytes and waits for the answer to them. */
-  async write(bytes: string | Buffer, waitMs: number): Promise<Reply> {
+  /** Sends bytes and waits for the answer to them. The time for the answer starts when the bytes have left, for which there are `leaveMs`. */
+  async write(bytes: string | Buffer, waitMs: number, leaveMs = waitMs): Promise<Reply> {
     this.assertQuiet();
-    this.#socket.write(bytes);
+    let left = false;
+    this.#socket.write(bytes, () => { left = true; this.#wake(); });
+    // A server can refuse a long text before it has all of it.
+    await this.#until(leaveMs, () => (left || this.#buffer.includes('\n') ? true : null));
     return this.read(waitMs);
   }
 
-  async read(waitMs: number): Promise<Reply> {
-    let late = false;
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      for (;;) {
-        const reply = this.#take();
-        if (reply) return reply;
-        if (this.#failure) throw this.#failure;
-        if (late) throw new MailtrixError('timeout', 'the mail server did not answer in time');
-        if (this.#buffer.length > REPLY_MAX_BYTES) throw unexpected();
-        timer ??= setTimeout(() => { late = true; this.#wake(); }, waitMs);
-        await new Promise<void>((resolve) => { this.#wake = resolve; });
-      }
-    } finally { clearTimeout(timer); }
+  read(waitMs: number): Promise<Reply> {
+    return this.#until(waitMs, () => {
+      const reply = this.#take();
+      if (!reply && this.#buffer.length > REPLY_MAX_BYTES) throw unexpected();
+      return reply;
+    });
   }
 
   /** Says goodbye without waiting for it. The result is known, so nothing here can fail. */
@@ -102,13 +97,21 @@ export class SmtpConnection {
 
   async #ready(event: 'connect' | 'secureConnect', waitMs: number): Promise<void> {
     let ready = false;
-    let late = false;
     this.#socket.once(event, () => { ready = true; this.#wake(); });
-    const timer = setTimeout(() => { late = true; this.#wake(); }, waitMs);
+    await this.#until(waitMs, () => (ready ? true : null));
+  }
+
+  /** What `take` finds. Looks again whenever something has happened on the connection. */
+  async #until<T>(waitMs: number, take: () => T | null): Promise<T> {
+    let late = false;
+    let timer: NodeJS.Timeout | undefined;
     try {
-      while (!ready) {
+      for (;;) {
+        const found = take();
+        if (found !== null) return found;
         if (this.#failure) throw this.#failure;
         if (late) throw new MailtrixError('timeout', 'the mail server did not answer in time');
+        timer ??= setTimeout(() => { late = true; this.#wake(); }, waitMs);
         await new Promise<void>((resolve) => { this.#wake = resolve; });
       }
     } finally { clearTimeout(timer); }

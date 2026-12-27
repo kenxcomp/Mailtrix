@@ -1,38 +1,31 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { NotifierChannel } from '../domain/ports.ts';
-import type { ChannelConfig, NotificationPayload } from '../domain/types.ts';
-import { NATIVE_CHANNEL_ID } from '../domain/contracts/settings.ts';
-import { formatNotification, type ClaimedNotice } from './format.ts';
+import type { NotificationPayload } from '../domain/types.ts';
+import type { Claimed, DeliveryPoint, NativeStore } from './delivery.ts';
 
 const RETRY_DELAY_MS = 200;
 
-export interface Owner { id: string; generation: string }
-export interface ClaimStore {
-  /** Checks the next due row of the channel against the current state and takes or suppresses it. Null when none is due. */
-  claim(owner: Owner, channelId: string): Promise<{ kind: 'claimed'; notification: ClaimedNotice; channel: ChannelConfig } | { kind: 'suppressed' } | null>;
-  markSent(owner: Owner, id: number): Promise<void>;
-}
-export interface NativeStore extends ClaimStore {
-  /** Attempts made so far, or null when no attempt is left. */
-  markFailed(owner: Owner, id: number): Promise<number | null>;
-}
-export type NotifyCheckpoint = 'notify.claimed' | 'notify.delivered' | 'notify.suppressed';
+export interface DispatchDeps<C extends Claimed> { store: NativeStore<C>; channel: NotifierChannel; timeoutMs: number; checkpoint: (point: DeliveryPoint) => Promise<void> }
 
-export interface DispatchDeps { store: NativeStore; channel: NotifierChannel; timeoutMs: number; checkpoint: (name: NotifyCheckpoint) => Promise<void> }
-
-/** Shows everything that is due for one account on this computer, one after the other. `signal` interrupts, `stop` ends it before the next one. */
-export async function deliverDue({ store, channel, timeoutMs, checkpoint }: DispatchDeps, owner: Owner, signal: AbortSignal, stop: AbortSignal = signal): Promise<void> {
+/** Shows everything that is due on this computer, one after the other. `signal` interrupts, `stop` ends it before the next one. */
+export async function deliverDue<C extends Claimed>({ store, channel, timeoutMs, checkpoint }: DispatchDeps<C>, signal: AbortSignal, stop: AbortSignal = signal): Promise<void> {
   while (!signal.aborted && !stop.aborted) {
-    const claim = await store.claim(owner, NATIVE_CHANNEL_ID);
+    const claim = await store.claim();
     if (!claim) return;
-    if (claim.kind === 'suppressed') { await checkpoint('notify.suppressed'); continue; }
-    await checkpoint('notify.claimed');
-    const outcome = await deliver(channel, formatNotification(claim.notification, claim.channel.content), timeoutMs, signal);
+    if (claim.kind === 'suppressed') { await checkpoint('suppressed'); continue; }
+    const { id, payload } = claim;
+    await checkpoint('claimed');
+    if (store.authorize) {
+      await checkpoint('before_authorize');
+      if (!(await store.authorize(claim))) continue;
+      await checkpoint('after_authorize');
+    }
+    const outcome = await deliver(channel, payload, timeoutMs, signal);
     // Stopped in the middle: the row stays `sending`, and the next start decides like after a crash.
     if (outcome === 'stopped') return;
-    await checkpoint('notify.delivered');
-    if (outcome !== 'failed') { await store.markSent(owner, claim.notification.id); continue; }
-    const attempts = await store.markFailed(owner, claim.notification.id);
+    await checkpoint('delivered');
+    if (outcome !== 'failed') { await store.markSent(id); continue; }
+    const attempts = await store.markFailed(id);
     if (attempts !== null) await delay(RETRY_DELAY_MS * attempts, undefined, { signal }).catch(() => { /* The loop condition ends it. */ });
   }
 }

@@ -25,7 +25,7 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
 };
 
 export const WRITE_TOOL_DESCRIPTIONS: Record<WriteToolName, string> = {
-  create_draft: 'Creates a draft in Mailtrix. Nothing is sent. Give either body, the finished text, or intent, notes that are written out later: the draft is generating until then. A forward may have neither. message_id is the message to answer or forward. to and cc take the place of the recipients of an answer; cc alone is added to them. save_to provider also stores it among the drafts of the mail provider.',
+  create_draft: 'Creates a draft in Mailtrix. Nothing is sent. Give either body, the finished text, or intent, notes that are written out later: the draft is generating until then. A forward may have neither. message_id is the message to answer or forward. to and cc take the place of the recipients of an answer; cc alone is added to them. save_to provider also stores it among the drafts of the mail provider. body_format markdown sends the text as HTML and as plain text; without it, the text is sent as it is. attach_original is only for a forward: all, or the places of attachments in the original as get_thread lists them, counted from 1. Mailtrix fetches them later, and the draft can be sent when attachments_state is ready.',
   get_draft: 'Returns one draft with its complete text as it would be sent, and what the user should be careful about.',
   list_drafts: 'Lists drafts, newest first, without discarded ones.',
   send_draft: 'Asks the user to approve sending a draft as it is now. Returns the id of the request. A later change of the draft does not change the request.',

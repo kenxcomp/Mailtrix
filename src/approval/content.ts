@@ -1,10 +1,12 @@
 import { z } from 'zod';
 import { parseAddress } from '../compose/address.ts';
+import { isCleanDocument, plainOf } from '../compose/html.ts';
 import { cleanLine, cleanText } from '../compose/text.ts';
 import type { ApprovalColumns } from '../domain/contracts/canonical.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
 import { APPROVAL_CONTENT_SCHEMAS, recipientSchema, type MessageContent, type Recipient } from '../domain/contracts/write-schemas.ts';
 import type { ApprovalAction } from '../domain/contracts/writes.ts';
+import { areCleanAttachments } from './attachments.ts';
 import { payloadHash } from './hash.ts';
 
 export type ContentOf<A extends ApprovalAction> = z.output<(typeof APPROVAL_CONTENT_SCHEMAS)[A]>;
@@ -46,7 +48,13 @@ const MESSAGE_ID = /^<[\x21-\x3b\x3d\x3f-\x7e]+>$/;
 export function isCleanMessage(content: MessageContent, subject: string | null, recipients: readonly Recipient[]): boolean {
   const addresses = [content.from, ...recipients.map(({ address }) => address)];
   return subject !== null && cleanLine(subject) === subject && cleanText(content.text) === content.text && Buffer.byteLength(content.text) <= LIMITS.draftBodyMaxBytes
+    && hasCleanBody(content) && areCleanAttachments(content.attachments ?? [], content.draft_kind === 'forward')
     && recipients.length >= 1 && recipients.length <= LIMITS.recipientsMax && recipients.some(({ field }) => field === 'to')
     && addresses.every((address) => parseAddress(address) === address)
     && [content.message_id, ...content.references, ...(content.in_reply_to === null ? [] : [content.in_reply_to])].every((id) => MESSAGE_ID.test(id));
+}
+
+/** What was shown as text is what a reader of the HTML part sees too. */
+function hasCleanBody({ body_format = 'plain', html = null, text }: MessageContent): boolean {
+  return body_format === 'plain' ? html === null : html !== null && isCleanDocument(html) && plainOf(html) === text;
 }

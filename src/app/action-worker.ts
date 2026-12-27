@@ -32,7 +32,7 @@ const ASK_WITHIN_MS = 24 * 60 * 60 * 1000;
 const MAY_PASS: ReadonlySet<string> = new Set(['auth_failed', 'credential_missing', 'conflict']);
 
 export interface ActionContext {
-  db: DatabaseSync; writer: Writer; clock: Clock; random: () => number; vitals: Vitals; writers: MailWriterFactory; kenotex: KenotexItems; runner: LlmRunner;
+  home: string; db: DatabaseSync; writer: Writer; clock: Clock; random: () => number; vitals: Vitals; writers: MailWriterFactory; kenotex: KenotexItems; runner: LlmRunner;
   actionTimings: { operationMs: number; quarantineMs: number };
   reach: (name: EngineCheckpoint, accountId: string) => Promise<void>;
 }
@@ -60,7 +60,7 @@ export class ActionWorker {
 
   /** Works off what is due. True if the mailbox is not as the last sync saw it: something was changed there, or a message was not where it should be. */
   async run(signal: AbortSignal, stop: AbortSignal): Promise<boolean> {
-    const { db, clock, vitals, writers, kenotex, reach, actionTimings } = this.#context;
+    const { home, db, clock, vitals, writers, kenotex, reach, actionTimings } = this.#context;
     let changed = false;
     while (!signal.aborted && !stop.aborted && hasOpenOperations(db, this.#owner.id, this.#now())) {
       const next = await this.#claim();
@@ -68,7 +68,7 @@ export class ActionWorker {
       if (!next) { if (await this.#proposeNext(signal)) continue; else break; }
       const { op } = next.claimed;
       const { state, outcome } = await execute({
-        db, actor: 'daemon', now: () => clock.now().getTime(), writers, kenotex, assertAlive: vitals.assertAlive, checkpoint: (name) => reach(name, this.#owner.id),
+        home, db, actor: 'daemon', now: () => clock.now().getTime(), writers, kenotex, assertAlive: vitals.assertAlive, checkpoint: (name) => reach(name, this.#owner.id),
         timeoutMs: isRuleQuarantine(op) ? actionTimings.quarantineMs : actionTimings.operationMs, retryAt: (error, attempts) => this.#retryAt(op, error, attempts),
       }, next.claimed, next.work, this.#account, next.settings, signal);
       if (!isItem(op) && (state === 'done' || outcome === 'gone')) changed = true;

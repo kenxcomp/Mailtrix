@@ -48,11 +48,15 @@ export function fileRequest(requester: Requester, about: { accountId: string; ac
   }
 }
 
+/** What the content of a message means that was stored before it could have these fields. */
+const BEFORE_ATTACHMENTS = { body_format: 'plain', html: null, attachments: [] };
+
 function store({ db, now, actor }: Requester, { account, action, source, recipients, subject, content, sameAs, draft }: Wanted): Filed {
   const messageId = source?.id ?? null;
   const recipientsJson = JSON.stringify(recipients);
   for (const open of openRequests(db, account.id, action, messageId, now)) {
-    const stored = intactContent(open)?.content as (Record<string, unknown> & { warnings: Warning[] }) | undefined;
+    const intact = intactContent(open)?.content;
+    const stored = intact && { ...BEFORE_ATTACHMENTS, ...intact } as Record<string, unknown> & { warnings: Warning[] };
     const isSame = stored && open.recipients_json === recipientsJson && open.subject === subject && sameAs.every((key) => JSON.stringify(stored[key]) === JSON.stringify(content[key]));
     if (isSame) return { request: open, warnings: stored.warnings };
   }
@@ -131,6 +135,11 @@ export function validLabel(value: string, provider: AccountConfig['provider']): 
 export function assertReady({ state }: Pick<StoredDraft, 'state'>): void {
   if (state !== 'ready') throw new MailtrixError('conflict', state === 'generating' ? 'the draft is still being written' : 'the draft was discarded');
 }
+/** Before a draft leaves this computer: what was asked for is all there. */
+export function assertComplete({ attachmentsState }: Pick<StoredDraft, 'attachmentsState'>): void {
+  if (attachmentsState === 'wanted') throw new MailtrixError('conflict', 'the attachments of the original are still being fetched');
+  if (attachmentsState === 'failed') throw new MailtrixError('conflict', 'the attachments of the original could not be fetched; try "mailtrix draft attach-original"');
+}
 
 /** Send a finished draft, or forward it if it is a forward. */
 export function requestSending(requester: Requester, draft: StoredDraft): Filed {
@@ -138,13 +147,14 @@ export function requestSending(requester: Requester, draft: StoredDraft): Filed 
   const action = draft.kind === 'forward' ? 'forward' : 'send';
   return fileRequest(requester, { accountId: draft.accountId, action, messageId: draft.messageId }, () => {
     assertReady(draft);
+    assertComplete(draft);
     const account = required(getAccount(db, draft.accountId), 'account');
     const settings = readWriteSettings(db, account.id);
     assertPolicy(settings, action);
     const source = draft.messageId === null ? null : required(readSource(db, draft.messageId), 'message');
     const { content, recipients, subject } = outgoingMessage(draft, account, source, sentCopyOf(account, settings), { id: randomUUID(), now });
-    const warnings = messageWarnings({ kind: draft.kind, from: content.from, recipients, text: content.text, engine: draft.engine, author: draft.createdBy, source, intent: draft.intent });
-    return { account, action, source, recipients, subject, sameAs: ['draft_id', 'draft_revision', 'from', 'text', 'sent_copy', 'sent_folder'], content: { ...content, warnings }, draft: draft.id };
+    const warnings = messageWarnings({ kind: draft.kind, from: content.from, recipients, text: content.text, html: content.html, attachments: content.attachments, engine: draft.engine, author: draft.createdBy, source, intent: draft.intent });
+    return { account, action, source, recipients, subject, sameAs: ['draft_id', 'draft_revision', 'from', 'text', 'body_format', 'html', 'attachments', 'sent_copy', 'sent_folder'], content: { ...content, warnings }, draft: draft.id };
   });
 }
 

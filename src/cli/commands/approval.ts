@@ -1,10 +1,10 @@
 import { CODE_QUESTION } from '../../approval/preview.ts';
 import { toApprovalRow } from '../../app/read/write-rows.ts';
 import type { OperationResult } from '../../app/write-services.ts';
-import { wrapUntrusted } from '../../content/boundary.ts';
+import { sanitize, wrapUntrusted } from '../../content/boundary.ts';
 import { EXIT_CODES, type ErrorCode } from '../../domain/contracts/enums.ts';
 import type { CliResultOf } from '../../domain/contracts/write-schemas.ts';
-import { MailtrixError, notImplemented } from '../../domain/errors.ts';
+import { MailtrixError } from '../../domain/errors.ts';
 import { given } from '../args.ts';
 import type { Command } from '../context.ts';
 import { approvalsText, auditText, resultText, UNCLEAR_ADVICE, verifiedText } from '../format-writes.ts';
@@ -26,9 +26,13 @@ export const approvalCommands: Record<string, Command> = {
   'approval show': {
     positionals: ['<id>'], options: { html: { type: 'boolean' } },
     async run(context, args) {
-      if (args.flag('html')) notImplemented('approval show --html');
       const preview = await context.withServices((services) => services.approvals.show(args.positional(0)));
       const result: CliResultOf<'approval show'> = { ...toApprovalRow(preview), payload_sha256: preview.payloadSha256, preview: wrapUntrusted(preview.text) };
+      if (args.flag('html')) {
+        // Nothing is lost by it: a request with a character that this removes cannot be approved.
+        context.print({ ...result, html: preview.html === null ? null : wrapUntrusted(preview.html) } satisfies CliResultOf<'approval show'>, preview.html === null ? 'This request has no HTML part.' : sanitize(preview.html).trimEnd());
+        return;
+      }
       context.print(result, fitToWidth(preview.text, process.stdout.columns));
     },
   },
@@ -36,9 +40,13 @@ export const approvalCommands: Record<string, Command> = {
     positionals: ['<id>'],
     async run(context, args) {
       const id = args.positional(0);
-      // The preview goes where the question goes, so nobody can answer without having been shown it.
-      const result = await context.withServices((services) => services.approvals.approve(id, (preview) => askAtTerminal(`${preview.text}\n\n${CODE_QUESTION}`)));
-      if (result.state !== 'done') throw failure(result);
+      let mayLeaveDraft = false;
+      const result = await context.withServices((services) => services.approvals.approve(id, (preview) => {
+        mayLeaveDraft = (preview.action === 'send' || preview.action === 'forward') && services.accounts.list().find((account) => account.id === preview.accountId)?.provider === 'outlook';
+        // The preview goes where the question goes, so nobody can answer without having been shown it.
+        return askAtTerminal(`${preview.text}\n\n${CODE_QUESTION}`);
+      }));
+      if (result.state !== 'done') throw failure(result, mayLeaveDraft);
       const answer: CliResultOf<'approval approve'> = { ok: true, id, outcome: result.outcome, refused_recipients: result.refusedRecipients.map(wrapUntrusted), sent_copy: result.sentCopy };
       context.print(answer, resultText(result));
     },
@@ -61,9 +69,10 @@ export const approvalCommands: Record<string, Command> = {
   },
 };
 
-function failure({ outcome }: OperationResult): MailtrixError {
+/** `mayLeaveDraft`: Outlook takes a large message as a draft first, and one that Mailtrix must not or cannot delete stays (plan 4A, section 6.9). */
+function failure({ outcome }: OperationResult, mayLeaveDraft: boolean): MailtrixError {
   if (outcome === 'unknown') return new MailtrixError('outcome_unknown', `it is not known whether this was done. ${UNCLEAR_ADVICE}`);
   if (outcome === 'partial') return new MailtrixError('outcome_unknown', `only a part of this was done. ${UNCLEAR_ADVICE}`);
   if (outcome === 'gone') return new MailtrixError('not_found', 'the message is not there any more, or has changed; nothing was done');
-  return new MailtrixError((outcome.startsWith('failed:') ? outcome.slice('failed:'.length) : 'protocol_error') as ErrorCode, 'this was approved but could not be done, and nothing was changed. A new try needs a new request');
+  return new MailtrixError((outcome.startsWith('failed:') ? outcome.slice('failed:'.length) : 'protocol_error') as ErrorCode, `this was approved but could not be done, and ${mayLeaveDraft ? 'nothing was sent. Look into Drafts: an unfinished copy of a large message can be there' : 'nothing was changed'}. A new try needs a new request`);
 }

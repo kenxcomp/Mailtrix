@@ -19,10 +19,11 @@ import { runSyncCycle, type CycleResult } from '../sync/cycle.ts';
 import { runFeedCycle } from '../sync/feed/cycle.ts';
 import { newFeedMemory } from '../sync/feed/ports.ts';
 import type { SyncCheckpoint } from '../sync/ports.ts';
-import type { TriageStore } from '../triage/ports.ts';
-import type { LlmRunner } from '../triage/runner.ts';
+import type { Question, TriageStore } from '../triage/ports.ts';
+import type { LlmRunner, RunResult } from '../triage/runner.ts';
 import { triagePending } from '../triage/worker.ts';
 import { ActionWorker, type ActionContext } from './action-worker.ts';
+import { AttachmentWorker, type AttachmentContext } from './attachment-worker.ts';
 import type { ChannelDelivery } from './channel-worker.ts';
 import type { EngineCheckpoint } from './engine.ts';
 import { DraftWorker } from './draft-worker.ts';
@@ -32,7 +33,7 @@ import { RecordedLoginFailure, type TokenSource } from './token-source.ts';
 import type { Vitals } from './vitals.ts';
 
 /** Shared by all workers. Holds no queue, slot or connection, so accounts cannot wait for each other here. */
-export interface WorkerContext extends ActionContext {
+export interface WorkerContext extends ActionContext, AttachmentContext {
   db: DatabaseSync; writer: Writer; mail: MailStore; triage: TriageStore; channels: ChannelDelivery;
   provider: MailProviderAdapter; feeds: Record<OAuthProviderKind, FeedProvider>; tokens: TokenSource; analyzer: SecurityAnalyzer; credentials: CredentialStore;
   runner: LlmRunner; clock: Clock; logger: Logger; random: () => number; vitals: Vitals;
@@ -61,8 +62,12 @@ export class AccountWorker {
   #nextPollAt = 0;
   /** A sync was asked for since the last one began. One that was running already may have missed the reason, so another follows it. */
   #syncAgain = false;
+  /** Syncs are numbered from 1. */
+  #begun = 0;
+  #succeededSync = 0;
   #takenOver: Promise<void> | null = null;
   readonly #drafts: DraftWorker;
+  readonly #attachments: AttachmentWorker;
   readonly #actions: ActionWorker;
   readonly #notices: NoticeSearch;
 
@@ -74,6 +79,7 @@ export class AccountWorker {
     this.#signal = AbortSignal.any([this.#disposed.signal, context.vitals.abort]);
     this.stopping = AbortSignal.any([this.#disposed.signal, context.vitals.stop]);
     this.#drafts = new DraftWorker(context, account);
+    this.#attachments = new AttachmentWorker(context, account);
     this.#actions = new ActionWorker(context, account, () => this.#running !== null);
     this.#notices = new NoticeSearch(context.db, context.writer, this.owner, () => context.clock.now().getTime());
   }
@@ -84,6 +90,12 @@ export class AccountWorker {
     if (needsUser(status.state)) return null;
     const now = this.#context.clock.now().getTime();
     return status.nextAttemptAt === null ? dueTime(this.#nextPollAt, now, now + this.#account.pollSeconds * 1000) : dueTime(status.nextAttemptAt, now);
+  }
+
+  /** Whether a sync has to wait for the user, a backoff or the server. */
+  isHeldBack(now: number): boolean {
+    const { state, nextAttemptAt } = getStatus(this.#context.db, this.owner.id);
+    return needsUser(state) || (nextAttemptAt !== null && dueTime(nextAttemptAt, now) > now);
   }
 
   /** The report of an account whose server asked to wait and is not to be reached before that time, or null. */
@@ -108,9 +120,11 @@ export class AccountWorker {
     }, this.owner, this.#signal, this.stopping);
   }
 
-  /** Writes the drafts that wait for their text, and queues the saves they asked for. */
+  /** Completes the drafts that wait for their text or for attachments of their original, and queues the saves they asked for. */
   async write(): Promise<void> {
-    if (await this.#drafts.run(this.#signal, this.stopping)) this.onFollowup('act');
+    await this.#drafts.write(this.#signal, this.stopping);
+    await this.#attachments.run(this.#signal, this.stopping);
+    if (await this.#drafts.save(this.#signal)) this.onFollowup('act');
   }
 
   /** Carries out the operations that wait. What they changed is seen by the next sync, which is due at once. */
@@ -124,8 +138,23 @@ export class AccountWorker {
 
   #askForSync(): void { this.#nextPollAt = 0; this.#syncAgain = true; }
 
+  /** Makes the next sync due now, whatever the poll interval. A backoff stays. The answer tells whether a sync that began afterwards has succeeded. */
+  requestSync(): () => boolean {
+    this.#askForSync();
+    this.onFollowup('sync');
+    const before = this.#begun;
+    return () => this.#succeededSync > before;
+  }
+
+  /** Asks the model of this account, under its rules, limits and pauses. */
+  ask<T>(question: Question<T>): Promise<RunResult<T>> { return this.#context.runner.ask(this.owner, question, this.#signal); }
+
   /** When time alone, without a change in the database, gives `write`, `act` or `searchNotices` something to do, or null. */
-  nextDue(work: 'write' | 'act' | 'search'): number | null { return { write: this.#drafts, act: this.#actions, search: this.#notices }[work].nextDue(); }
+  nextDue(work: 'write' | 'act' | 'search'): number | null {
+    if (work !== 'write') return { act: this.#actions, search: this.#notices }[work].nextDue();
+    const due = Math.min(this.#drafts.nextDue() ?? Infinity, this.#attachments.nextDue() ?? Infinity);
+    return due === Infinity ? null : due;
+  }
 
   /** Looks for events that the user should hear about. */
   async searchNotices(): Promise<void> {
@@ -187,6 +216,7 @@ export class AccountWorker {
     if (needsUser(state)) return report(state as ErrorCode);
 
     this.#syncAgain = false;
+    const number = this.#begun += 1;
     const started = clock.now().getTime();
     const measured = performance.now();
     this.#cycle = new AbortController();
@@ -203,6 +233,7 @@ export class AccountWorker {
         more = result.more;
         if (!more) await this.#succeeded();
       }
+      this.#succeededSync = number;
       this.#nextPollAt = this.#syncAgain ? 0 : started + this.#account.pollSeconds * 1000;
       if (progress.stored > 0) logger.log('info', 'sync.stored', { accountId, count: progress.stored, durationMs: Math.round(performance.now() - measured) });
       return report(null);

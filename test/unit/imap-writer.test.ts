@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import type { MailtrixError } from '../../src/domain/errors.ts';
-import type { MailWriter, MessageDispatch } from '../../src/domain/ports.ts';
+import type { MailWriter, MessageDispatch, OutgoingMessage } from '../../src/domain/ports.ts';
 import { Secret } from '../../src/domain/secret.ts';
 import type { ImapAccountConfig } from '../../src/domain/types.ts';
 import { createImapMailWriter } from '../../src/providers/imap/mail-writer.ts';
@@ -123,4 +123,15 @@ test('a draft is appended once with its flag, and the name of a folder may need 
   assert.deepEqual([await save('Nowhere'), await save(null)], ['mailbox_missing', 'mailbox_missing']);
   f.server.fault = ({ name }) => (name === 'APPEND' ? { kind: 'drop' } : undefined);
   assert.equal(await save('Work'), 'outcome_unknown');
+});
+
+test('a message is stored only if it is within the limit that the server names', async (t) => {
+  const f = await mailbox(t);
+  const save = (bytes: number) => f.run((w, d) => w.saveDraft({ folder: 'Work', mime: Buffer.alloc(bytes, 'x') } as unknown as OutgoingMessage, d));
+  f.server.appendLimit = 100;
+  assert.equal(await save(100), undefined);
+  assert.deepEqual([await save(101), f.dispatched(), f.changes()], ['message_too_large', 0, []]);
+  f.server.appendLimit = null;
+  f.server.fault = ({ name }) => (name === 'APPEND' ? { kind: 'reply', tagged: 'NO [TOOBIG] no' } : undefined);
+  assert.equal(await save(101), 'message_too_large');
 });

@@ -24,7 +24,8 @@ const WORK: Work = { kind: 'archive', target: TARGET };
 const NOW = Date.UTC(2026, 5, 15);
 
 function setup(t: TestContext) {
-  const db = openDatabase(prepareHome(join(tempDir(t), 'home')), 'readwrite');
+  const home = prepareHome(join(tempDir(t), 'home'));
+  const db = openDatabase(home, 'readwrite');
   t.after(() => db.close());
   db.exec("INSERT INTO credential_refs (ref, kind, state, updated_at) VALUES ('ref', 'imap', 'active', 0)");
   insertAccount(db, {
@@ -54,7 +55,7 @@ function setup(t: TestContext) {
   /** `archive` of a writer that changes something after each dispatch. */
   const run = ({ op, sha }: { op: Operation; sha: string | null }, archive: (dispatch: Dispatch, change: () => void, signal: AbortSignal) => Promise<'done' | 'already_done' | 'gone'>, more: Partial<ExecutorDeps> = {}) => {
     const deps: ExecutorDeps = {
-      db, actor: op.approvalId === null ? 'daemon' : 'cli', now: () => clock.now, checkpoint: async () => {}, timeoutMs: 60_000, kenotex: { create: async () => {} },
+      home, db, actor: op.approvalId === null ? 'daemon' : 'cli', now: () => clock.now, checkpoint: async () => {}, timeoutMs: 60_000, kenotex: { create: async () => {} },
       writers: { connect: (_account, _settings, signal) => ({ archive: (_target: unknown, dispatch: Dispatch) => archive(dispatch, () => { changes += 1; }, signal), close: async () => {} }) as unknown as MailWriter }, ...more,
     };
     return execute(deps, { op: { ...op, claim: op.claim! }, generation: 'g1', kenotexRevision: null, payloadSha256: sha }, WORK, getAccount(db, 'a')!, readWriteSettings(db, 'a'));

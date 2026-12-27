@@ -1,27 +1,31 @@
 import { domainOf, hostOf, sameAddress } from '../compose/address.ts';
-import { linksIn } from '../compose/links.ts';
+import { attachmentWarnings } from '../compose/attachment-warnings.ts';
+import { omittedNames } from '../compose/body.ts';
+import { linksIn, misleadingLinks } from '../compose/links.ts';
 import { answerRecipients } from '../compose/recipients.ts';
 import type { SourceMessage } from '../compose/source.ts';
-import type { Recipient, Warning } from '../domain/contracts/write-schemas.ts';
+import type { AttachedFile, Recipient, Warning } from '../domain/contracts/write-schemas.ts';
 import { SHARED_MAIL_DOMAINS, WARNING_CODES, type ApprovalAction, type DraftEngine, type DraftKind, type DraftOrigin, type WarningCode } from '../domain/contracts/writes.ts';
 import { isHomograph } from '../security/links.ts';
 
 /** More than these would push everything else off the screen. The text itself is shown in full. */
-const SHOWN_LINKS = 20;
+const SHOWN = 20;
+const shortList = (values: string[]): string[] => (values.length > SHOWN ? [...values.slice(0, SHOWN), `and ${values.length - SHOWN} more`] : values);
 
 export interface MessageFacts {
   kind: DraftKind;
   /** The account's own address. */
   from: string;
   recipients: readonly Recipient[];
-  /** The finished text. */
-  text: string;
+  /** The finished text, which for Markdown is the plain part of `html`. */
+  text: string; html: string | null;
+  attachments: readonly AttachedFile[];
   engine: DraftEngine | null; author: DraftOrigin; source: SourceMessage | null;
   /** The notes behind the text, if any are known. */
   intent: string | null;
 }
 
-/** Plan 3, section 6.4. The same function at the request and at the approval, from what is stored. */
+/** Plan 3, section 6.4, and plan 4A, sections 6.7 and 6.8. The same function at the request and at the approval, from what is stored. */
 export function messageWarnings(facts: MessageFacts): Warning[] {
   const { kind, from, recipients, source, engine, author } = facts;
   const answers = kind === 'reply' || kind === 'reply_all';
@@ -42,7 +46,9 @@ export function messageWarnings(facts: MessageFacts): Warning[] {
     const skipped = answers ? skippedOf(kind, source, from, recipients) : 0;
     add('address_skipped', skipped > 0, [String(skipped)]);
     add('risky_source', source.security.level !== 'none');
-    add('attachments_omitted', kind === 'forward' && source.attachments.length > 0);
+    const omitted = kind === 'forward' ? omittedNames(source, facts.attachments) : [];
+    // Names tell something only if others of the original are included.
+    add('attachments_omitted', omitted.length > 0, omitted.length < source.attachments.length ? shortList(omitted) : []);
   }
   addresses('new_recipient', ({ origin }) => origin === 'agent' || origin === 'rule' || (origin === 'user' && answers));
   addresses('external_domain', ({ address }) => !isSender(address) && !sameAddress(address, from)
@@ -52,7 +58,10 @@ export function messageWarnings(facts: MessageFacts): Warning[] {
   add('model_text', engine === 'llm');
   add('raw_notes', engine === 'template');
   const links = author === 'mcp' || engine === 'llm' ? newLinks(facts) : [];
-  add('new_links', links.length > 0, links.length > SHOWN_LINKS ? [...links.slice(0, SHOWN_LINKS), `and ${links.length - SHOWN_LINKS} more`] : links);
+  add('new_links', links.length > 0, shortList(links));
+  const misleading = facts.html === null ? [] : misleadingLinks(facts.html);
+  add('misleading_link', misleading.length > 0, shortList(misleading));
+  for (const { code, values } of attachmentWarnings(facts.attachments)) add(code, true, values);
   return inOrder(found);
 }
 

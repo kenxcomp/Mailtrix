@@ -6,6 +6,7 @@ import type { RemoteTarget } from '../../domain/contracts/write-schemas.ts';
 import {
   atom, closeConnection, command, CommandRefused, isSameMailbox, literal, mailboxName, uidSet, type ImapConnection, type ImapFlow, type ImapResponse,
 } from './client.ts';
+import { transferTime } from '../transfer-time.ts';
 import { toSafeError } from './errors.ts';
 
 type ImapTarget = Extract<RemoteTarget, { provider: 'imap' }>;
@@ -20,10 +21,12 @@ const DELETED = '\\Deleted';
  * erase what other clients have marked.
  */
 export class ImapWriter {
-  readonly #open: () => Promise<ImapConnection>;
+  /** `idleMs`: how long the server may be silent, if that is not the usual time. */
+  readonly #open: (idleMs?: number) => Promise<ImapConnection>;
+  readonly #baseMs: number | undefined;
   readonly #connections: ImapConnection[] = [];
 
-  constructor(open: () => Promise<ImapConnection>) { this.#open = open; }
+  constructor(open: (idleMs?: number) => Promise<ImapConnection>, baseMs?: number) { this.#open = open; this.#baseMs = baseMs; }
 
   label(target: ImapTarget, label: string, dispatch: Dispatch): Promise<ActionResult> {
     if (!KEYWORD.test(label)) throw new MailtrixError('invalid_input', 'a label has 1 to 64 letters, digits, "_", "-" or "."');
@@ -81,7 +84,9 @@ export class ImapWriter {
   /** Stores the message once. The folder is never created. */
   async append(folder: string | null, message: Uint8Array, flag: '\\Draft' | '\\Seen', dispatch: Dispatch): Promise<void> {
     if (folder === null) throw new MailtrixError('mailbox_missing', 'the folder for this message is not known');
-    const { client } = await this.#connect();
+    const { client } = await this.#connect(transferTime(message.length, this.#baseMs));
+    const limit = client.capabilities.get('APPENDLIMIT');
+    if (typeof limit === 'number' && message.length > limit) throw tooLarge();
     await dispatch();
     await firstChange(() => command(client, 'APPEND', [mailboxName(client, folder), [atom(flag)], literal(message)]));
   }
@@ -90,8 +95,8 @@ export class ImapWriter {
     await Promise.all(this.#connections.splice(0).map(({ client }) => closeConnection(client)));
   }
 
-  async #connect(): Promise<ImapConnection> {
-    const connection = await this.#open();
+  async #connect(idleMs?: number): Promise<ImapConnection> {
+    const connection = await this.#open(idleMs);
     this.#connections.push(connection);
     return connection;
   }
@@ -167,8 +172,11 @@ async function laterChange<T>(send: () => Promise<T>): Promise<T> {
   try { return await send(); } catch { throw unclear(); }
 }
 
+const tooLarge = () => new MailtrixError('message_too_large', 'the message is larger than the server allows');
+
 function refusal({ code }: CommandRefused): MailtrixError {
   if (code === 'TRYCREATE' || code === 'NONEXISTENT') return new MailtrixError('mailbox_missing', 'the server does not have this mailbox');
   if (code === 'THROTTLED' || code === 'LIMIT') return new MailtrixError('rate_limited', 'the server asks to wait');
+  if (code === 'TOOBIG') return tooLarge();
   return new MailtrixError('protocol_error', 'the server refused the change');
 }

@@ -1,4 +1,7 @@
 import { parse } from 'tldts';
+import { shownHosts } from '../security/links.ts';
+import { domainOf, sameAddress } from './address.ts';
+import { documentLinks } from './html.ts';
 
 const SEPARATORS = /[\s<>()[\]{}"'“”‘’，、；|│]+/u;
 /** Any address with a scheme, not only of the web. */
@@ -18,4 +21,20 @@ export function linksIn(text: string): string[] {
     if (host.length < token.length || /^www\./i.test(host) ? domain !== null : isIcann === true || isPrivate === true) found.add(token);
   }
   return [...found];
+}
+
+/** Links of an HTML part whose text names another place than the one that they open, as `text (address)`. */
+export const misleadingLinks = (html: string): string[] =>
+  [...new Set(documentLinks(html).filter(({ text, href }) => (href.startsWith('mailto:') ? misleadsAboutAddress(text, href.slice('mailto:'.length)) : misleadsAboutHost(text, href))).map(({ text, href }) => `${text} (${href})`))];
+
+const ADDRESS = /[^\s<>()[\]{}"'“”‘’，、；;:,|]+@[\p{L}\p{N}](?:[\p{L}\p{N}.-]*[\p{L}\p{N}])?/gu;
+const addressesIn = (text: string): string[] => (text.normalize('NFKC').match(ADDRESS) ?? []);
+const bareHost = (host: string): string => host.toLowerCase().replace(/^www\./, '');
+
+function misleadsAboutHost(text: string, href: string): boolean {
+  const target = bareHost(URL.parse(href)?.hostname ?? '');
+  return shownHosts(text).some((host) => bareHost(host) !== target) || addressesIn(text).some((address) => domainOf(address) !== domainOf(`@${target}`));
+}
+function misleadsAboutAddress(text: string, target: string): boolean {
+  return addressesIn(text).some((address) => !sameAddress(address, target)) || shownHosts(text).some((host) => domainOf(`@${host}`) !== domainOf(target));
 }

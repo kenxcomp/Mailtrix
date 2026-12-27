@@ -5,6 +5,7 @@ import { createRedactor, type Redactor } from '../credentials/redactor.ts';
 import type { AccountCycleReport, EngineTimings } from '../domain/types.ts';
 import { GmailPacers } from '../providers/gmail/pacing.ts';
 import { createImapProvider } from '../providers/imap/provider.ts';
+import { systemZone } from '../schedule/zone.ts';
 import { createStaticSecurityAnalyzer } from '../security/analyzer.ts';
 import { listAccounts } from '../storage/accounts.ts';
 import { sweepBackup } from '../storage/backup.ts';
@@ -15,6 +16,8 @@ import { EgressStorage } from '../storage/egress.ts';
 import { MailStore } from '../storage/mail-store.ts';
 import { NotificationStorage } from '../storage/notification-claim.ts';
 import { recoverNotifications } from '../storage/notification-store.ts';
+import { recoverReports, ReportStorage } from '../storage/report-claim.ts';
+import { deleteOldRuns, takeBack } from '../storage/schedule-runs.ts';
 import { immediateWithRetry } from '../storage/transaction.ts';
 import { recoverJobs, TriageStorage } from '../storage/triage-store.ts';
 import { Writer } from '../storage/writer.ts';
@@ -22,16 +25,21 @@ import { createLlmClient } from '../triage/llm/clients.ts';
 import { applyRules } from '../triage/rule-engine.ts';
 import { LlmRunner } from '../triage/runner.ts';
 import { AccountWorker } from './account-worker.ts';
+import { cleanAttachments } from './attachment-cleanup.ts';
 import { createKenotexItems } from '../kenotex/client.ts';
 import { kenotexOptions } from './action-ports.ts';
 import { createChannelDelivery } from './channel-worker.ts';
 import { CredentialLifecycle } from './credential-lifecycle.ts';
 import { createFeedProviders, REQUEST_TIMEOUT_MS } from './feed-sessions.ts';
 import { createHttpTransport } from './http.ts';
+import { ensureInstructions, instructionsInForce } from './instruction-state.ts';
+import { createInstructionWatch } from './instruction-watch.ts';
 import { silentLogger } from './logger.ts';
 import { createMailWriters } from './mail-writers.ts';
 import { prepareHome } from './paths.ts';
 import { actOnMail } from './rule-actions.ts';
+import { createReportDelivery } from './report-worker.ts';
+import { ScheduleWorker } from './schedule-worker.ts';
 import { startScheduler } from './scheduler.ts';
 import type { OperationCheckpoint } from './services.ts';
 import { createTokenSource, type TokenCheckpoint } from './token-source.ts';
@@ -110,7 +118,9 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
   const timings = { ...LIMITS, ...deps.timings };
   const db = openDatabase(home, 'readwrite', undefined, { holdsDaemonLock: deps.holdsDaemonLock ?? false, now: () => clock.now() });
   try {
-    await immediateWithRetry(db, () => { recoverJobs(db); recoverNotifications(db); recoverDrafts(db); deleteOldDrafts(db, clock.now().getTime()); });
+    await immediateWithRetry(db, () => { recoverJobs(db); recoverNotifications(db); recoverReports(db); recoverDrafts(db); takeBack(db, clock.now().getTime()); deleteOldDrafts(db, clock.now().getTime()); deleteOldRuns(db, clock.now().getTime()); });
+    ensureInstructions(db, home, 'daemon', () => clock.now().getTime());
+    await cleanAttachments(db, home, () => clock.now().getTime());
     await new CredentialLifecycle({ home, db, clock, credentials, logger, actor: 'daemon' }).cleanupIfIdle();
   } catch (error) {
     db.close();
@@ -120,11 +130,11 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
   const vitals = new Vitals();
   const writer = new Writer(db, vitals.assertAlive);
   const now = () => clock.now();
-  const reach = async (name: EngineCheckpoint, accountId: string, channelId?: string): Promise<void> => {
+  const reach = async (name: EngineCheckpoint, accountId: string, channelId?: string, scheduleId?: string): Promise<void> => {
     vitals.assertAlive();
     if (!deps.checkpoint) return;
     try {
-      await deps.checkpoint(name, { accountId, ...(channelId === undefined ? {} : { channelId }) });
+      await deps.checkpoint(name, { accountId, ...(channelId === undefined ? {} : { channelId }), ...(scheduleId === undefined ? {} : { scheduleId }) });
     } catch (error) {
       vitals.kill(error);
     }
@@ -134,10 +144,12 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
   const notifications = new NotificationStorage(db, writer, now, (rules, subject, category) => applyRules(rules, subject, category).mute);
   const http = deps.http ?? createHttpTransport();
   const redactor = deps.redactor ?? createRedactor();
-  const channels = createChannelDelivery({
-    db, store: notifications, clock, http, credentials, redactor, notifier: deps.notifier, reach, timings: { nativeMs: timings.notifyTimeoutMs, outboundMs: timings.channelTimeoutMs },
-  });
-  const egress = new EgressStorage(db, writer, now, 'daemon');
+  const zone = deps.zone ?? systemZone;
+  const delivery = { db, clock, http, credentials, redactor, notifier: deps.notifier, reach, timings: { nativeMs: timings.notifyTimeoutMs, outboundMs: timings.channelTimeoutMs } };
+  const channels = createChannelDelivery({ ...delivery, store: notifications });
+  const reports = createReportDelivery({ ...delivery, store: new ReportStorage(db, writer, now), zone, vitals });
+  const egress = new EgressStorage(db, writer, now, 'daemon', () => instructionsInForce(db, home).text);
+  const recordInstructions = createInstructionWatch({ db, home, writer, now, logger });
   // The runner's checkpoints belong to the account whose job is running.
   const runnerFor = (accountId: string) => new LlmRunner({
     egress, credentials, createClient: createLlmClient, http, clock,
@@ -146,9 +158,9 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
   const tokens = createTokenSource({ home, db, clock, credentials, http, redactor, logger, actor: 'daemon', checkpoint: (name, accountId) => reach(name, accountId) });
   const pacers = new GmailPacers(clock);
   const shared = {
-    db, writer, mail: new MailStore(db, writer), triage, channels, provider: createImapProvider(deps.timings), tokens,
+    home, db, writer, mail: new MailStore(db, writer), triage, channels, provider: createImapProvider(deps.timings), tokens,
     feeds: createFeedProviders({ http, clock, timeoutMs: deps.timings?.socketIdleTimeoutMs ?? REQUEST_TIMEOUT_MS, pacers }), analyzer: deps.analyzer ?? createStaticSecurityAnalyzer(),
-    credentials, clock, logger, random: deps.random ?? Math.random, vitals, reach,
+    credentials, clock, logger, random: deps.random ?? Math.random, vitals, reach, originals: { clock, http, credentials, tokens, pacers, timings: deps.timings ?? {} },
     timings: { parseMs: timings.parseTimeoutMs, cycleMs: timings.cycleDeadlineMs },
     writers: createMailWriters({ credentials, tokens, http, clock, timings: deps.timings ?? {}, pacers }), kenotex: createKenotexItems(kenotexOptions({ kenotexDir: deps.kenotexDir ?? null, redactor, timings: deps.timings ?? {} })),
     actionTimings: { operationMs: timings.operationTimeoutMs, quarantineMs: timings.quarantineAttemptMs },
@@ -175,10 +187,13 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
     return [...workers.values()];
   };
 
-  const pass = async (worker: AccountWorker, force: boolean): Promise<AccountCycleReport | null> => {
+  const schedules = new ScheduleWorker({ db, writer, clock, zone, logger, vitals, workers: reload, reach });
+
+  /** `isWanted`: a report needs its mail, so the poll interval does not count. */
+  const pass = async (worker: AccountWorker, force: boolean, isWanted: boolean): Promise<AccountCycleReport | null> => {
     const due = worker.dueAt();
     // An account that needs the user is reported, not tried.
-    const report = force || due === null || due <= now().getTime() ? worker.heldBack() ?? await worker.sync() : null;
+    const report = force || (isWanted && !worker.isHeldBack(now().getTime())) || due === null || due <= now().getTime() ? worker.heldBack() ?? await worker.sync() : null;
     try {
       await worker.triage();
       await worker.write();
@@ -204,13 +219,22 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
   return {
     async runOnce({ force = false } = {}) {
       assertUsable();
-      const results = await Promise.race([track(Promise.allSettled(reload().map((worker) => pass(worker, force)))), vitals.death]);
-      return {
-        accounts: results.flatMap((result) => {
-          if (result.status === 'rejected') throw result.reason;
-          return result.value ? [result.value] : [];
-        }),
-      };
+      const began = now().getTime();
+      const guarded = (name: string, work: () => Promise<void>) => Promise.race([track(work()), vitals.death]).catch((error: unknown) => {
+        vitals.assertAlive();
+        logger.log('error', `${name}.failed`, { code: error instanceof MailtrixError ? error.code : 'unknown' });
+      });
+      await guarded('instructions', recordInstructions);
+      await guarded('schedules', () => schedules.tick());
+      const wanted = schedules.included();
+      const results = await Promise.race([track(Promise.allSettled(reload().map((worker) => pass(worker, force, wanted.has(worker.owner.id))))), vitals.death]);
+      const accounts = results.flatMap((result) => {
+        if (result.status === 'rejected') throw result.reason;
+        return result.value ? [result.value] : [];
+      });
+      await guarded('schedules', () => schedules.workOff(began));
+      await Promise.all(channels.enabled().map((id) => guarded('reports', () => reports.deliver(id))));
+      return { accounts };
     },
     async start() {
       assertUsable();
@@ -218,10 +242,11 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
       started = true;
       startScheduler({
         clock, logger, vitals, reloadMs: timings.accountReloadMs, reload, track: (task) => { void track(task); },
-        channels, changed: watchChanges(db),
+        channels, schedules, reports, changed: watchChanges(db), recordInstructions,
         daily: async () => {
           sweepBackup(db, home, now());
-          await immediateWithRetry(db, () => { vitals.assertAlive(); deleteOldDrafts(db, now().getTime()); });
+          await immediateWithRetry(db, () => { vitals.assertAlive(); deleteOldDrafts(db, now().getTime()); deleteOldRuns(db, now().getTime()); });
+          await cleanAttachments(db, home, () => now().getTime(), vitals.assertAlive);
         },
       });
     },

@@ -34,7 +34,7 @@ function setup(t: TestContext) {
   startScheduler({
     // A clock that the user sets moves no timer.
     clock: { now: () => new Date(clock.now().getTime() + state.clockSet), sleep: (ms, signal) => clock.sleep(ms, signal) }, vitals, logger: { log: (_level, event) => { logged.push(event); } }, reloadMs: TICK, reload: () => { state.reload(); return [worker]; },
-    channels: { enabled: () => [], deliver: async () => {}, nextDue: () => null }, changed: watchChanges(db), daily: () => state.daily(), track: (task) => { tasks.push(task); },
+    channels: { enabled: () => [], deliver: async () => {}, nextDue: () => null }, schedules: { workOff: async () => {}, nextDue: () => null, progress: () => {}, onReport: () => {} }, reports: { deliver: async () => {}, nextDue: () => null }, changed: watchChanges(db), recordInstructions: async () => {}, daily: () => state.daily(), track: (task) => { tasks.push(task); },
   });
   /** What the worker was asked for during `ms`. */
   const during = async (ms: number) => { Object.assign(looks, { write: 0, act: 0, search: 0 }); await clock.advance(ms); return { ...looks }; };

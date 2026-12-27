@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { finishedBody } from '../compose/body.ts';
 import { outgoingMessage } from '../compose/outgoing.ts';
 import { DRAFT_JSON_SCHEMA, draftPrompt, type Notes } from '../compose/prompt.ts';
 import { cleanText } from '../compose/text.ts';
@@ -22,14 +23,16 @@ import { invalidOutput, parseJson } from '../triage/llm/answer.ts';
 import type { Question } from '../triage/ports.ts';
 import type { LlmRunner } from '../triage/runner.ts';
 import { draftsFolder, refusable } from './drafts.ts';
+import { assertComplete } from './requests.ts';
 import { required } from './service-context.ts';
 
 const question = (messageId: number | null, notes: Notes): Question<string> => ({
-  purpose: 'draft', messageId, schema: DRAFT_JSON_SCHEMA,
-  prompt: (content) => draftPrompt(notes, content),
+  purpose: 'draft', messageId, schema: () => DRAFT_JSON_SCHEMA,
+  prompt: (content, { instructions }) => draftPrompt(notes, content, instructions),
   parse(text, clean) {
     const body = cleanText(clean(parseJson(draftAnswerSchema, text).body, LIMITS.draftModelMaxChars));
     if (body.trim() === '') throw invalidOutput('the model wrote nothing');
+    try { finishedBody({ kind: 'new', text: body, includeQuote: false, bodyFormat: notes.bodyFormat, attachments: [] }, null); } catch { throw invalidOutput('the model wrote Markdown that cannot be used'); }
     return body;
   },
 });
@@ -45,6 +48,7 @@ const fallback = (intent: string, reason: NonNullable<WrittenText['fallbackReaso
 
 /** Queues the revision as it is. The operation holds its own copy. May throw a `Refusal`. */
 export function queueSave(db: DatabaseSync, actor: 'cli' | 'daemon', draft: StoredDraft, now: number): void {
+  assertComplete(draft);
   const account = required(getAccount(db, draft.accountId), 'account');
   const folder = draftsFolder(account, readWriteSettings(db, account.id));
   const key = dedupKey.save(draft.id, draft.revision);
@@ -71,8 +75,8 @@ export class DraftWorker {
     this.#owner = { id: account.id, generation: account.generation };
   }
 
-  /** True if an operation was queued. */
-  async run(signal: AbortSignal, stop: AbortSignal): Promise<boolean> {
+  /** Writes the texts that are missing. */
+  async write(signal: AbortSignal, stop: AbortSignal): Promise<void> {
     const { id } = this.#owner;
     if (!this.#recovered) {
       // What an earlier generation of this account had claimed. It can no longer store anything.
@@ -80,6 +84,11 @@ export class DraftWorker {
       this.#recovered = true;
     }
     while (!signal.aborted && !stop.aborted && nextUnwritten(this.#db, id, this.#now())) await this.#writeNext(signal);
+  }
+
+  /** Queues the saves of the drafts that are complete. True if there was one. */
+  async save(signal: AbortSignal): Promise<boolean> {
+    const { id } = this.#owner;
     if (signal.aborted || unsavedDrafts(this.#db, id).length === 0) return false;
     await this.#writer.run(this.#owner, () => { for (const draft of unsavedDrafts(this.#db, id)) this.#save(draft); });
     return true;
@@ -103,7 +112,7 @@ export class DraftWorker {
     if (!draft) return;
     try {
       const source = draft.messageId === null ? null : readSource(this.#db, draft.messageId);
-      const written = await writeOut(this.#runner, this.#owner, draft.messageId, { kind: draft.kind, author: draft.createdBy, intent: draft.intent!, source }, signal);
+      const written = await writeOut(this.#runner, this.#owner, draft.messageId, { kind: draft.kind, author: draft.createdBy, intent: draft.intent!, source, bodyFormat: draft.bodyFormat }, signal);
       await this.#writer.run(this.#owner, () => {
         endWorkOfWithdrawnRules(this.#db, 'daemon', this.#now(), { running: false });
         const current = getDraft(this.#db, draft.id);

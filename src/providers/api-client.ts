@@ -40,7 +40,7 @@ export class ApiRefusal extends MailtrixError {
   readonly status: number;
   readonly reason: string | null;
   constructor(status: number, reason: string | null) {
-    super('protocol_error', `the mail service refused a request with status ${status}`);
+    super(status === 413 ? 'message_too_large' : 'protocol_error', `the mail service refused a request with status ${status}`);
     this.status = status;
     this.reason = reason;
   }

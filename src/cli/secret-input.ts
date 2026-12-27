@@ -23,8 +23,11 @@ export async function confirm(question: string, yesOption: string): Promise<bool
   return /^y(es)?$/i.test((await ask(`${question} [y/N] `, { hidden: false, alternative: yesOption })).trim());
 }
 
-/** All of standard input without one line end. `what` names it in errors, which never repeat it. */
-export async function readStdin(what: string, maxBytes: number): Promise<string> {
+/** All of standard input without one line end. */
+export async function readStdin(what: string, maxBytes: number): Promise<string> { return (await readText(what, maxBytes)).replace(/\r?\n$/, ''); }
+
+/** All of standard input. `what` names it in errors, which never repeat it. */
+export async function readText(what: string, maxBytes: number): Promise<string> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of process.stdin as AsyncIterable<Buffer>) {
@@ -33,7 +36,7 @@ export async function readStdin(what: string, maxBytes: number): Promise<string>
     chunks.push(chunk);
   }
   try {
-    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks)).replace(/\r?\n$/, '');
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks));
   } catch {
     throw usage(`${what} is not valid UTF-8`);
   }

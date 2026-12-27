@@ -9,7 +9,7 @@ import { unreadableMessage, type ParsedMail } from './message.ts';
 import { scanMime } from './mime-structure.ts';
 import { stripQuotes } from './quotes.ts';
 
-const MAX_ATTACHMENTS = 200;
+export const MAX_ATTACHMENTS = 200;
 const MAX_FILENAME_CHARS = 1000;
 const OPTIONS = { skipHtmlToText: true, checksumAlgo: false } as unknown as ConstructorParameters<typeof MailParser>[0];
 
@@ -49,14 +49,19 @@ export async function parseBody(source: Buffer, complete: boolean, base: ParsedM
   };
 }
 
-interface Parts {
+export interface Parts {
   headers: Headers; lines: HeaderLines; text: string; html: string | null; attachments: ParsedAttachment[];
   attachmentsCut: boolean; failed: boolean;
+  /** Pieces of the attachments that `keep` asked for, by place. */
+  contents: Map<number, Buffer[]>;
 }
+/** Asked once for each attachment. The answer gets every piece and says whether to keep it; null for an attachment that nobody wants. */
+export type Keep = (position: number) => ((piece: Buffer) => boolean) | null;
 
-function readParts(source: Buffer): Promise<Parts> {
+export function readParts(source: Buffer, keep: Keep = () => null): Promise<Parts> {
   return new Promise((resolve) => {
-    const parts: Parts = { headers: new Map(), lines: [] as unknown as HeaderLines, text: '', html: null, attachments: [], attachmentsCut: false, failed: false };
+    const parts: Parts = { headers: new Map(), lines: [] as unknown as HeaderLines, text: '', html: null, attachments: [], attachmentsCut: false, failed: false, contents: new Map() };
+    let position = 0;
     const parser = new MailParser(OPTIONS);
     parser.on('headers', (headers) => { parts.headers = headers; });
     parser.on('headerLines', (lines) => { parts.lines = lines; });
@@ -69,11 +74,15 @@ function readParts(source: Buffer): Promise<Parts> {
       const attachment = readAttachment(data);
       if (parts.attachments.length < MAX_ATTACHMENTS) parts.attachments.push(attachment);
       else parts.attachmentsCut = true;
-      // The content is only counted, never kept.
+      // The content is only counted, except for the places that somebody asked for.
+      const wants = keep(position);
+      const pieces: Buffer[] = [];
+      if (wants) parts.contents.set(position, pieces);
+      position += 1;
       let size = 0;
       const release = () => data.release?.();
       const stream = data.content as NodeJS.ReadableStream;
-      stream.on('data', (chunk: Buffer) => { size += chunk.length; });
+      stream.on('data', (chunk: Buffer) => { size += chunk.length; if (wants?.(chunk)) pieces.push(chunk); });
       stream.on('error', () => { parts.failed = true; release(); });
       stream.on('end', () => { attachment.size = size; release(); });
     });

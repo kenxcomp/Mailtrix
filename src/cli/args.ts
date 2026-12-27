@@ -23,7 +23,7 @@ export class Args {
   readonly #values: Record<string, unknown>;
   readonly #positionals: string[];
 
-  /** `positionals` names what the command expects, in order. */
+  /** `positionals` names what the command expects, in order. The last one can be left out if it is `[in brackets]`, and be given several times if it ends in `...`. */
   constructor(argv: string[], options: Options, positionals: readonly string[] = []) {
     let parsed;
     try {
@@ -35,11 +35,14 @@ export class Args {
     }
     this.#values = parsed.values;
     this.#positionals = parsed.positionals;
-    if (this.#positionals.length < positionals.length) throw usage(`missing argument: ${positionals[this.#positionals.length]}`);
-    if (this.#positionals.length > positionals.length) throw usage('too many arguments');
+    const missing = positionals[this.#positionals.length];
+    if (missing !== undefined && !missing.startsWith('[')) throw usage(`missing argument: ${missing}`);
+    if (this.#positionals.length > positionals.length && !positionals.at(-1)?.endsWith('...')) throw usage('too many arguments');
   }
 
   positional(index: number): string { return this.#positionals[index]!; }
+  /** The ones from `index` on, possibly none. */
+  rest(index: number): string[] { return this.#positionals.slice(index); }
   has(name: string): boolean { return this.#values[name] !== undefined; }
   flag(name: string): boolean { return this.#values[name] === true; }
   text(name: string): string | undefined { return this.#values[name] as string | undefined; }

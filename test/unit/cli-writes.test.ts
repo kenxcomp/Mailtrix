@@ -105,6 +105,27 @@ test('a mail is sent only after its code was typed at a terminal that showed the
   assert.deepEqual([broken.code, broken.json().ok], [1, false]);
 });
 
+test('a rich mail with a file goes from the command line to the server as it was shown', { skip: NOT_MACOS }, async (t) => {
+  const f = await setup(t);
+  await f.ok(['account', 'set-smtp', 'work', '--host', f.smtp.host, '--port', String(f.smtp.port), '--trust-cert', f.pem]);
+  await f.raise('gated_send');
+  const path = join(dirname(f.env.MAILTRIX_HOME), 'plan.txt');
+  writeFileSync(path, 'the plan');
+  const created = (await f.ok(['draft', 'create', '--account', 'work', '--kind', 'new', '--to', 'bob@corp.test', '--subject', 'Plan', '--format', 'markdown', '--body-stdin', '--attach', path, '--json'], 'It is **here**.\n')).json();
+  const { id } = (await f.ok(['draft', 'send', created.id, '--json'])).json();
+  const shown = CLI_RESULT_SCHEMAS['approval show'].parse((await f.ok(['approval', 'show', id, '--html', '--json'])).json());
+  assert.match(shown.html!, /&lt;strong&gt;here&lt;\/strong&gt;/);
+  assert.equal(CLI_RESULT_SCHEMAS['approval show'].parse((await f.ok(['approval', 'show', id, '--json'])).json()).html, undefined);
+  const html = (await f.ok(['approval', 'show', id, '--html'])).stdout;
+  assert.match(html, /^<!DOCTYPE html>[^]*<strong>here<\/strong>[^]*<\/html>\n$/);
+  const asked = f.terminal(['approval', 'approve', id]);
+  await asked.waitFor(/plan\.txt[^]*to stop: /);
+  asked.type(`${shown.payload_sha256.slice(0, LIMITS.approvalCodeChars)}\r`);
+  assert.equal(await asked.exit, 0, asked.output());
+  const sent = f.smtp.deliveries[0]!.data.toString();
+  for (const part of [html.replaceAll('\n', '\r\n'), 'the plan']) assert.ok(sent.replaceAll('\r\n', '').includes(Buffer.from(part).toString('base64')), part);
+});
+
 test('requests about mail, errors of an approved one and the lines of doctor', { skip: NOT_MACOS }, async (t) => {
   const f = await setup(t);
   await f.receive({ subject: 'One' });
