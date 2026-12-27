@@ -1,6 +1,6 @@
 # Mailtrix
 
-Mailtrix is a local-first email agent for macOS. A background daemon syncs your IMAP, Gmail and Outlook accounts into a local SQLite database, sorts new mail with rules and, if you allow it, a language model, and notifies you about what matters: on your Mac and, if you set it up, through a webhook, Telegram or Feishu/Lark. An MCP server lets local AI agents list, search and read that mail.
+Mailtrix is a local-first email agent for macOS. A background daemon syncs your IMAP, Gmail and Outlook accounts into a local SQLite database, sorts new mail with rules and, if you allow it, a language model, and notifies you about what matters: on your Mac and, if you set it up, through a webhook, Telegram or Feishu/Lark. It follows [standing instructions](#standing-instructions) that you write in plain language, and can send you [reports on a schedule](#scheduled-reports). An MCP server lets local AI agents list, search and read that mail.
 
 **It changes nothing in your mailbox until you allow it.** Every account starts read-only. You can then [allow more, account by account](#let-mailtrix-write): drafts, labels, archiving and quarantine, and sending. An agent or a rule can prepare a mail, but nothing is sent, forwarded or deleted until you have read it and approved it in a terminal.
 
@@ -24,13 +24,13 @@ npm link            # puts `mailtrix` on PATH
 2. Install and build the new version.
 3. Run `mailtrix sync --once`, which upgrades the database, then `mailtrix doctor` and `mailtrix daemon install`.
 
-Before the upgrade, Mailtrix writes a copy of the old database to the data folder: `mailtrix.v2.backup.db`, or `mailtrix.v1.backup.db` if you come from the first version. It is deleted after 14 days, or as soon as you remove an account that it contains. After the upgrade every account is read-only, as before.
+Before the upgrade, Mailtrix writes a copy of the old database to the data folder: `mailtrix.v3.backup.db`, or `mailtrix.v2.backup.db` or `mailtrix.v1.backup.db` if you come from an older version. It is deleted after 14 days, or as soon as you remove an account that it contains. Write policies, rules, waiting requests and channels stay as they are. If you come from version 1 or 2, every account is read-only, as before.
 
 To go back within that time:
 
-1. Set every account to `read_only` with `account set-write-policy`. If you come from the first version, also remove the Gmail and Outlook accounts and the channels, so that their secrets leave the Keychain.
+1. If you come from version 1 or 2, set every account to `read_only` with `account set-write-policy`. If you come from the first version, also remove the Gmail and Outlook accounts and the channels, so that their secrets leave the Keychain.
 2. Stop everything that uses Mailtrix, as in step 1 above.
-3. Move `mailtrix.db`, `mailtrix.db-wal` and `mailtrix.db-shm` together to another folder, and rename the backup to `mailtrix.db`. The moved files contain mail, and the only record of your drafts and approvals; delete them when you no longer need them.
+3. Move `mailtrix.db`, `mailtrix.db-wal` and `mailtrix.db-shm` together to another folder, and rename the backup to `mailtrix.db`. The moved files contain mail, and the only record of drafts, approvals and schedules since the upgrade; delete them when you no longer need them. Delete the folder `attachments` too: it holds plain files, and the earlier version does not use it. It ignores `MAILTRIX.md`.
 4. Install the earlier version. Run `account reauth` for every Gmail and Outlook account. A password or model key that you changed after the upgrade has to be entered again.
 
 Mail that was sent, moved or deleted stays so.
@@ -157,6 +157,25 @@ All given fields have to match. Action fields: `category`, `severity`, `mute`, `
 
 Without a model, bulk mail is `low`, mail addressed directly to you is `important`, and the rest is `normal`.
 
+### Standing instructions
+
+`MAILTRIX.md` in the [data folder](#where-data-is-stored) holds what you want in plain language: what matters, what is worth a notification, and the style and language of texts. Mailtrix creates it with examples inside comments, which change nothing. Edit the file with any editor, or with these commands:
+
+```sh
+mailtrix instructions edit                          # opens $VISUAL or $EDITOR
+mailtrix instructions show
+mailtrix instructions set-stdin < instructions.md
+mailtrix instructions history                       # the newest 50 versions
+mailtrix instructions rollback 3
+```
+
+For example: "Do not notify me about successful builds and backups, only about failures." The mail is still stored and listed as unread; only the notification is left out.
+
+- The instructions go into the questions for sorting mail, for drafts and for reports, so they need a [language model](#use-a-language-model-optional). A change works from the next question on.
+- They never hide a notification for mail with a security warning, or for mail that a rule of yours makes `important` or `urgent`. To be certain about a sender, use a rule.
+- **Write no secrets into the file.** Each account's model gets the text whenever it gets a question, also a cloud model.
+- The file can have 16 KiB. If it is missing, too large or not readable, the last good version stays in force, and `mailtrix doctor` says why. To have no instructions, empty the file.
+
 ### Digest sections
 
 `mailtrix digest` shows the newsletters and mailing lists of a day. You can sort them into sections, by hand or with a rule:
@@ -170,6 +189,33 @@ mailtrix digest --section news
 ```
 
 An assignment by hand wins over rules. Otherwise the newest mail of a subscription decides.
+
+## Scheduled reports
+
+```sh
+mailtrix schedule add --id morning --kind briefing --cron "0 8 * * 1-5"
+mailtrix schedule add --id open --kind followups --cron "0 16 * * *" --unanswered-days 3
+mailtrix schedule add --id invoices --kind custom --cron "0 9 1 * *" --prompt "List invoices with amount and due date." --account work --channel phone
+mailtrix schedule run morning --preview     # shows the report and delivers nothing
+mailtrix schedule show morning              # next times, and the last report
+```
+
+| Kind | Content |
+| --- | --- |
+| `briefing` | New mail since the last report, the most important first, without bulk mail |
+| `followups` | Important mail of the last 8 days that is still unread, and conversations that wait for your answer |
+| `digest` | Newsletters and mailing lists by section, and counts of other mail |
+| `custom` | New mail, treated as your `--prompt` says |
+
+- `--cron` has the usual five fields, or `@hourly`, `@daily`, `@weekly` or `@monthly`. Two times must be at least 15 minutes apart. The time zone is that of your Mac, unless you give one with `--timezone`.
+- **After sleep, a schedule runs once,** for the newest time that it missed, unless that is more than 12 hours ago. With `--catch-up skip` it waits for the next time. The daemon has to run.
+- A report covers all accounts unless you name some with `--account`. It goes to your Mac unless you name channels with `--channel`. Each channel gets only the accounts it covers, and as much as its [content level](#notify-other-places-optional) allows; your Mac shows one line.
+- Each account's part is written by the model of that account under its privacy policy, and counts towards its daily limit. Without a model the part is a list.
+- A part names at most 50 mails and counts the rest.
+- Without news there is no report. `--always` sends a short one anyway.
+- "Waits for your answer" means that Mailtrix has seen none. It knows the answers that it sent itself and mail from your address in the mailboxes it syncs. Add your Sent folder with `--mailbox` to make this exact.
+
+`schedule run <id>` without `--preview` leaves the work to the daemon or the next `sync --once`. Such a report repeats what the last one may have shown and takes nothing from the next one.
 
 ## Notify other places (optional)
 
@@ -195,7 +241,7 @@ URLs, bot tokens and signing secrets are typed at a hidden prompt, or read from 
 - The channel `native` is your Mac. You can change and disable it, but not remove it.
 - A failed delivery is tried up to 3 times. `mailtrix doctor` shows how the last one of each channel ended.
 
-**Webhook.** Mailtrix sends a JSON `POST` with `version`, `id`, `kind`, `severity`, `account_id`, `account_label`, `title`, `body` and `created_at`. Any 2xx answer counts as success. A message may arrive twice with the same `id`. With a signing secret, `X-Mailtrix-Signature` is `v1=` and the hex HMAC-SHA256 of the `X-Mailtrix-Timestamp` header, a dot and the exact body.
+**Webhook.** Mailtrix sends a JSON `POST` with `version`, `id`, `kind`, `severity`, `account_id`, `account_label`, `title`, `body` and `created_at`. Any 2xx answer counts as success. A message may arrive twice with the same `id`. [Scheduled reports](#scheduled-reports) have `version` 2 and `kind` `report`, with `account_id` and `account_label` `null`; `body` has up to 8,000 characters. Notifications about mail keep `version` 1. Before you name a webhook in a schedule, make sure that its receiver accepts both. With a signing secret, `X-Mailtrix-Signature` is `v1=` and the hex HMAC-SHA256 of the `X-Mailtrix-Timestamp` header, a dot and the exact body.
 
 The URL must use `https` and lead to a public address. `--allow-local-network` lifts the address check for this one webhook and allows `http` on `127.0.0.1` and `[::1]`.
 
@@ -250,10 +296,25 @@ mailtrix draft send <draft id>          # asks for your approval, sends nothing 
 
 `--kind` is `reply`, `reply_all`, `forward` or `new`. With `--intent` you give notes, and the account's model writes them out, under the same privacy policy as for sorting mail. Without a model, or if it may not see the mail, your notes become the text. A model never chooses recipients or the subject.
 
-- Drafts are plain text without attachments. A forward contains the text of the original and names its attachments, but does not include them.
+- With `--format markdown` your text is sent as HTML together with a plain version of it. Headings, emphasis, lists, quotes, tables, code and links work. Raw HTML is shown as text, and an image becomes a link, so nothing is loaded when the mail is opened. A quoted or forwarded original stays plain text.
 - Invisible characters are removed, so emoji that are joined from several can fall apart.
 - A draft is deleted 30 days after its last change.
 - **A draft in your provider's Drafts folder is no longer under Mailtrix' control.** It looks like one of your own and shows none of the warnings below. Read it before you send it from another mail program.
+
+#### Attachments
+
+```sh
+mailtrix draft create --account work --kind new --to bob@example.com --subject "Offer" --format markdown --attach offer.pdf --body-stdin < offer.md
+mailtrix draft create --account work --kind forward --message 42 --to bob@example.com --attach-original all
+mailtrix draft attach <draft id> second.pdf
+mailtrix draft detach <draft id> 1
+```
+
+- Mailtrix copies a file when you attach it. Later changes to your file do not change the draft.
+- A forward names the attachments of the original, but includes only those that you ask for: `all`, or their numbers, such as `1,3`. They are fetched from your provider.
+- A message can have 25 files with 20 MiB in total. Many servers accept less.
+- The copies are plain files in the [data folder](#where-data-is-stored), readable only by your user. They are deleted after no draft and no request needs them any more.
+- **Outlook:** a message above about 2 MiB is first built as a draft in your mailbox and then sent. If that is interrupted, the draft can stay there. Look into Drafts after an error, and delete it yourself.
 
 ### Approve
 
@@ -265,7 +326,7 @@ mailtrix approval approve <id>
 mailtrix approval reject <id>
 ```
 
-`approve` shows the complete text, who chose each recipient, what will change and where, and warnings: for example a recipient that was not part of the conversation, a look-alike address, a `Reply-To` that differs from the sender, or links that a model added. You then type the 6-character code that is shown. It is the beginning of a hash of everything you saw, and the same content is checked again directly before it is sent. There is no option that skips this, and the code cannot come from a pipe.
+`approve` shows the complete text, the name, type, size and SHA-256 of each attachment, who chose each recipient, what will change and where, and warnings: for example a recipient that was not part of the conversation, a look-alike address, a `Reply-To` that differs from the sender, links that a model added or that show another address than they open, or a dangerous attachment. For a Markdown mail you see the plain version, which names every link target; `mailtrix approval show <id> --html` prints the HTML. You then type the 6-character code that is shown. It is the beginning of a hash of everything you saw, and the same content is checked again directly before it is sent. There is no option that skips this, and the code cannot come from a pipe.
 
 A request to send, forward or delete is valid for 24 hours, others for 7 days. If a request turns out differently from what you want, reject it and make a new one.
 
@@ -364,7 +425,7 @@ If the client does not find the command, use the full path that `which mailtrix`
 
 ### Let an agent prepare things
 
-With `["mcp", "--write-requests"]` the agent gets more tools: `create_draft`, `get_draft`, `list_drafts`, `send_draft`, `delete_email`, `apply_label`, `archive_email`, `quarantine_email`, `propose_kenotex_item` and `list_approvals`. They only store drafts and requests on your Mac. Nothing happens until you run `mailtrix approval approve`, and there is no tool for that, for rules or for policies. You get a notification when requests are waiting, at most every 10 minutes. The daemon has to run for drafts from notes and for saving them at your provider.
+With `["mcp", "--write-requests"]` the agent gets more tools: `create_draft`, `get_draft`, `list_drafts`, `send_draft`, `delete_email`, `apply_label`, `archive_email`, `quarantine_email`, `propose_kenotex_item` and `list_approvals`. They only store drafts and requests on your Mac. Nothing happens until you run `mailtrix approval approve`, and there is no tool for that, for rules or for policies. You get a notification when requests are waiting, at most every 10 minutes. The daemon has to run for drafts from notes, for the attachments of a forwarded mail, and for saving drafts at your provider. An agent can ask for attachments of the mail that it forwards, but can never attach a file from your Mac, and has no tool for instructions or schedules.
 
 - **Do not give the same agent an unrestricted shell.** A program that runs as you can imitate a terminal and type the code, or change the database. The approval protects you from hostile mail, from mistakes and from agents that are limited to these tools, not from a program with all your rights.
 - Notes that an agent writes for a draft can contain text from other mail, also of another account. A cloud model gets them only under `cloud_full`.
@@ -379,13 +440,14 @@ With `["mcp", "--write-requests"]` the agent gets more tools: `create_draft`, `g
 
 ## Security signals
 
-Mailtrix marks failed sender authentication, misleading or odd links, spoofed display names, dangerous or disguised attachments, macros and hidden text. A signal can only raise the warning level. Attachment names and types are recorded, but attachments are not saved or scanned, and links are never opened.
+Mailtrix marks failed sender authentication, misleading or odd links, spoofed display names, dangerous or disguised attachments, macros and hidden text. A signal can only raise the warning level. Attachment names and types are recorded. Attachments are never scanned and only saved when you or an agent forward them, and links are never opened.
 
 `--trusted-authserv-id` makes Mailtrix display your provider's authentication results as verified. Set it only if the provider removes forged `Authentication-Results` headers from incoming mail.
 
 ## Where data is stored
 
 - Mail, rules and the audit log: `~/Library/Application Support/Mailtrix/`, readable only by your user. The daemon's log, `daemon.log`, is in the same folder and contains no mail content. The database is not encrypted, so turn on FileVault. It is not pruned and grows over time; requests and their complete text stay in it until you remove the account.
+- In the same folder: your instructions in `MAILTRIX.md`, and the files of your drafts in `attachments`. Reports are deleted 30 days after their run, but the newest of each schedule stays.
 - Passwords, OAuth logins, API keys and channel secrets: macOS Keychain, service `com.mailtrix.credentials`.
 - `mailtrix account remove <id>` deletes an account's mail and its password or login. To withdraw the access of an OAuth app as well, use your Google or Microsoft account settings. The audit log is kept.
 
@@ -410,7 +472,9 @@ To remove everything, run `mailtrix daemon uninstall`, remove each account, mode
 - The sender of a mail can be forged, also for a rule with `from_address`. Think of that before you let such a rule act.
 - For mail that was stored before the upgrade, Mailtrix does not know the `Reply-To` address. The preview says so.
 - If a server accepts a mail for only some recipients, the others do not get it. The command names them.
-- Writing was tested with local stand-ins for the providers, not with real accounts. Outlook's `--permanent` in particular has not been tried.
+- A model can misread your instructions and leave out a notification. The mail is still unread and in the next briefing.
+- An Outlook message above about 2 MiB could be changed in your mailbox in the moment between the last check and sending. That takes someone who can already write to your mailbox.
+- Writing, and uploads of large messages in particular, was tested with local stand-ins for the providers, not with real accounts. Outlook's `--permanent` in particular has not been tried.
 - Mail that the server dates more than 24 hours before the previous successful sync is stored and listed, but does not notify.
 - Someone who knows a thread's Message-ID can write into that thread and delay notifications for it by up to 30 minutes. The mail is still listed as unread, and higher severity still notifies.
 
@@ -423,7 +487,7 @@ npm run build
 node --test --test-name-pattern "^SYNC-03 " "test/**/*.test.ts"
 ```
 
-Tests use scripted IMAP and SMTP servers, offline fakes of Google, Microsoft, Telegram, Feishu and Kenotex, a mock model server and a throwaway keychain. They never touch your accounts, your Keychain, your Kenotex or `~/Library/LaunchAgents`. The design is in [docs/plans/phase1-mvp.md](docs/plans/phase1-mvp.md), [docs/plans/phase2-oauth-rules-channels.md](docs/plans/phase2-oauth-rules-channels.md) and [docs/plans/phase3-writes-approval-kenotex.md](docs/plans/phase3-writes-approval-kenotex.md).
+Tests use scripted IMAP and SMTP servers, offline fakes of Google, Microsoft, Telegram, Feishu and Kenotex, a mock model server and a throwaway keychain. They never touch your accounts, your Keychain, your Kenotex or `~/Library/LaunchAgents`. The design is in [docs/plans/phase1-mvp.md](docs/plans/phase1-mvp.md), [docs/plans/phase2-oauth-rules-channels.md](docs/plans/phase2-oauth-rules-channels.md), [docs/plans/phase3-writes-approval-kenotex.md](docs/plans/phase3-writes-approval-kenotex.md) and [docs/plans/phase4a-instructions-schedules-rich-mail.md](docs/plans/phase4a-instructions-schedules-rich-mail.md).
 
 ### Manual smoke test
 
@@ -442,3 +506,7 @@ These need a real account and are not automated:
 11. For each kind of account, approve a label, an archive, a quarantine and a delete. For Outlook and IMAP also try `--permanent`, with a mail you do not need.
 12. Lower the policy, run `account reauth`, and check that the actions are refused.
 13. Enable Kenotex, and approve one todo and one event.
+14. From each kind of account, send yourself a Markdown mail with a small and a 10 MiB attachment. Expect the formatted text, both files unchanged, and no draft left in Drafts. For Outlook also try a file of just under 3,000,000 bytes.
+15. Forward a mail with an attachment from each kind of account with `--attach-original all`.
+16. Add a schedule for a few minutes from now, put the Mac to sleep over that time, and wake it. Expect one report on each channel.
+17. Write "do not notify me about successful builds" into `MAILTRIX.md`, and send yourself one mail about a success and one about a failure. Expect a notification only for the failure.
