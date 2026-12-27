@@ -1,6 +1,9 @@
-import { RUN_REASON_STATES } from '../domain/contracts/hub-names.ts';
+import type { DatabaseSync } from 'node:sqlite';
+import { RUN_REASON_STATES, type ScheduleKind } from '../domain/contracts/hub-names.ts';
+import { programFacts } from '../schedule/section.ts';
 import { windowStart } from '../schedule/window.ts';
 import { getStatus } from '../storage/accounts.ts';
+import { mailHeads } from '../storage/schedule-items.ts';
 import type { StoredSection } from '../storage/schedule-sections.ts';
 import type { StoredSchedule } from '../storage/schedules.ts';
 import { StaleAccountError } from '../storage/writer.ts';
@@ -31,7 +34,11 @@ export async function previewSchedule(context: ServiceContext, schedule: StoredS
     }
   }
   const reason = reasonAgainst(sections, schedule.options.always ?? false);
-  return { state: reason === null ? 'done' : RUN_REASON_STATES[reason], reason, sections: sections.map(toReportSection) };
+  return { state: reason === null ? 'done' : RUN_REASON_STATES[reason], reason, sections: sections.map((section) => toReportSection(db, schedule.kind, here, section)) };
 }
 
-export const toReportSection = ({ accountId, engine, fallbackReason, noteworthy, text }: StoredSection): ReportSection => ({ accountId, engine, fallbackReason, noteworthy, text });
+/** The section as the user reads it here: whole, with what the program says about it. */
+export function toReportSection(db: DatabaseSync, kind: ScheduleKind, zone: string, { accountId, engine, fallbackReason, noteworthy, text, items }: StoredSection): ReportSection {
+  const { counts, names } = programFacts(kind, items, mailHeads(db, accountId, items.byRule.ids), zone);
+  return { accountId, engine, fallbackReason, noteworthy, text: [text, ...counts, ...names].filter((line) => line !== '').join('\n') };
+}

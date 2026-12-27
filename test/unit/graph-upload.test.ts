@@ -120,8 +120,19 @@ test('a draft that somebody has changed is neither sent nor deleted', async (t) 
     api.edit(api.drafts.at(-1)!.id, (c) => { c.attachments.forEach((file, index) => { file.id = index === 0 ? 'twice' : 'theirs'; }); });
     return { status: 201, json: { id: 'twice' } };
   };
-  assert.equal(await run((w, d) => w.send(twins, d)), 'conflict', 'one id for two files');
+  assert.equal(await run((w, d) => w.send(twins, d)), 'protocol_error', 'one id for two files');
   assert.deepEqual([log.includes(SEND), log.includes(DELETE)], [false, false]);
+  const both = api.host.after;
+  for (const listed of ['twice', 'theirs']) {
+    api.host.after = async (request, answer) => {
+      const changed = await both(request, answer);
+      if (changed) api.edit(api.drafts.at(-1)!.id, (c) => { if (c.attachments[1]) c.attachments[1].id = listed; });
+      return changed;
+    };
+    assert.equal(await run((w, d) => w.send(twins, d)), 'protocol_error', listed);
+    assert.equal(await run((w, d) => w.saveDraft(twins, d)), 'outcome_unknown', listed);
+    assert.deepEqual([log.includes(DELETE), api.messages.has(api.drafts.at(-1)!.id)], [false, true], listed);
+  }
   // An entry without an address is one more than was approved.
   api.host.after = ({ url, method }) => { if (method === 'POST' && url.pathname.endsWith('/attachments')) api.edit(api.drafts.at(-1)!.id, (c) => { c.ccRecipients = [{ emailAddress: { name: 'x', address: '' } }]; }); return undefined; };
   assert.equal(await run((w, d) => w.send({ ...small, parts: { ...small.parts, mime: Buffer.from(mime.toString().replace(/Cc: .*\r\n/, '')), cc: [] } }, d)), 'conflict', 'no address');

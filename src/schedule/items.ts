@@ -26,7 +26,7 @@ export interface ItemGroup {
   total: number; ids: number[];
 }
 
-/** What a section is about, as ids and counts. No text of mail, so that a channel that may show none can still use it. */
+/** What a section is about, as ids and counts, and the only source of what the program says about it (`programFacts`). No text of mail, so that a channel that may show none can still use it. */
 export interface SectionItems {
   /** Also mail beyond the limit. */
   total: number; groups: ItemGroup[];
@@ -36,8 +36,6 @@ export interface SectionItems {
   byRule: { total: number; ids: number[] };
   /** Mail of security level `high`, also beyond the limit. */
   dangerous: { total: number; ids: number[] };
-  /** How many lines at the end of the text of the section are facts of the program. A channel with little room cuts the text before them. */
-  factLines: number;
   /** Set if the account could not be synced for this run: when it last was, or null if never. */
   lastSync?: number | null;
 }
@@ -56,8 +54,8 @@ export function bySeverity(a: ReportMail, b: ReportMail): number {
 /** Whether there is nothing to report. A digest also counts mail that is from no mailing list. */
 export const isNothing = ({ total, others }: SectionItems): boolean => total === 0 && Object.keys(others).length === 0;
 
-/** Takes the first `LIMITS.sectionItemsMax` mails and counts the rest. A mail in two groups is one item. `raised` is the mail of `items.byRule.ids`. */
-export function selectItems(candidates: Candidates): { items: SectionItems; mail: ReportMail[]; raised: ReportMail[] } {
+/** Takes the first `LIMITS.sectionItemsMax` mails and counts the rest. A mail in two groups is one item. */
+export function selectItems(candidates: Candidates): { items: SectionItems; mail: ReportMail[] } {
   const groups = groupsOf(candidates);
   const all = new Map(groups.flatMap(({ mail }) => mail.map((one) => [one.id, one] as const)));
   const mail = [...all.values()].slice(0, LIMITS.sectionItemsMax);
@@ -67,14 +65,13 @@ export function selectItems(candidates: Candidates): { items: SectionItems; mail
   const window = [...all.values(), ...others];
   const dangerous = window.filter(({ security }) => security.level === 'high');
   const byRule = window.filter((one) => one.byRule).sort(bySeverity);
-  const raised = byRule.slice(0, LIMITS.sectionItemsMax);
   return {
-    mail, raised,
+    mail,
     items: {
       total: all.size, groups: groups.map(({ mail: own, ...group }) => ({ ...group, total: own.length, ids: own.flatMap(({ id }) => (chosen.has(id) ? [id] : [])) })),
       others: Object.fromEntries([...Map.groupBy(others, ({ category }) => category)].map(([category, found]) => [category, found.length])),
-      byRule: { total: byRule.length, ids: raised.map(({ id }) => id) },
-      dangerous: { total: dangerous.length, ids: dangerous.slice(0, LIMITS.sectionItemsMax).map(({ id }) => id) }, factLines: 0,
+      byRule: { total: byRule.length, ids: byRule.slice(0, LIMITS.sectionItemsMax).map(({ id }) => id) },
+      dangerous: { total: dangerous.length, ids: dangerous.slice(0, LIMITS.sectionItemsMax).map(({ id }) => id) },
     },
   };
 }

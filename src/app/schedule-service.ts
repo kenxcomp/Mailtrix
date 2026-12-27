@@ -87,7 +87,7 @@ function toDetails(db: DatabaseSync, stored: StoredSchedule, here: string, now: 
     ...toSchedule(db, stored, here, now), prompt: stored.prompt,
     next: nextTimes(stored, here, now, SHOWN_TIMES).map((at) => ({ at: new Date(at), timezone, local: localText(at, timezone) })),
     lastRun: run && {
-      ...toRun(run), sections: readSections(db, run.id).map(toReportSection),
+      ...toRun(run), sections: readSections(db, run.id).map((section) => toReportSection(db, run.definition.kind, run.definition.timezone ?? here, section)),
       deliveries: readDeliveries(db, run.id).map(({ sentAt, ...delivery }) => ({ ...delivery, sentAt: date(sentAt) })),
     },
   };

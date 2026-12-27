@@ -3,7 +3,7 @@ import { compareSections } from '../digest/sections.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
 import { bySeverity, isNothing, selectItems, type Candidates, type Judgement, type MailRow, type ReportMail } from '../schedule/items.ts';
 import { sectionQuestion } from '../schedule/question.ts';
-import { answeredText, hasHardFacts, templateText, type SectionText } from '../schedule/section.ts';
+import { answeredText, hasHardFacts, templateText } from '../schedule/section.ts';
 import { oldestInWindow } from '../schedule/window.ts';
 import { loadRulebook } from '../storage/rulebook.ts';
 import { highestMessageId, listNames, mailBodies, mailInWindow, unansweredMail, unreadMail, type MailWindow } from '../storage/schedule-items.ts';
@@ -29,7 +29,7 @@ export interface SectionWish {
 /** Makes the section of one account for a run or a preview. Stores nothing. `assertHeld` runs in the transaction that authorizes the question. */
 export async function composeSection(db: DatabaseSync, wish: SectionWish, ask: <T>(question: Question<T>) => Promise<RunResult<T>>, assertHeld: () => void): Promise<StoredSection> {
   const { definition: { kind, prompt }, accountId, zone, now, lastSync } = wish;
-  const { upto, items, mail, raised, bodies, names } = readTransaction(db, () => {
+  const { upto, items, mail, bodies, names } = readTransaction(db, () => {
     const newest = Math.max(highestMessageId(db, accountId), wish.coverage ?? 0);
     const selected = selectItems(candidates(db, wish, newest));
     return {
@@ -37,15 +37,14 @@ export async function composeSection(db: DatabaseSync, wish: SectionWish, ask: <
       names: listNames(db, accountId, selected.items.groups.flatMap(({ listId }) => (listId === undefined ? [] : [listId]))),
     };
   });
-  const content = { kind, items: lastSync === undefined ? items : { ...items, lastSync }, mail, raised, listNames: names, zone };
+  const content = { kind, items: lastSync === undefined ? items : { ...items, lastSync }, mail, listNames: names, zone };
   const common = { accountId, items: content.items, upto };
-  const written = ({ text, factLines }: SectionText) => ({ text, items: { ...content.items, factLines } });
   if (isNothing(items)) return { ...common, engine: 'none', fallbackReason: null, noteworthy: false, text: '' };
   // Only counts, and what is dangerous. There is nothing to ask a model about.
-  if (items.total === 0) return { ...common, engine: 'template', fallbackReason: null, noteworthy: true, ...written(templateText(content)) };
+  if (items.total === 0) return { ...common, engine: 'template', fallbackReason: null, noteworthy: true, text: templateText(content) };
   const result = await ask(sectionQuestion({ ...content, prompt, bodies, now }, assertHeld));
-  if (result.answer === null) return { ...common, engine: 'template', fallbackReason: result.reason, noteworthy: true, ...written(templateText(content)) };
-  return { ...common, engine: 'llm', fallbackReason: null, noteworthy: result.answer.noteworthy || hasHardFacts(items), ...written(answeredText(result.answer.text, content)) };
+  if (result.answer === null) return { ...common, engine: 'template', fallbackReason: result.reason, noteworthy: true, text: templateText(content) };
+  return { ...common, engine: 'llm', fallbackReason: null, noteworthy: result.answer.noteworthy || hasHardFacts(items), text: answeredText(result.answer.text, content) };
 }
 
 /** What each kind of report is about (plan 4A, section 6.4). */

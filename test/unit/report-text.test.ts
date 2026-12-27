@@ -5,10 +5,10 @@ import type { ScheduleKind } from '../../src/domain/contracts/hub-names.ts';
 import type { ChannelConfig } from '../../src/domain/types.ts';
 import { webhook } from '../../src/notify/channels/webhook.ts';
 import { formatReport } from '../../src/notify/report.ts';
-import { safeLine, shareRoom, type PartText } from '../../src/notify/report-text.ts';
+import { reportText, safeLine, type PartText } from '../../src/notify/report-text.ts';
 import type { MailHead, SectionItems } from '../../src/schedule/items.ts';
 
-const items = (more: Partial<SectionItems> = {}): SectionItems => ({ total: 2, groups: [{ kind: 'mail', total: 2, ids: [1, 2] }], others: {}, byRule: { total: 0, ids: [] }, dangerous: { total: 0, ids: [] }, factLines: 0, ...more });
+const items = (more: Partial<SectionItems> = {}): SectionItems => ({ total: 2, groups: [{ kind: 'mail', total: 2, ids: [1, 2] }], others: {}, byRule: { total: 0, ids: [] }, dangerous: { total: 0, ids: [] }, ...more });
 const head = (subject: string, more: Partial<MailHead> = {}): MailHead => ({ subject, fromName: 'Bob', fromAddress: 'bob@corp.test', security: { level: 'none', codes: [], verifiedAuthentication: [] }, ...more });
 const part = (more: Partial<PartText> = {}): PartText => ({ label: 'Work', text: 'Model words.\n- a line', items: items(), heads: new Map([[1, head('Invoice')], [2, head('Lunch')]]), listNames: new Map(), ...more });
 const report = (parts: PartText[], content: ChannelContent, { channel = 'webhook', kind = 'briefing', title = 'Morning' }: { channel?: ChannelKind; kind?: ScheduleKind; title?: string } = {}) =>
@@ -19,10 +19,10 @@ test('each channel gets only the text that it may show', () => {
   assert.equal(report([part()], 'metadata').body, 'Work: 2 mails\n- Invoice — Bob\n- Lunch — Bob');
   assert.equal(report([part()], 'full').body, 'Work:\nModel words.\n- a line');
   const lists = part({ items: items({ groups: [{ kind: 'list', listId: 3, section: 'News', total: 2, ids: [1, 2] }], dangerous: { total: 1, ids: [9] } }), listNames: new Map([[3, 'Weekly']]), heads: new Map([[2, head('Kept')]]) });
-  assert.equal(report([lists], 'metadata', { kind: 'digest' }).body, 'Work: 2 mails from 1 mailing list, 1 dangerous\nNews / Weekly: 2 mails\n- Kept — Bob');
+  assert.equal(report([lists], 'metadata', { kind: 'digest' }).body, 'Work: 2 mails from 1 mailing list, 1 dangerous\nNews / Weekly: 2 mails\n- Kept — Bob\nDangerous mail: 1. Do not open its links or attachments.\nDangerous: message 9');
   const raised = part({ items: items({ total: 60, others: { work: 1 }, byRule: { total: 3, ids: [2, 8, 9] } }), heads: new Map([[1, head('Invoice')], [2, head('Lunch')], [8, head('Fire http://x.test')]]) });
-  assert.equal(report([raised], 'metadata').body, 'Work: 60 mails\n- Invoice — Bob\n- Lunch — Bob\nOther mail: work 1\nImportant by your rules: 3 mails\n- Lunch — Bob\n- Fire [link] — Bob', 'mail that is gone is only counted');
-  const others = part({ text: 'Other mail: work 2, personal 1', items: items({ total: 0, groups: [], others: { work: 2, personal: 1 } }) });
+  assert.equal(report([raised], 'metadata').body, 'Work: 60 mails\n- Invoice — Bob\n- Lunch — Bob\nImportant by your rules: 3 mails\nOther mail: work 1\n58 mails more are not in this list.\nMarked by your rules:\n- Lunch — Bob\n- Fire [link] — Bob', 'mail that is gone is only counted');
+  const others = part({ text: '', items: items({ total: 0, groups: [], others: { work: 2, personal: 1 } }) });
   assert.deepEqual((['minimal', 'metadata', 'full'] as const).map((content) => report([others], content, { kind: 'digest' }).body), [
     'Work: 0 mails from 0 mailing lists, 3 other mails', 'Work: 0 mails from 0 mailing lists, 3 other mails\nOther mail: work 2, personal 1', 'Work:\nOther mail: work 2, personal 1',
   ]);
@@ -46,10 +46,11 @@ test('web addresses and control characters go, line by line', () => {
 
 test('texts share the room equally, unused room goes to the others, and a cut is marked', () => {
   const long = 'word '.repeat(400).trim();
-  const shared = shareRoom([long, 'short', long], '|', 1_000).split('|');
+  const share = (texts: string[], room: number) => reportText(texts.map((title) => ({ title, detail: [], counts: [], names: [] })), '|', room);
+  const shared = share([long, 'short', long], 1_000).split('|');
   assert.equal(shared[1], 'short');
   for (const text of [shared[0]!, shared[2]!]) assert.ok(text.length > 480 && text.length <= 497 && text.endsWith('word […]'), text.slice(-20));
-  assert.equal(shareRoom(['a', 'b'], '|', 3), 'a|b');
+  assert.equal(share(['a', 'b'], 3), 'a|b');
   for (const [channel, limit] of [['telegram', 4_000], ['feishu', 4_000], ['webhook', 8_000]] as const) {
     const { title, body } = report([part({ text: `${long}\n`.repeat(9) }), part({ text: '好😀'.repeat(4_000) })], 'full', { channel });
     const { length } = `${title}\n${body}`;
@@ -61,22 +62,33 @@ test('texts share the room equally, unused room goes to the others, and a cut is
 test('a long list or answer never pushes out the facts of the program', () => {
   const ids = Array.from({ length: 50 }, (_, index) => index + 1);
   const heads = new Map([...ids.map((id) => [id, head('n'.repeat(90))] as const), [50, head('BOSS')]]);
-  const facts = ['Dangerous mail: 1 (message 7).', 'Important by your rules: 1 mail', '- BOSS — Bob'];
   const long = part({
-    heads, listNames: new Map([[3, 'Weekly']]), text: [...ids.map(() => `- ${'n'.repeat(90)}`), ...facts].join('\n'),
-    items: items({ total: 50, groups: [{ kind: 'list', listId: 3, section: null, total: 50, ids }], others: { work: 1 }, byRule: { total: 1, ids: [50] }, dangerous: { total: 1, ids: [7] }, factLines: facts.length }),
+    heads, listNames: new Map([[3, 'Weekly']]), text: ids.map(() => `- ${'n'.repeat(90)}`).join('\n'),
+    items: items({ total: 53, groups: [{ kind: 'list', listId: 3, section: null, total: 53, ids }], others: { work: 1 }, byRule: { total: 1, ids: [50] }, dangerous: { total: 60, ids: ids.map((id) => 1_000_000 + id) }, lastSync: 0 }),
   });
-  for (const content of ['metadata', 'full'] as const) for (const count of [1, 3]) for (const [channel, limit] of [['telegram', 4_000], ['feishu', 4_000], ['webhook', 8_000]] as const) {
+  const counts = ['Dangerous mail: 60. Do not open its links or attachments.', 'Important by your rules: 1 mail', 'This account was last synced at 1970-01-01 00:00.', 'Other mail: work 1', '3 mails more are not in this list.'].join('\n');
+  for (const content of ['metadata', 'full'] as const) for (const count of [1, 3, 8]) for (const [channel, limit] of [['telegram', 4_000], ['feishu', 4_000], ['webhook', 8_000]] as const) {
     const { title, body } = report(Array.from({ length: count }, () => long), content, { channel, kind: 'digest' });
     assert.ok(`${title}\n${body}`.length <= limit);
-    assert.equal(body.match(/^Important by your rules: 1 mail\n- BOSS — Bob$/gm)?.length, count, `${channel} ${content} ${count}`);
-    if (content === 'full') assert.ok(body.endsWith(facts.join('\n')));
+    assert.equal(body.split(`\n${counts}\nMarked by your rules:\n- BOSS — Bob\nDangerous: message 1000001,`).length - 1, count, `${channel} ${content} ${count}`);
   }
-  assert.match(report([long], 'full', { channel: 'native', kind: 'digest' }).body, /^Work: .*\[…\] Dangerous mail: 1 \(message 7\)\. Important by your rules: 1 mail - BOSS — Bob mailtrix schedule show daily$/);
+  assert.match(report([long], 'full', { channel: 'native', kind: 'digest' }).body, /^Work: Dangerous mail: 60\. .* Important by your rules: 1 mail This account was last synced at .* \[…\] mailtrix schedule show daily$/);
   // Many facts leave room for the answer, and their number survives.
-  const names = Array.from({ length: 90 }, () => `- ${'b'.repeat(90)}`);
-  const many = report([part({ text: ['word '.repeat(700).trim(), 'Important by your rules: 90 mails', ...names].join('\n'), items: items({ factLines: 91 }) })], 'full', { channel: 'telegram' }).body;
-  assert.match(many, /^Work:\n(word ){300}[^]*\[…\]\nImportant by your rules: 90 mails\n- b{90}\n[^]*\[…\]$/);
+  const raised = Array.from({ length: 50 }, (_, index) => index + 1);
+  const many = report([part({ text: 'word '.repeat(700).trim(), heads: new Map(raised.map((id) => [id, head('b'.repeat(90))])), items: items({ byRule: { total: 90, ids: raised } }) })], 'full', { channel: 'telegram' }).body;
+  assert.match(many, /^Work:\n(word ){300}[^]*\[…\]\nImportant by your rules: 90 mails\nMarked by your rules:\n- b{90} — Bob\n[^]*\[…\]$/);
+  assert.equal(report([part({ text: 'x', items: items({ dangerous: { total: 1, ids: [9] } }) })], 'full').body, 'Work:\nx\nDangerous mail: 1. Do not open its links or attachments.\nDangerous: message 9', 'nothing is moved if all of it fits');
+});
+
+test('every channel says that an account without new mail could not be synced', () => {
+  for (const [lastSync, line] of [[0, 'This account was last synced at 1970-01-01 00:00.'], [null, 'This account was never synced.']] as const) {
+    const empty = part({ label: 'Home', text: '', heads: new Map(), items: items({ total: 0, groups: [], lastSync }) });
+    for (const content of ['minimal', 'metadata', 'full'] as const) for (const channel of ['native', 'webhook', 'telegram', 'feishu'] as const) {
+      const { body } = report([part({ text: 'x' }), empty], content, { channel });
+      assert.ok(body.includes(line), `${content} ${channel}: ${body}`);
+      assert.match(body, /[Nn]othing new/);
+    }
+  }
 });
 
 test('the native channel shows one line and where the rest is', () => {

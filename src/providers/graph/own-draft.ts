@@ -56,7 +56,9 @@ export function createLargeMessages(deps: ApiDeps, policy: WritePolicy): LargeMe
         if (isSizeRefused(error)) return other(draft, one, gate);
         throw error;
       });
+      const isRepeated = draft.files.some((file) => file.id === id);
       draft.files.push({ id, name: one.file.filename });
+      if (isRepeated) throw new MailtrixError('protocol_error', 'Microsoft Graph gave two files the same id');
     }
   };
 

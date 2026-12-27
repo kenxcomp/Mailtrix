@@ -4,7 +4,9 @@ import type { SectionEngine } from '../domain/contracts/hub-names.ts';
 import type { SectionItems } from '../schedule/items.ts';
 
 export interface StoredSection {
-  accountId: string; engine: SectionEngine; fallbackReason: FallbackReason | null; noteworthy: boolean; text: string; items: SectionItems;
+  accountId: string; engine: SectionEngine; fallbackReason: FallbackReason | null; noteworthy: boolean;
+  /** The answer of the model or a list. What the program itself says comes from `items` and is added wherever the section is shown. */
+  text: string; items: SectionItems;
   /** The highest message id when it was made. */
   upto: number;
 }

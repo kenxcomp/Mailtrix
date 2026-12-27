@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
+import { toReportSection } from '../../src/app/schedule-preview.ts';
 import { composeSection, type SectionWish } from '../../src/app/schedule-section.ts';
 import type { ScheduleDefinition } from '../../src/storage/schedules.ts';
 import { askFake, DAY, HOUR, hubHome, says, type FakeModel, type HubHome } from './hub-support.ts';
@@ -7,9 +8,13 @@ import { askFake, DAY, HOUR, hubHome, says, type FakeModel, type HubHome } from 
 const definition = (more: Partial<ScheduleDefinition> = {}): ScheduleDefinition => ({ title: 'T', kind: 'briefing', prompt: null, cron: '@daily', timezone: null, accountIds: null, channelIds: ['native'], options: {}, ...more });
 function setup(t: TestContext) {
   const f = hubHome(t);
-  const compose = (kind: ScheduleDefinition['kind'], model: FakeModel = () => null, more: Partial<SectionWish> & { options?: ScheduleDefinition['options'] } = {}) => composeSection(f.db, {
-    definition: definition({ kind, options: more.options ?? {} }), accountId: 'a', zone: 'UTC', now: f.now(), coverage: null, windowStart: f.now() - DAY, ...more,
-  }, (question) => askFake(question, 'a', model), () => {});
+  /** With the text as the user reads it in `schedule show`. */
+  const compose = async (kind: ScheduleDefinition['kind'], model: FakeModel = () => null, more: Partial<SectionWish> & { options?: ScheduleDefinition['options'] } = {}) => {
+    const section = await composeSection(f.db, {
+      definition: definition({ kind, options: more.options ?? {} }), accountId: 'a', zone: 'UTC', now: f.now(), coverage: null, windowStart: f.now() - DAY, ...more,
+    }, (question) => askFake(question, 'a', model), () => {});
+    return { ...section, ...toReportSection(f.db, kind, 'UTC', section) };
+  };
   return { ...f, compose };
 }
 /** Subjects in the order of the text. */
@@ -39,7 +44,7 @@ test('with a mark of what was read, the order of storing counts and not the date
   const section = await f.compose('briefing', undefined, { coverage: read, windowStart: f.now() });
   assert.deepEqual([listed(section.text), section.upto], [['late'], read + 2]);
   assert.deepEqual(await f.compose('briefing', () => assert.fail('no question about nothing'), { coverage: section.upto }), {
-    accountId: 'a', engine: 'none', fallbackReason: null, noteworthy: false, text: '', upto: section.upto, items: { total: 0, groups: [], others: {}, byRule: { total: 0, ids: [] }, dangerous: { total: 0, ids: [] }, factLines: 0 },
+    accountId: 'a', engine: 'none', fallbackReason: null, noteworthy: false, text: '', upto: section.upto, items: { total: 0, groups: [], others: {}, byRule: { total: 0, ids: [] }, dangerous: { total: 0, ids: [] } },
   });
 });
 
@@ -100,7 +105,7 @@ test('a digest without a list still counts the other mail and names what is dang
   f.mail({ category: 'personal' });
   const phish = f.mail({ level: 'high' });
   const section = await f.compose('digest', () => assert.fail('nothing to ask about'));
-  assert.deepEqual([section.engine, section.fallbackReason, section.noteworthy, section.text], ['template', null, true, `Other mail: work 1, personal 1\nDangerous mail: 1 (message ${phish}). Do not open its links or attachments.`]);
+  assert.deepEqual([section.engine, section.fallbackReason, section.noteworthy, section.text], ['template', null, true, `Dangerous mail: 1. Do not open its links or attachments.\nOther mail: work 1, personal 1\nDangerous: message ${phish}`]);
 });
 
 test('mail that a rule raises is named beside the first 50 and takes the place of none', async (t) => {
@@ -110,10 +115,10 @@ test('mail that a rule raises is named beside the first 50 and takes the place o
   for (let index = 0; index < 53; index += 1) f.mail({ subject: `m${index}`, list: 'news', ago: 1 + index / 100 });
   const section = await f.compose('digest', ({ user }) => { assert.doesNotMatch(user, /from the boss/); assert.match(user, /m49</); return says('Nothing.', false); });
   assert.deepEqual([section.noteworthy, section.items.total, section.items.groups[0]!.ids.length], [true, 54, 50]);
-  assert.match(section.text, /^Nothing\.\nList news: 54 mails\n4 mails more are not in this list\.\nImportant by your rules: 1 mail\n- from the boss — boss@corp\.test$/);
+  assert.match(section.text, /^Nothing\.\nList news: 54 mails\nImportant by your rules: 1 mail\n4 mails more are not in this list\.\nMarked by your rules:\n- from the boss — boss@corp\.test$/);
   const list = await f.compose('digest');
   assert.deepEqual(listed(list.text), Array.from({ length: 50 }, (_, index) => `m${index}`));
-  assert.match(list.text, /\n4 mails more are not in this list\.\nImportant by your rules: 1 mail\n- from the boss — boss@corp\.test$/);
+  assert.match(list.text, /\nImportant by your rules: 1 mail\n4 mails more are not in this list\.\nMarked by your rules:\n- from the boss — boss@corp\.test$/);
 });
 
 test('a digest names mail of no list that a rule raises, with a model and without one', async (t) => {
@@ -121,14 +126,14 @@ test('a digest names mail of no list that a rule raises, with a model and withou
   f.services.rules.add({ name: 'boss', match: { from_address: 'boss@corp.test' }, action: { severity: 'urgent' } });
   const boss = f.mail({ subject: 'from the boss', from: 'boss@corp.test', name: null });
   const alone = await f.compose('digest', () => assert.fail('nothing to ask about'));
-  assert.equal(alone.text, 'Other mail: work 1\nImportant by your rules: 1 mail\n- from the boss — boss@corp.test');
+  assert.equal(alone.text, 'Important by your rules: 1 mail\nOther mail: work 1\nMarked by your rules:\n- from the boss — boss@corp.test');
   f.mail({ subject: 'news', list: 'news' });
   const section = await f.compose('digest', () => says('', false));
   assert.deepEqual([section.noteworthy, section.items.byRule], [true, { total: 1, ids: [boss] }]);
-  assert.equal(section.text, 'List news: 1 mail\nOther mail: work 1\nImportant by your rules: 1 mail\n- from the boss — boss@corp.test');
+  assert.equal(section.text, 'List news: 1 mail\nImportant by your rules: 1 mail\nOther mail: work 1\nMarked by your rules:\n- from the boss — boss@corp.test');
   for (let index = 0; index < 51; index += 1) f.mail({ subject: 'again', from: 'boss@corp.test', name: null });
   const many = await f.compose('digest', () => says('', false));
-  assert.deepEqual([many.items.byRule.total, many.items.byRule.ids.length, many.items.factLines, many.text.includes('Important by your rules: 52 mails\n')], [52, 50, 51, true]);
+  assert.deepEqual([many.items.byRule.total, many.items.byRule.ids.length, many.text.match(/^- /gm)?.length, many.text.includes('Important by your rules: 52 mails\n')], [52, 50, 50, true]);
 });
 
 test('mail of rules is named separately and counted, also if the list has it', async (t) => {
@@ -137,8 +142,8 @@ test('mail of rules is named separately and counted, also if the list has it', a
   f.mail({ subject: 'beside', from: 'boss@corp.test', name: null, ago: 20 });
   for (let index = 0; index < 50; index += 1) f.mail({ subject: `m${index}`, from: 'boss@corp.test', name: null, list: 'news', ago: 1 });
   const section = await f.compose('digest');
-  assert.match(section.text, /\nImportant by your rules: 51 mails\n(- m\d+ — boss@corp\.test\n?){50}$/);
-  assert.deepEqual([section.items.byRule.total, section.items.byRule.ids.length, section.items.factLines], [51, 50, 51]);
+  assert.match(section.text, /\nImportant by your rules: 51 mails\nOther mail: work 1\nMarked by your rules:\n(- m\d+ — boss@corp\.test\n?){50}$/);
+  assert.deepEqual([section.items.byRule.total, section.items.byRule.ids.length], [51, 50]);
 });
 
 test('a prompt without a model gives a list that says so', async (t) => {
@@ -165,7 +170,7 @@ test('mail of a rule and dangerous mail are named whatever the model says', asyn
   f.mail({ subject: 'from the boss', from: 'boss@corp.test', name: null, severity: 'low' });
   const phish = f.mail({ subject: 'reset your password', from: 'x@evil.test', level: 'high', severity: 'low' });
   const loud = await f.compose('briefing', () => says('Nothing.', false));
-  assert.deepEqual([loud.noteworthy, loud.text], [true, `Nothing.\nDangerous mail: 1 (message ${phish}). Do not open its links or attachments.\nImportant by your rules: 1 mail\n- from the boss — boss@corp.test`]);
+  assert.deepEqual([loud.noteworthy, loud.text], [true, `Nothing.\nDangerous mail: 1. Do not open its links or attachments.\nImportant by your rules: 1 mail\nMarked by your rules:\n- from the boss — boss@corp.test\nDangerous: message ${phish}`]);
   assert.match((await f.compose('briefing')).text, /reset your password — Alice \(x@evil\.test\)/, 'a doubtful mail shows its address');
 });
 
@@ -177,4 +182,9 @@ test('no question is asked twice or about another account, and one that is not f
   const section = await f.compose('briefing', ({ user }) => { users.push(user); return says('x'); }, { lastSync: f.now() - HOUR });
   assert.deepEqual([users.length, /secret of b|STORED SUMMARY/.test(users[0]!), section.text], [1, false, 'x\nThis account was last synced at 2026-06-15 11:00.']);
   assert.match((await f.compose('briefing', () => says('x'), { lastSync: null })).text, /This account was never synced\.$/);
+  const nothing = { coverage: 1_000, lastSync: f.now() - HOUR };
+  for (const kind of ['briefing', 'followups', 'digest', 'custom'] as const) {
+    const empty = await f.compose(kind, () => assert.fail('nothing to ask about'), { ...nothing, accountId: 'c' });
+    assert.deepEqual([empty.engine, empty.text], ['none', 'This account was last synced at 2026-06-15 11:00.'], kind);
+  }
 });

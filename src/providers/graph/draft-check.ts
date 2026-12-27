@@ -42,7 +42,8 @@ export async function assertUnchanged(read: ApiClient, { made, files }: OwnDraft
       && address(now.from) === approved.from.toLowerCase() && address(now.sender) === address(made.sender)
       && same(addresses(now.toRecipients), approved.parts.to.map(lower)) && same(addresses(now.ccRecipients), approved.parts.cc.map(lower)) && addresses(now.bccRecipients).length === 0
       && now.body.contentType === made.body.contentType && now.body.content === made.body.content;
-    const areFilesSame = same(there.map(asKey), files.map(asKey));
+    // With one id for two files nobody can tell which of them are there.
+    const areFilesSame = new Set(files.map((file) => file.id)).size === files.length && same(there.map(asKey), files.map(asKey));
     if (!isMessageSame || !areFilesSame) throw new DraftChanged();
   } catch (error) {
     throw isRefused(error, 404) ? new DraftChanged() : error;

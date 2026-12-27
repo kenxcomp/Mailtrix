@@ -3,7 +3,7 @@ import { cutUnits, singleLine } from '../content/boundary.ts';
 import type { ChannelContent } from '../domain/contracts/enums.ts';
 import type { ScheduleKind } from '../domain/contracts/hub-names.ts';
 import { isNothing, type MailHead, type SectionItems } from '../schedule/items.ts';
-import { countLine, groupTitle, headLine, othersLine, raisedLines, syncLine } from '../schedule/section.ts';
+import { countLine, groupTitle, hasHardFacts, headLine, programFacts, syncLine, type ProgramFacts } from '../schedule/section.ts';
 
 /** The report of one account, as far as it is stored. */
 export interface PartText {
@@ -14,6 +14,8 @@ export interface PartText {
 }
 
 const MARK = ' […]';
+/** With less, a piece of the text and a piece of the names would both say nothing. */
+const MIN_SHARED_CHARS = 60;
 
 /** One line of a report. Web addresses go, because a chat makes links of them that nobody has checked. */
 export function safeLine(line: string): string {
@@ -22,30 +24,29 @@ export function safeLine(line: string): string {
   return safe;
 }
 
-/** What a channel with this content may show of one account. `facts` are written by the program. */
-export interface ShownPart { title: string; detail: string[]; facts: string[] }
+/** What a channel with this content may show of one account. */
+export interface ShownPart extends ProgramFacts { title: string; detail: string[] }
 
 export function shownPart({ label, text, items, heads, listNames }: PartText, kind: ScheduleKind, content: ChannelContent, zone: string): ShownPart {
   const title = singleLine(label, Infinity).trimEnd();
   const about = isNothing(items) ? 'nothing new' : countLine(kind, items);
-  if (content === 'full') {
-    const lines = text === '' ? [isNothing(items) ? 'Nothing new.' : `Nothing noteworthy: ${about}.`] : text.split('\n');
-    const end = text === '' ? lines.length : lines.length - items.factLines;
-    const safe = (some: readonly string[]) => some.map(safeLine).filter((line) => line !== '');
-    return { title: `${title}:`, detail: safe(lines.slice(0, end)), facts: safe(lines.slice(end)) };
-  }
-  const synced = items.lastSync === undefined ? [] : [syncLine(items.lastSync, zone)];
-  if (content === 'minimal') return { title: `${title}: ${about}`, detail: [], facts: synced };
+  const safe = (lines: readonly string[]) => lines.map(safeLine).filter((line) => line !== '');
+  // The title of a minimal report has its counts already. Only a gap of the sync is not among them.
+  if (content === 'minimal') return { title: `${title}: ${about}`, detail: [], counts: syncLine(items, zone), names: [] };
+  const facts = programFacts(kind, items, heads, zone);
+  const [counts, names] = [safe(facts.counts), safe(facts.names)];
+  if (content === 'full') return { title: `${title}:`, detail: safe(text === '' ? emptyText(items, about) : text.split('\n')), counts, names };
   const headsOf = (ids: readonly number[]) => ids.flatMap((id) => heads.get(id) ?? []);
-  return {
-    title: `${title}: ${about}`,
-    detail: [...items.groups.flatMap((group) => [...(group.kind === 'mail' ? [] : [safeLine(groupTitle(group, listNames))]), ...headsOf(group.ids).map((head) => `- ${safeLine(headLine(head))}`)]), ...othersLine(items)],
-    facts: [...synced, ...raisedLines(headsOf(items.byRule.ids), items).map(safeLine)],
-  };
+  const detail = items.groups.flatMap((group) => [...(group.kind === 'mail' ? [] : [groupTitle(group, listNames)]), ...headsOf(group.ids).map((head) => `- ${headLine(head)}`)]);
+  return { title: `${title}: ${about}`, detail: safe(detail), counts, names };
 }
 
+/** Unless the facts of the program already say what there is. */
+const emptyText = (items: SectionItems, about: string): string[] =>
+  (isNothing(items) ? ['Nothing new.'] : items.total === 0 || hasHardFacts(items) ? [] : [`Nothing noteworthy: ${about}.`]);
+
 /** Cut to `room` characters, with a mark. Between words if there is a gap near, because the rest of a word can look like an address. */
-export function cutMarked(text: string, room: number): string {
+function cutMarked(text: string, room: number): string {
   return text.length <= room ? text : `${cutUnits(text, Math.max(0, room - MARK.length)).replace(/\s\S{0,40}$/u, '').trimEnd()}${MARK}`.slice(0, room);
 }
 
@@ -63,17 +64,18 @@ function sharesOf(lengths: readonly number[], room: number): number[] {
   return shares;
 }
 
-export function shareRoom(texts: readonly string[], separator: string, room: number): string {
-  const shares = sharesOf(texts.map(({ length }) => length), room - separator.length * (texts.length - 1));
-  return texts.map((text, index) => cutMarked(text, shares[index]!)).join(separator);
-}
-
-/** The accounts share the room, and in each the facts share it with the rest, so a long list or answer never pushes them out. */
+/** The accounts share the room. In each the counts of the program stay whole, and what is left is shared by the text before and the names after them. */
 export function reportText(parts: readonly ShownPart[], separator: string, room: number): string {
-  const blocks = parts.map(({ title, detail, facts }) => ({ title, rest: [detail.join('\n'), facts.join('\n')].filter((text) => text !== '') }));
-  const shares = sharesOf(blocks.map(({ title, rest }) => [title, ...rest].join('\n').length), room - separator.length * (parts.length - 1));
-  return blocks.map(({ title, rest }, index) => {
-    const own = shares[index]! - title.length - 1;
-    return rest.length === 0 || own < rest.length * (MARK.length + 1) ? cutMarked([title, ...rest].join('\n'), shares[index]!) : `${title}\n${shareRoom(rest, '\n', own)}`;
+  const blocks = parts.map((part) => ({ title: part.title, detail: part.detail.join('\n'), counts: part.counts.join('\n'), names: part.names.join('\n') }));
+  const shares = sharesOf(blocks.map(({ title, detail, counts, names }) => stacked(title, detail, counts, names).length), room - separator.length * (parts.length - 1));
+  return blocks.map(({ title, detail, counts, names }, index) => {
+    const share = shares[index]!;
+    const whole = stacked(title, detail, counts, names);
+    if (whole.length <= share) return whole;
+    const left = share - stacked(title, counts).length - [detail, names].filter((text) => text !== '').length;
+    if (left < MIN_SHARED_CHARS) return cutMarked(stacked(title, counts, detail, names), share);
+    const [forDetail, forNames] = sharesOf([detail.length, names.length], left);
+    return stacked(title, cutMarked(detail, forDetail!), counts, cutMarked(names, forNames!));
   }).join(separator);
 }
+const stacked = (...texts: string[]): string => texts.filter((text) => text !== '').join('\n');
