@@ -13,15 +13,16 @@ export type { FetchMessageObject, ImapFlow, ImapFlowError, ImapResponse } from '
 /** `connectionError` is the first `error` event of the client. */
 export interface ImapConnection { client: ImapFlow; connectionError: () => unknown }
 
-/** The only module that imports `imapflow`. Logs in under the transport rules of plan section 6.3. `signal` closes the connection. */
-export async function openConnection(timings: EngineTimings, account: ImapAccountConfig, credential: Secret, signal: AbortSignal): Promise<ImapConnection> {
+/** The only module that imports `imapflow`. Logs in under the transport rules of plan section 6.3. `signal` closes the connection. `beforeLogin` throws to stop the login. */
+export async function openConnection(timings: EngineTimings, account: ImapAccountConfig, credential: Secret, signal: AbortSignal, beforeLogin: () => void = () => {}): Promise<ImapConnection> {
   if (signal.aborted) throw stopped();
   let connectionError: unknown = null;
   const client = new ImapFlow({
     host: account.host, port: account.port, secure: account.tlsMode === 'tls',
     // Unset, the library would continue without encryption when STARTTLS is missing.
     ...(account.tlsMode === 'starttls' ? { doSTARTTLS: true } : {}),
-    auth: { user: account.username, pass: credential.reveal() },
+    // The library reads the password only when it logs in, which is after the greeting and STARTTLS.
+    auth: { user: account.username, get pass() { beforeLogin(); return credential.reveal(); } },
     tls: tlsOptions(account), clientInfo: { name: 'Mailtrix' },
     logger: false, disableCompression: true, disableAutoIdle: true, disableAutoEnable: true, disableIMAP4rev2: true,
     maxLiteralSize: LIMITS.maxLiteralBytes, maxResponseSize: LIMITS.maxResponseBytes,

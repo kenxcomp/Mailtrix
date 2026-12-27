@@ -25,7 +25,6 @@ import { readSource } from '../storage/source-messages.ts';
 import { readTransaction } from '../storage/transaction.ts';
 import { endOpen } from './confirm.ts';
 import type { ChatContext, Turn } from './context.ts';
-import { modelOf } from './standing.ts';
 import { messageOf } from './targets.ts';
 import { conversationOf, usableDraft } from './views.ts';
 
@@ -61,7 +60,7 @@ export async function startDraft(c: ChatContext, t: Turn, wish: DraftWish): Prom
   const { value: draft, source } = made;
   const owner = ownerOf(db, t);
   const hasMail = t.usedMail ?? false;
-  const text = draft.intent === null ? null : await writeOut(modelOf(c, t.accountId), owner, draft.messageId, { kind, author: 'chat', intent: draft.intent, source, bodyFormat: format, hasMail }, t.signal, c.bot.content);
+  const text = draft.intent === null ? null : await writeOut(c.ports.runnerFor(t.accountId), owner, draft.messageId, { kind, author: 'chat', intent: draft.intent, source, bodyFormat: format, hasMail }, t.signal, c.bot.content);
   await c.writer.run(owner, () => {
     conversationOf(db, t);
     const now = c.now();
@@ -112,7 +111,7 @@ export async function reviseDraft(c: ChatContext, t: Turn, revision: Revision): 
 
 /** A draft without a text takes the wish as notes for one. A wish that can repeat a body is kept from a model just like such a text. */
 async function textFor(c: ChatContext, t: Turn, draft: StoredDraft, wish: string): Promise<{ text: string; hasMail: boolean }> {
-  const runner = modelOf(c, t.accountId);
+  const runner = c.ports.runnerFor(t.accountId);
   const owner = ownerOf(c.db, t);
   const hasMail = t.usedMail ?? false;
   if (draft.text.trim() !== '') return { text: await revisedText(runner, owner, { ...draft, hasMail: draft.hasMail || hasMail }, revisable(draft, wish), t.signal), hasMail };

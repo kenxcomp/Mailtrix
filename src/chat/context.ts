@@ -13,17 +13,22 @@ export interface RunningBot {
   createdAt: number;
 }
 
+/** A model as a worker has it. */
+export type ChatModel = Pick<LlmRunner, 'ask' | 'hasModel'>;
+
 /** What a chat may ask of the rest of the program beside the database. A worker has them from `guarded` in `standing.ts`. */
 export interface ChatPorts {
   /** The models of an account, under its egress policy and daily limit. */
-  runnerFor: (accountId: string) => LlmRunner;
+  runnerFor: (accountId: string) => ChatModel;
   /** The name of an own folder as the mail server writes it. Changes nothing there. */
   findFolder: (accountId: string, folder: string, signal: AbortSignal) => Promise<string>;
   /** Operations, or attachments to fetch, wait in the database. */
   onWork: () => void;
 }
 /** The same as `src/app/chat-ports.ts` makes them. `assertWanted` is asked again after each wait, before the next login or request, so nobody can take them for the ports of a worker. */
-export interface OpenPorts extends Omit<ChatPorts, 'findFolder'> {
+export interface OpenPorts extends Omit<ChatPorts, 'findFolder' | 'runnerFor'> {
+  /** Without a look at the settings of a bot. */
+  runnerFor: (accountId: string) => LlmRunner;
   findFolder: (accountId: string, folder: string, signal: AbortSignal, assertWanted: () => void) => Promise<string>;
 }
 

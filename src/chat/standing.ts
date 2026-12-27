@@ -6,7 +6,7 @@ import { queueLine } from '../storage/chat-outbox.ts';
 import type { Writer } from '../storage/writer.ts';
 import type { LlmRunner } from '../triage/runner.ts';
 import { admit } from './allowlist.ts';
-import type { ChatContext, OpenPorts, RunningBot } from './context.ts';
+import type { ChatContext, ChatModel, OpenPorts, RunningBot } from './context.ts';
 import { BotChanged } from './inbound.ts';
 import type { ChatTransport } from './transport.ts';
 
@@ -46,15 +46,27 @@ export function maySpeak(standing: Standing): boolean {
   return current !== null && current.enabled && !current.discover;
 }
 
-/** The ways of a worker to the database, the mail server and the files of the chat. Each asks by itself, also after a wait inside of it, so that no caller has to. */
+/** The ways of a worker to the database, the models, the mail server and the files of the chat. Each asks by itself, also after a wait inside of it, so that no caller has to. */
 export function guarded(standing: Standing, { writer, ports, download }: { writer: Writer; ports: OpenPorts; download: ChatTransport['download'] }): Pick<ChatContext, 'writer' | 'ports' | 'load'> {
   const assertWanted = () => { assertCurrent(standing); };
   return {
     writer: writer.guardedBy(assertWanted),
-    ports: { ...ports, findFolder: async (accountId, folder, signal) => { assertWanted(); return ports.findFolder(accountId, folder, signal, assertWanted); } },
+    ports: {
+      ...ports, runnerFor: (accountId) => guardedModel(ports.runnerFor(accountId), assertWanted),
+      findFolder: async (accountId, folder, signal) => { assertWanted(); return ports.findFolder(accountId, folder, signal, assertWanted); },
+    },
     load: async (file, maxBytes, signal) => { assertWanted(); return download(file, maxBytes, signal, () => { assertWanted(); return true; }); },
   };
 }
+
+/** Asked in the prompt too, so that a question is neither counted nor logged if the answer is known by then. */
+const guardedModel = (runner: LlmRunner, assertWanted: () => void): ChatModel => ({
+  hasModel: (owner) => runner.hasModel(owner),
+  async ask(owner, question, signal) {
+    assertWanted();
+    return runner.ask(owner, { ...question, assertWanted, prompt: (content, state) => { assertWanted(); return question.prompt(content, state); } }, signal);
+  },
+});
 
 type Message = Pick<InboxRow, 'id' | 'conversationId' | 'sentAt'>;
 /** The rule for a message that came in, once more in the transaction that deals with it. If it is not admitted now, it is over. */
@@ -77,15 +89,4 @@ function admitUnder(bot: BotRow, { db, now }: ChatContext, { id, conversationId,
   finishMessage(db, id);
   if (admission === 'old') queueLine(db, conversationId, CHAT_TEXT.oldMessages(1), at);
   return false;
-}
-
-/** The models of an account. Nothing goes to them under settings that have changed, also not when a question is repeated. */
-export function modelOf(c: ChatContext, accountId: string): Pick<LlmRunner, 'ask'> {
-  const runner = c.ports.runnerFor(accountId);
-  return {
-    async ask(owner, question, signal) {
-      assertCurrent(c);
-      return runner.ask(owner, { ...question, prompt: (content, state) => { assertCurrent(c); return question.prompt(content, state); } }, signal);
-    },
-  };
 }

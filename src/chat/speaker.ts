@@ -2,16 +2,29 @@ import type { ChatBotKind, ChatType } from '../domain/contracts/chat-names.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
 import type { Clock } from '../domain/ports.ts';
 import type { ChatContext } from './context.ts';
+import { BotChanged } from './inbound.ts';
 import type { ChatMessage, SendOutcome, StillWanted } from './transport.ts';
 
 const MINUTE_MS = 60_000;
 
 /** How a message ended for which there was a request. */
 export type MadeRequest = Exclude<SendOutcome, { kind: 'unwanted' }>;
+/** Sends a message and gives it its row in the log if there was a request, also if only the repetition of a refused one was stopped. */
+export async function sendAudited(send: () => Promise<SendOutcome>, audit: (outcome: MadeRequest) => Promise<void>): Promise<SendOutcome> {
+  let outcome: SendOutcome;
+  try { outcome = await send(); } catch (error) {
+    if (error instanceof BotChanged && error.refused !== null) await audit({ kind: 'rejected', code: error.refused });
+    throw error;
+  }
+  if (outcome.kind !== 'unwanted') await audit(outcome);
+  else if (outcome.refused !== undefined) await audit({ kind: 'rejected', code: outcome.refused });
+  return outcome;
+}
+
 export interface SpeakerDeps {
   kind: ChatBotKind; clock: Clock;
   send: (chatId: string, message: ChatMessage, id: string, signal: AbortSignal, isWanted: StillWanted) => Promise<SendOutcome>;
-  /** One row in the log for each request, however it ended. */
+  /** One row in the log for each message with a request, however it ended. */
   audit: (outcome: MadeRequest) => Promise<void>;
 }
 
@@ -42,9 +55,7 @@ export function createSpeaker({ kind, clock, send, audit }: SpeakerDeps): ChatCo
       const { recent } = line;
       const said = line.last.then(async () => {
         await turn(recent, chat.type, signal);
-        const outcome = await send(chat.id, message, id, signal, isWanted).finally(() => { recent[recent.length - 1] = now(); });
-        if (outcome.kind !== 'unwanted') await audit(outcome);
-        return outcome;
+        return sendAudited(() => send(chat.id, message, id, signal, isWanted).finally(() => { recent[recent.length - 1] = now(); }), audit);
       });
       line.last = said.catch(() => {});
       return said;

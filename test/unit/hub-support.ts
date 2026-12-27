@@ -82,6 +82,7 @@ export async function askFake<T>(question: Question<T>, accountId: string, model
   const request = question.prompt(content, egressState());
   // As the real runner: nothing leaves.
   if (request === null) return { answer: null, reason: 'egress_denied' };
+  question.assertWanted?.();
   const text = await model({ accountId, ...request });
   return text === null ? { answer: null, reason: 'llm_unavailable' } : { answer: question.parse(text, (said) => said, egressState()), profileId: 'm' };
 }

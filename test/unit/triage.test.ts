@@ -5,6 +5,7 @@ import { createHttpTransport } from '../../src/app/http.ts';
 import { prepareHome } from '../../src/app/paths.ts';
 import { unreadableMessage } from '../../src/content/message.ts';
 import type { EgressPolicy, LlmProviderKind, SecurityLevel } from '../../src/domain/contracts/enums.ts';
+import { MailtrixError } from '../../src/domain/errors.ts';
 import type { HttpTransport } from '../../src/domain/ports.ts';
 import { Secret } from '../../src/domain/secret.ts';
 import { untrustedText as u } from '../../src/domain/text.ts';
@@ -20,7 +21,7 @@ import { isCloudTagged, runsOnThisMachine } from '../../src/triage/llm/locality.
 import { syntheticPrompt } from '../../src/triage/prompt.ts';
 import { decide, matches, type Rule, type TriageSubject } from '../../src/triage/rule-engine.ts';
 import { LlmRunner } from '../../src/triage/runner.ts';
-import type { TriageCheckpoint } from '../../src/triage/ports.ts';
+import type { Question, TriageCheckpoint } from '../../src/triage/ports.ts';
 import { triagePending } from '../../src/triage/worker.ts';
 import { FakeClock, MemoryCredentialStore, MockHttpServer, type MockHttpReply } from '../support/fakes.ts';
 import { tempDir } from '../support/system.ts';
@@ -162,7 +163,7 @@ async function setup(t: test.TestContext, options: Setup = {}) {
   const run = (signal = new AbortController().signal) => triagePending({ store, runner, checkpoint }, owner, signal);
   const results = () => db.prepare('SELECT engine, fallback_reason FROM triage_results ORDER BY message_id').all().map((r) => `${r['engine']}:${r['fallback_reason']}`);
   const audits = () => db.prepare("SELECT detail_json FROM audit_log WHERE event = 'llm.request'").all().map((r) => JSON.parse(String(r['detail_json'])) as Record<string, unknown>);
-  return { db, mock, clock, credentials, hook, run, add, results, audits, owner };
+  return { db, mock, clock, credentials, hook, run, add, results, audits, owner, runner };
 }
 
 test('egress: what leaves depends on policy and destination', async (t) => {
@@ -300,6 +301,28 @@ test('limits, backfill, missing keys, hanging and hostile answers fall back', as
   none.db.exec('DELETE FROM llm_profiles');
   await none.run();
   assert.deepEqual(none.results(), ['rules:null']);
+});
+
+test('a question that is not wanted any more is not sent in any attempt, and neither repeats nor pauses anything', async (t) => {
+  const { mock, owner, runner, hook, audits } = await setup(t);
+  // The code that would otherwise be tried again and pause the model.
+  const stop = new MailtrixError('llm_unavailable', 'not wanted');
+  let isWanted = true;
+  const question: Question<string> = { purpose: 'chat', messageId: null, schema: () => ({}), prompt: () => syntheticPrompt(), parse: (said) => said, assertWanted: () => { if (!isWanted) throw stop; } };
+  const ask = () => runner.ask(owner, question, new AbortController().signal);
+  hook.at = (name) => { if (name === 'llm.after_authorize') isWanted = false; };
+  await assert.rejects(ask(), (error) => error === stop);
+  assert.deepEqual([mock.requests.length, audits().length], [0, 1]);
+  // Before the second attempt.
+  isWanted = true;
+  hook.at = (name) => { if (name === 'llm.after_authorize' && mock.requests.length === 1) isWanted = false; };
+  mock.reply = () => ({ status: 503 });
+  await assert.rejects(ask(), (error) => error === stop);
+  assert.deepEqual([mock.requests.length, audits().length], [1, 3]);
+  isWanted = true;
+  hook.at = () => {};
+  mock.reply = () => ({ body: JSON.stringify(REPLIES['openai-compatible']) });
+  assert.deepEqual(await ask(), { answer: text, profileId: 'p' });
 });
 
 test('interrupted jobs of one account can be recovered alone', async (t) => {

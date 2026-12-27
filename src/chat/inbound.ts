@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { CHAT_TEXT } from '../domain/contracts/chat-names.ts';
+import type { ErrorCode } from '../domain/contracts/enums.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
 import { MailtrixError } from '../domain/errors.ts';
 import { ensureConversation } from '../storage/chat-conversations.ts';
@@ -12,8 +13,14 @@ import type { ChatFile, InboundMessage } from './transport.ts';
 /** What is kept of a message until it is dealt with. */
 export interface Payload { typed: string | null; quoted: string | null; files: ChatFile[]; leftOut: InboundMessage['leftOut'] }
 
-/** The bot was set up anew since its worker started. What came in is asked for again under the new settings. */
-export class BotChanged extends MailtrixError { constructor() { super('conflict', 'the settings of the chat bot changed'); } }
+/**
+ * The bot was set up anew since its worker started. What came in is asked for again under the new settings. `refused`: this
+ * stopped only the repetition of a request, which the service had refused with this code.
+ */
+export class BotChanged extends MailtrixError {
+  readonly refused: ErrorCode | null;
+  constructor(refused: ErrorCode | null = null) { super('conflict', 'the settings of the chat bot changed'); this.refused = refused; }
+}
 
 const EMPTY = (message: InboundMessage) => message.typed === null && message.quoted === null && message.files.length === 0 && message.leftOut === null;
 

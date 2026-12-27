@@ -53,6 +53,11 @@ test('of the tables with settings a chat only has the functions that read', () =
   }
 });
 
+test('only the file that guards the ways of a worker can have them open', () => {
+  const having = chatFiles.filter((file) => /\b(?:OpenPorts|LlmRunner)\b/.test(readFileSync(join(ROOT, file), 'utf8')));
+  assert.deepEqual(having.sort(), ['src/chat/context.ts', 'src/chat/standing.ts']);
+});
+
 test('only one file of a worker reads the stored bot and compares it with the one of the worker', () => {
   const readers = [...chatFiles, 'src/app/chat-runner.ts'].filter((file) => importsOf(file).some(({ target, names }) => target === 'src/storage/chat-bots.ts' && names.includes('getBot')));
   assert.deepEqual(readers, ['src/chat/standing.ts']);

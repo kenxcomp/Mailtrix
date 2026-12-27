@@ -115,8 +115,9 @@ export class ChatRunner {
             return bytes;
           } catch (error) {
             vitals.assertAlive();
-            // Then the file was not asked for.
-            if (error instanceof MailtrixError && !(error instanceof BotChanged)) await audited('file', { kind: 'rejected', code: error.code });
+            // Null if the file was not asked for before the settings changed.
+            const code = error instanceof BotChanged ? error.refused : error instanceof MailtrixError ? error.code : null;
+            if (code !== null) await audited('file', { kind: 'rejected', code });
             throw error;
           }
         },

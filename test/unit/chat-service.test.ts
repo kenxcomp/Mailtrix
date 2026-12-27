@@ -96,6 +96,25 @@ test('a Feishu app is found over its own host, and its token stays in memory', a
   for (const secret of [FEISHU_APP.app_id, FEISHU_APP.app_secret, ...feishu.tokens.keys()]) assert.ok(!everything.includes(secret));
 });
 
+test('a test message that Feishu refused has its row, also if the settings change before it is repeated', async (t) => {
+  for (const change of ['none', 'revoked'] as const) {
+    const f = hubHome(t);
+    const feishu = await FakeFeishu.start(f.net, f.clock);
+    await f.services.chats.add({ id: 'work', kind: 'feishu', content: 'metadata', accountIds: ['a'], userIds: ['ou_user0000000001'], chatIds: ['oc_private0001', 'oc_private0002'] }, FEISHU_APP);
+    let sent = 0;
+    feishu.host.intercept = ({ url: { pathname } }) => {
+      if (pathname.endsWith('/messages')) { sent += 1; if (sent === 1) return { status: 400, json: { code: 99991663, msg: 'invalid' } }; }
+      // The new token, on which the second attempt waits.
+      if (pathname.endsWith('/tenant_access_token/internal') && sent === 1 && change === 'revoked') f.services.chats.revoke('work', { userIds: ['ou_user0000000001'] });
+      return undefined;
+    };
+    const testing = f.services.chats.test('work', { send: true });
+    if (change === 'none') await testing; else await assert.rejects(testing, hasCode('conflict'));
+    const rows = f.rows("SELECT actor, outcome, json_extract(detail_json, '$.code') FROM audit_log WHERE event = 'chat.request'");
+    assert.deepEqual([sent, rows], change === 'none' ? [3, ['cli sent -', 'cli sent -']] : [1, ['cli rejected auth_failed']]);
+  }
+});
+
 test('the last twenty strangers are kept as ids, and the log gets their number once in an hour', async (t) => {
   const f = await home(t);
   await f.services.chats.add(bot, { token: CHAT_TELEGRAM_TOKEN });

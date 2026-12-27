@@ -29,9 +29,9 @@ export async function checkDestination(connection: ImapConnection, folder: strin
   return found.path;
 }
 
-/** The same question on a connection of its own, for a preview. `assertWanted` is asked right before the login and before the request. */
+/** The same question on a connection of its own, for a preview. `assertWanted` is asked before the connection, right before the login and before the request. */
 export async function findFolder(account: ImapAccountConfig, credential: Secret, folder: string, refusedFolders: readonly string[], signal: AbortSignal, assertWanted: () => void, timings: EngineTimings = {}): Promise<string> {
   assertWanted();
-  const connection = await openConnection(timings, account, credential, signal);
+  const connection = await openConnection(timings, account, credential, signal, assertWanted);
   try { assertWanted(); return await checkDestination(connection, folder, refusedFolders); } finally { await closeConnection(connection.client); }
 }

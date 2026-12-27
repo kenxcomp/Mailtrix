@@ -41,8 +41,8 @@ export type SendOutcome =
   /** Not taken. It can be tried again. */
   | { kind: 'retry'; code: ErrorCode; retryAfterMs: number | null }
   | { kind: 'rejected'; code: ErrorCode }
-  /** No request was made, because the receiver may not have it any more. */
-  | { kind: 'unwanted' };
+  /** Stopped, because the receiver may not have it any more. There was no request, or one that the service refused with the code in `refused`. */
+  | { kind: 'unwanted'; refused?: ErrorCode };
 /** Asked right before each request that carries a message or a file. Throws `BotChanged` if the settings changed. */
 export type StillWanted = () => boolean;
 

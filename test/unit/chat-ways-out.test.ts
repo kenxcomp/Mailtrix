@@ -13,24 +13,26 @@ import { deleteBot, disableBot, enableBot, getBot, removeAllowed } from '../../s
 import { insertInbox } from '../../src/storage/chat-inbox.ts';
 import { queueLine } from '../../src/storage/chat-outbox.ts';
 import { Writer } from '../../src/storage/writer.ts';
-import type { LlmRunner } from '../../src/triage/runner.ts';
-import type { Question } from '../../src/triage/ports.ts';
+import { insertProfile } from '../../src/storage/accounts.ts';
+import { EgressStorage } from '../../src/storage/egress.ts';
+import { LlmRunner } from '../../src/triage/runner.ts';
 import { selfSignedCert } from '../support/certs.ts';
 import { FakeFeishu, FEISHU_APP } from '../support/fake-feishu.ts';
 import { FakeImapServer } from '../support/fake-imap.ts';
 import { CHAT_TELEGRAM_TOKEN, FakeTelegram, telegramCall } from '../support/fake-telegram.ts';
 import { eventually } from '../support/system.ts';
 import { approving, hasCode, seedBot, seedConversation } from './chat-support.ts';
-import { askFake, hubHome } from './hub-support.ts';
+import { hubHome } from './hub-support.ts';
 
 /**
  * Every way out of a worker, against every change that takes away its permission. The change comes at the last wait before
- * the way out, while the worker itself still knows nothing of it. Everything but the services, the mail server and the model is real.
+ * the way out, while the worker itself still knows nothing of it. Everything but the services, the mail server and the client of the model is real.
  */
 
 const cert = selfSignedCert();
 const PEOPLE = { telegram: { user: '42', chat: '42', others: ['43'] }, feishu: { user: 'ou_user0000000001', chat: 'oc_private0001', others: ['ou_2'] } } as const;
 type Kind = keyof typeof PEOPLE;
+const NOTHING = { requests: 0, prompts: 0, connections: 0, logins: 0, folders: 0, audits: 0 };
 
 async function setup(t: TestContext, kind: Kind) {
   const f = hubHome(t);
@@ -48,12 +50,13 @@ async function setup(t: TestContext, kind: Kind) {
 
   /** What happens at the point that a case names, once, and what the worker had done by then. */
   let armed: { at: string; run: () => void } | null = null;
-  const seen = { requests: 0, prompts: 0, connections: 0, folders: 0, audits: 0 };
+  const seen = { ...NOTHING };
   let isPast = false;
   const asked = { prompts: 0 };
   const imap: { server: FakeImapServer | null } = { server: null };
   const now = () => ({
     requests: f.net.sent.filter(({ url }) => /\/sendMessage$|\/file\/bot|\/im\/v1\/messages/.test(url)).length, prompts: asked.prompts, connections: imap.server?.connections ?? 0,
+    logins: imap.server?.commands.filter(({ name }) => name === 'LOGIN' || name === 'AUTHENTICATE').length ?? 0,
     // The library asks for `LIST "" ""` by itself while it connects, which names no folder.
     folders: imap.server?.commands.filter(({ name, args }) => name === 'LIST' && args.includes('*')).length ?? 0, audits: Number(f.rows("SELECT count(*) FROM audit_log WHERE event = 'chat.request'")[0]),
   });
@@ -69,26 +72,24 @@ async function setup(t: TestContext, kind: Kind) {
   let isSpent = false;
   feishu.host.intercept = ({ url: { pathname } }) => {
     if (pathname.endsWith('/tenant_access_token/internal')) { tokens += 1; reach(tokens === 1 ? 'token' : 'renewal'); }
-    if (pathname.endsWith('/messages') && armed?.at === 'renewal' && !isSpent) { isSpent = true; return { status: 400, json: { code: 99991663, msg: 'invalid' } }; }
+    if (/\/messages$|\/resources\//.test(pathname) && armed?.at === 'renewal' && !isSpent) { isSpent = true; return { status: 400, json: { code: 99991663, msg: 'invalid' } }; }
     return undefined;
   };
   telegram.host.intercept = (request) => { const { method } = telegramCall(request); if (method === 'getFile') reach('getFile'); if (method === 'getUpdates') reach('poll'); return undefined; };
   const model = { answer: (): string => JSON.stringify({ step: 'reply', text: 'BODYTEXT' }) };
-  const runner = {
-    hasModel: () => true,
-    async ask(_owner: unknown, question: Question<unknown>) {
-      // The real one reads the login of the model here.
-      await delay(1);
-      reach('model');
-      return askFake({ ...question, prompt: (...about) => { const made = question.prompt(...about); asked.prompts += 1; return made; } }, 'a', async () => { await delay(1); return model.answer(); });
-    },
-  } as unknown as LlmRunner;
-
   const vitals = new Vitals();
+  const writer = new Writer(f.db, vitals.assertAlive);
+  insertProfile(f.db, { id: 'p', generation: 'g', credentialRef: null, provider: 'openai-compatible', baseUrl: 'http://127.0.0.1:9/v1', model: 'm', runsLocally: true, dailyLimit: 500 });
+  f.db.exec("UPDATE accounts SET llm_profile_id = 'p' WHERE id = 'a'");
+  const runner = new LlmRunner({
+    egress: new EgressStorage(f.db, writer, () => f.clock.now(), 'daemon', () => ''), credentials: f.credentials, http: f.net.transport, clock: f.clock, timings: { attemptMs: 5_000, totalMs: 5_000 },
+    checkpoint: async (name) => { await delay(1); reach(name); },
+    createClient: () => ({ complete: async () => { asked.prompts += 1; await delay(1); return model.answer(); } }),
+  });
   const tasks = new Set<Promise<void>>();
   const credentials = Object.assign(Object.create(f.credentials) as typeof f.credentials, { get: async (ref: string) => { const secret = await f.credentials.get(ref); await delay(1); if (ref !== credentialRef && !ref.startsWith(`${credentialRef}-`)) reach('login'); return secret; } });
   const bots = createChatBots({
-    ...approving(f), db: f.db, home: f.home, writer: new Writer(f.db, vitals.assertAlive), clock: f.clock, vitals, logger: silentLogger, random: () => 0.5, http: f.net.transport, sockets: feishu.sockets,
+    ...approving(f), db: f.db, home: f.home, writer, clock: f.clock, vitals, logger: silentLogger, random: () => 0.5, http: f.net.transport, sockets: feishu.sockets,
     credentials, redactor: createRedactor(), timings: {}, runnerFor: () => runner, reach: async () => {}, operationReach: async () => {},
     track: (task) => { const kept = task.finally(() => { tasks.delete(kept); }); tasks.add(kept); },
   });
@@ -106,9 +107,11 @@ async function setup(t: TestContext, kind: Kind) {
   const withServer = async () => {
     await withMail();
     const server = imap.server = await FakeImapServer.start({ security: 'tls', ...cert, extensions: ['MOVE', 'UIDPLUS'] });
+    // With it the library sends one more command between the greeting and the login.
+    server.extensions.add('ID');
     t.after(() => server.stop());
     server.mailbox('Work');
-    server.fault = ({ name }) => { if (name === 'LOGIN' || name === 'AUTHENTICATE') reach('logged in'); return undefined; };
+    server.fault = ({ name }) => { if (name === 'ID') reach('greeted'); if (name === 'LOGIN' || name === 'AUTHENTICATE') reach('logged in'); return undefined; };
     f.db.prepare("UPDATE accounts SET host = ?, port = ?, username = ?, trusted_cert_pem = ?, write_policy = 'gated_send', granted_policy = 'gated_send' WHERE id = 'a'").run(server.host, server.port, server.user, cert.cert);
     await f.credentials.set(String(f.db.prepare("SELECT credential_ref FROM accounts WHERE id = 'a'").get()!['credential_ref']), new Secret(server.password));
   };
@@ -133,7 +136,7 @@ async function setup(t: TestContext, kind: Kind) {
     isPast: () => isPast, reached: reach,
     stop: async () => { vitals.cutOff(); tg.release(); await Promise.all(tasks); },
     /** What the worker did after the change. */
-    after: () => { const late = now(); return { requests: late.requests - seen.requests, prompts: late.prompts - seen.prompts, connections: late.connections - seen.connections, folders: late.folders - seen.folders, audits: late.audits - seen.audits }; },
+    after: () => { const late = now(); return { requests: late.requests - seen.requests, prompts: late.prompts - seen.prompts, connections: late.connections - seen.connections, logins: late.logins - seen.logins, folders: late.folders - seen.folders, audits: late.audits - seen.audits }; },
   };
 }
 type Home = Awaited<ReturnType<typeof setup>>;
@@ -146,7 +149,6 @@ const CHANGES: Record<string, (f: Home) => void> = {
   'the bot is set up again': (f) => { f.setUpAgain(); },
 };
 const FILE: ChatFile = { kind: 'document', id: 'file_1', messageId: 'om_1', name: 'a.txt', size: 5 };
-const NOTHING = { requests: 0, prompts: 0, connections: 0, folders: 0, audits: 0 };
 const BROKEN = "SELECT text FROM chat_outbox WHERE text LIKE '%because of an error in Mailtrix%'";
 const DRAFT = { step: 'draft_reply', mail: 'm1', intent: 'yes' };
 
@@ -159,14 +161,22 @@ interface Way {
   allowed: (f: Home) => void;
   /** More than that nothing is asked for. */
   denied?: (f: Home, change: string) => void;
+  /** Rows of the log for what was asked for before the change. */
+  audits?: number;
   /** Changes that make no sense here. */
   leftOut?: readonly string[];
 }
 const asks = (what: keyof typeof NOTHING, count = 1) => (f: Home): void => { assert.ok(f.after()[what] >= count, `${what}: ${JSON.stringify(f.after())}`); };
+const refused = (f: Home): string[] => f.rows("SELECT outcome, json_extract(detail_json, '$.request'), json_extract(detail_json, '$.code') FROM audit_log WHERE event = 'chat.request'");
 const none = (sql: string) => (f: Home): void => { assert.deepEqual(f.rows(sql), []); };
 
 const WAYS: Record<string, Way> = {
-  'a question to a model': { kind: 'telegram', at: 'model', begin: (f) => { f.put('read it'); }, allowed: asks('prompts') },
+  'a question to a model': {
+    kind: 'telegram', at: 'llm.before_authorize', begin: (f) => { f.put('read it'); }, allowed: asks('prompts'),
+    // Known in time, so it is not even counted.
+    denied: none("SELECT id FROM audit_log WHERE event = 'llm.request'"),
+  },
+  'a question to a model that is authorized already': { kind: 'telegram', at: 'llm.after_authorize', begin: (f) => { f.put('read it'); }, allowed: asks('prompts') },
   'a file of Feishu behind the token': {
     kind: 'feishu', at: 'token', begin: (f) => { f.feishu.resource('om_1', 'file_1', Buffer.from('bytes')); f.put(null, [FILE]); },
     allowed: (f) => { assert.equal(f.rows('SELECT id FROM chat_files').length, 1); }, denied: none('SELECT id FROM chat_files'),
@@ -176,6 +186,7 @@ const WAYS: Record<string, Way> = {
     allowed: (f) => { assert.equal(f.rows('SELECT id FROM chat_files').length, 1); }, denied: none('SELECT id FROM chat_files'),
   },
   'the mail server behind the login in the Keychain': { kind: 'telegram', at: 'login', begin: async (f) => { await f.withServer(); f.put('/move m1 Work'); }, allowed: asks('connections') },
+  'the login at the mail server behind its greeting': { kind: 'telegram', at: 'greeted', begin: async (f) => { await f.withServer(); f.put('/move m1 Work'); }, allowed: asks('logins') },
   'the folders of the mail server behind the connection': { kind: 'telegram', at: 'logged in', begin: async (f) => { await f.withServer(); f.put('/move m1 Work'); }, allowed: asks('folders') },
   'a write to the database after a model': {
     kind: 'telegram', at: 'writing', begin: async (f) => {
@@ -186,7 +197,20 @@ const WAYS: Record<string, Way> = {
     allowed: (f) => { assert.equal(f.rows('SELECT id FROM drafts').length, 1); }, denied: none('SELECT id FROM drafts'),
   },
   'an answer behind the token': { kind: 'feishu', at: 'token', begin: (f) => { f.put('/status'); }, allowed: asks('requests') },
-  'an answer behind the renewal of a spent token': { kind: 'feishu', at: 'renewal', begin: (f) => { f.put('/status'); }, allowed: asks('requests') },
+  'an answer behind the renewal of a spent token': { kind: 'feishu', at: 'renewal', begin: (f) => { f.put('/status'); }, allowed: asks('requests'), audits: 1, denied: (f) => { assert.deepEqual(refused(f), ['rejected feishu.send auth_failed']); } },
+  'a line of the outbox behind the renewal of a spent token': {
+    kind: 'feishu', at: 'renewal', begin: (f) => { queueLine(f.db, f.conversation, 'Done.', f.now()); }, allowed: asks('requests'), audits: 1,
+    // The same as for a line that was stopped before its first request.
+    denied: (f, change) => {
+      assert.deepEqual(refused(f), ['rejected feishu.send auth_failed']);
+      assert.deepEqual(f.rows('SELECT state, attempts FROM chat_outbox'), change.includes('again') ? [] : change.includes('taken off') ? ['failed 1'] : ['pending 0']);
+    },
+  },
+  'a file of Feishu behind the renewal of a spent token': {
+    kind: 'feishu', at: 'renewal', begin: (f) => { f.feishu.resource('om_1', 'file_1', Buffer.from('bytes')); f.put(null, [FILE]); }, audits: 1,
+    allowed: (f) => { assert.equal(f.rows('SELECT id FROM chat_files').length, 1); },
+    denied: (f) => { assert.deepEqual(refused(f), ['rejected feishu.resource auth_failed']); none('SELECT id FROM chat_files')(f); },
+  },
   'a part of a preview': {
     kind: 'feishu', at: 'token', begin: (f) => { f.put('/remember Be brief'); }, allowed: asks('requests'),
     // It ends without a word, also where the bot is on again later.
@@ -236,7 +260,7 @@ for (const [name, way] of Object.entries(WAYS)) {
   for (const [change, make] of Object.entries(CHANGES)) {
     if (way.leftOut?.includes(change)) continue;
     test(`way out: ${name}, closed when ${change}`, (t) => run(t, make, (f) => {
-      assert.deepEqual(f.after(), NOTHING);
+      assert.deepEqual(f.after(), { ...NOTHING, audits: way.audits ?? 0 });
       way.denied?.(f, change);
       if (change === 'the bot is set up again') {
         for (const table of ['chat_conversations', 'chat_inbox', 'chat_outbox', 'chat_entries', 'chat_confirmations', 'chat_files']) none(`SELECT * FROM ${table}`)(f);

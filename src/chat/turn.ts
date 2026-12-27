@@ -16,7 +16,6 @@ import { stepPrompt, type Taken } from './history.ts';
 import { filterReply } from './output-filter.ts';
 import { BotChanged } from './inbound.ts';
 import { say } from './say.ts';
-import { modelOf } from './standing.ts';
 import { takeStep } from './steps.ts';
 import { accountLines, code, own, sentence, type Told } from './views.ts';
 
@@ -29,7 +28,7 @@ const plain = (metadata: string): Told => ({ metadata, full: null });
 /** One message to a model, step by step (plan 4B, section 6.6). `first`: what the program knows already, such as files that came with it. */
 export async function runTurn(c: ChatContext, t: Turn, { earlier, message, first }: { earlier: readonly Entry[]; message: string | null; first: readonly Taken[] }): Promise<void> {
   const owner = required(getAccount(c.db, t.accountId), 'account');
-  const runner = modelOf(c, t.accountId);
+  const runner = c.ports.runnerFor(t.accountId);
   const taken: Taken[] = [];
   /** Whether a body or summary was in any question of this turn. */
   let usedMail = false;

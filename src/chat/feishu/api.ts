@@ -3,7 +3,7 @@ import { MailtrixError } from '../../domain/errors.ts';
 import type { HttpResponse } from '../../domain/ports.ts';
 import { retryAfterMs } from '../../providers/retry-after.ts';
 import type { ChatFile, ChatIdentity, ChatMessage, SendOutcome, StillWanted } from '../transport.ts';
-import { callVendor, fileOf, objectOf, outcomeOfFailure, type VendorCall } from '../vendor-call.ts';
+import { afterRefusal, callVendor, fileOf, objectOf, outcomeOfFailure, type VendorCall } from '../vendor-call.ts';
 import { feishuPost } from './post.ts';
 import { FeishuToken, type FeishuDeps } from './token.ts';
 
@@ -41,7 +41,8 @@ export class FeishuApi {
   async #call(call: VendorCall, signal: AbortSignal): Promise<HttpResponse> {
     let token = await this.#token.get(signal);
     for (let attempt = 1; ; attempt += 1) {
-      const response = await callVendor(this.#deps, { ...call, headers: { authorization: `Bearer ${token}` } }, signal);
+      const response = await callVendor(this.#deps, { ...call, headers: { authorization: `Bearer ${token}` } }, signal)
+        .catch((error: unknown) => { throw attempt > 1 ? afterRefusal(error, 'auth_failed') : error; });
       const refusal = refusalOf(response, call.maxBytes !== undefined, this.#deps.clock.now());
       if (refusal === null) return response;
       if (refusal !== 'spent') throw refusal;

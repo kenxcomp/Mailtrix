@@ -14,8 +14,16 @@ export type VendorCall = Pick<HttpRequest, 'url' | 'method'> & { json?: object; 
 
 /** They carry text to a chat or a file out of one. The others serve the bot itself. */
 const PROTECTED: ReadonlySet<ChatRequestKind> = new Set<ChatRequestKind>(['telegram.sendMessage', 'telegram.getFile', 'telegram.file', 'feishu.send', 'feishu.resource']);
-/** Nobody may have it any more, so the request was not made. */
-class Unwanted extends MailtrixError { constructor() { super('conflict', 'this is not wanted any more'); } }
+/** Nobody may have it any more, so the request was not made. `refused` as for `BotChanged`. */
+class Unwanted extends MailtrixError {
+  readonly refused: ErrorCode | null;
+  constructor(refused: ErrorCode | null = null) { super('conflict', 'this is not wanted any more'); this.refused = refused; }
+}
+/** For the end of a repeated request: if it was stopped, the first one was made all the same and needs its row in the log. */
+export function afterRefusal(error: unknown, refused: ErrorCode): unknown {
+  if (error instanceof BotChanged) return new BotChanged(refused);
+  return error instanceof Unwanted ? new Unwanted(refused) : error;
+}
 
 /**
  * One request of the frozen list. A Telegram address holds the token, so no error may repeat it: those of the transport never do.
@@ -44,7 +52,7 @@ export function objectOf(response: HttpResponse): Record<string, unknown> {
 /** What the end of a request says about a message. `refusals` mean that the service has not taken it. */
 export function outcomeOfFailure(error: unknown, refusals: ReadonlySet<ErrorCode>): SendOutcome {
   if (!(error instanceof MailtrixError) || error instanceof BotChanged) throw error;
-  if (error instanceof Unwanted) return { kind: 'unwanted' };
+  if (error instanceof Unwanted) return { kind: 'unwanted', ...(error.refused === null ? {} : { refused: error.refused }) };
   if (error.code === 'rate_limited') return { kind: 'retry', code: error.code, retryAfterMs: error.retryAfterMs };
   if (refusals.has(error.code)) return { kind: 'rejected', code: error.code };
   return error.requestSent === false ? { kind: 'retry', code: error.code, retryAfterMs: null } : { kind: 'unknown', code: error.code };

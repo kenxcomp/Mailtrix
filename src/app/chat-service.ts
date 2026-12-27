@@ -2,6 +2,7 @@ import { CHAT_BOT_KINDS, CHAT_CONTENTS, CHAT_EXTERNAL_IDS, CHAT_HOSTS, CHAT_TEXT
 import { chatBotIdSchema, chatSecretSchemas } from '../domain/contracts/chat-schemas.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
 import { MailtrixError } from '../domain/errors.ts';
+import { sendAudited } from '../chat/speaker.ts';
 import { assertCurrent } from '../chat/standing.ts';
 import { plainMessage, type ChatIdentity } from '../chat/transport.ts';
 import { getAccount } from '../storage/accounts.ts';
@@ -118,8 +119,10 @@ export function chatService(context: ServiceContext): ChatServices['chats'] {
       for (const chatId of send ? seen.chatIds : []) {
         const message = plainMessage(CHAT_TEXT.test);
         const isWanted = () => { assertCurrent({ db, bot: seen }); return true; };
-        const outcome = service.kind === 'telegram' ? await service.api.send(chatId, message, signal, isWanted) : await service.api.send(chatId, message, crypto.randomUUID(), signal, isWanted);
-        if (outcome.kind !== 'unwanted') await immediateWithRetry(db, () => auditRequest(db, 'cli', seen, 'message', outcome, now()));
+        const outcome = await sendAudited(
+          () => (service.kind === 'telegram' ? service.api.send(chatId, message, signal, isWanted) : service.api.send(chatId, message, crypto.randomUUID(), signal, isWanted)),
+          (made) => immediateWithRetry(db, () => auditRequest(db, 'cli', seen, 'message', made, now())),
+        );
         if (outcome.kind === 'sent') sentTo.push(chatId);
       }
       if (send && sentTo.length === 0) throw new MailtrixError('channel_rejected', 'the service took no message; the bot has to be a member of the chat, and with Telegram the user has to write first');
