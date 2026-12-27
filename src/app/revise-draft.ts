@@ -25,8 +25,8 @@ export function unanswered(reason: FallbackReason | null): MailtrixError {
   return new MailtrixError(reason);
 }
 
-/** Has a model write the user's own text anew. Only that text and the wish go to it, not the original. `hasMail`: the text or the wish may repeat a body. Changes nothing. */
-export async function revisedText(runner: Pick<LlmRunner, 'ask'>, owner: Owner, draft: StoredDraft & { hasMail?: boolean }, wish: string, signal: AbortSignal): Promise<string> {
+/** Has a model write the user's own text anew. Only that text and the wish go to it, not the original. `hasMail` counts for both. Changes nothing. */
+export async function revisedText(runner: Pick<LlmRunner, 'ask'>, owner: Owner, draft: StoredDraft, wish: string, signal: AbortSignal): Promise<string> {
   const question: Question<string> = {
     purpose: 'draft', messageId: draft.messageId, schema: () => DRAFT_JSON_SCHEMA,
     prompt: (content, { instructions }) => revisePrompt(draft, wish, content, instructions),

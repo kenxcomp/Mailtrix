@@ -95,6 +95,29 @@ test('what a cloud model gets depends on the policy and on who wrote the notes',
   }
 });
 
+test('a text that a model wrote from a body is not sent to one that must not have bodies', async (t) => {
+  const f = await setup(t);
+  f.db.exec("UPDATE llm_profiles SET runs_locally = 0; UPDATE accounts SET egress_policy = 'cloud_metadata'");
+  const create = async (input: Omit<NewDraft, 'accountId'>) => (await f.services.drafts.create({ accountId: 'a', ...input })).id;
+  const reply = { kind: 'reply', messageId: '1', intent: 'say yes' } as const;
+  const free = [await create(reply), await create({ kind: 'reply', messageId: '1', body: 'Mine.' })];
+  f.db.exec("UPDATE accounts SET egress_policy = 'cloud_full'");
+  free.push(await create({ kind: 'new', to: ['bob@x.test'], intent: 'hi' }));
+  const marked = await create(reply);
+  const id = f.byAgent();
+  await f.engine.runOnce();
+  assert.deepEqual([...free, marked, id].map((draft) => getDraft(f.db, draft)!.hasMail), [false, false, false, true, true]);
+  // Also after a change, which keeps an unknown part of it.
+  f.services.drafts.update(marked, 'Yes, and more.');
+  await f.services.drafts.revise(marked, 'shorter');
+  f.db.exec("UPDATE accounts SET egress_policy = 'cloud_metadata'");
+  const before = f.mock.requests.length;
+  await assert.rejects(f.services.drafts.revise(marked, 'shorter'), { code: 'egress_denied' });
+  assert.equal(f.mock.requests.length, before);
+  for (const draft of free) await f.services.drafts.revise(draft, 'shorter');
+  assert.equal(f.mock.requests.length, before + free.length);
+});
+
 test('a draft of an agent survives a restart, and after three starts without an end the notes are used', async (t) => {
   const f = await setup(t);
   const id = f.byAgent();

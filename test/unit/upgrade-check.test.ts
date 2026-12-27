@@ -24,7 +24,7 @@ async function phase4(t: TestContext) {
   const credentials = new MemoryCredentialStore();
   const home = join(tempDir(t), 'home');
   const { tables } = createPhase4Home({ home, server, trustedCertPem: cert.cert, now: clock.now(), credentials });
-  const open = (migrations: readonly Migration[] = MIGRATIONS, options: OpenOptions = {}) => { const db = openDatabase(home, 'readwrite', migrations, options); t.after(() => db.close()); return db; };
+  const open = (migrations: readonly Migration[] = MIGRATIONS, options: OpenOptions = {}) => { const db = openDatabase(home, 'readwrite', migrations, options); t.after(() => { if (db.isOpen) db.close(); }); return db; };
   const version = () => { const db = new DatabaseSync(join(home, HOME_FILES.database), { readOnly: true }); try { return db.prepare('PRAGMA user_version').get()!['user_version']; } finally { db.close(); } };
   return { home, clock, credentials, tables, open, version, backup: join(home, HOME_FILES.upgradeBackupV4) };
 }
@@ -68,6 +68,21 @@ test('a home of Phase 4A keeps every row, and its backup goes after its time or 
   t.after(() => services.close());
   await services.accounts.remove('primary');
   assert.equal(existsSync(backup), false);
+});
+
+test('an older draft that a model wrote from notes about a mail is marked, and no other', async (t) => {
+  const { open } = await phase4(t);
+  const old = open(MIGRATIONS.slice(0, 4));
+  const source = old.prepare("SELECT min(id) AS id FROM messages WHERE account_id = 'primary'").get()!['id']!;
+  const cases = [[source, 'notes', 'llm', 1], [source, 'notes', 'given', 1], [source, 'notes', 'template', 0], [source, 'notes', null, 0], [source, null, 'given', 0], [null, 'notes', 'llm', 0]] as const;
+  const id = (i: number) => `00000000-0000-4000-8000-0000000000a${i}`;
+  for (const [i, [message, intent, engine]] of cases.entries()) {
+    old.prepare(`INSERT INTO drafts (id, account_id, kind, source_message_id, state, save_to, to_json, cc_json, subject, body_text, include_quote, intent, engine, created_by, created_at, updated_at)
+      VALUES (?, 'primary', ?, ?, ?, 'local', '["a@x.test"]', '[]', 's', 't', 0, ?, ?, 'cli', 1, 1)`).run(id(i), message === null ? 'new' : 'reply', message, engine === null ? 'generating' : 'ready', intent, engine);
+  }
+  old.close();
+  const db = open();
+  assert.deepEqual(cases.map((_, i) => db.prepare('SELECT has_mail FROM drafts WHERE id = ?').get(id(i))!['has_mail']), cases.map(([, , , marked]) => marked));
 });
 
 test('the backup of version 4 goes when it is too old', async (t) => {

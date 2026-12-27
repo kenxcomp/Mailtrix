@@ -61,12 +61,12 @@ export async function startDraft(c: ChatContext, t: Turn, wish: DraftWish): Prom
   const { value: draft, source } = made;
   const owner = ownerOf(db, t);
   const hasMail = t.usedMail ?? false;
-  const out = draft.intent === null ? null : await writeOut(modelOf(c, t.accountId), owner, draft.messageId, { kind, author: 'chat', intent: draft.intent, source, bodyFormat: format, hasMail }, t.signal, c.bot.content);
+  const text = draft.intent === null ? null : await writeOut(modelOf(c, t.accountId), owner, draft.messageId, { kind, author: 'chat', intent: draft.intent, source, bodyFormat: format, hasMail }, t.signal, c.bot.content);
   await c.writer.run(owner, () => {
     conversationOf(db, t);
     const now = c.now();
-    insertDraft(db, { ...draft, state: 'ready', ...out?.written, typed: typedAmong(typedAddresses(db, t), draft) }, now);
-    setConversationDraft(db, t.conversationId, { id: draft.id, hasMail: hasMail || (out?.usedMail ?? false) });
+    insertDraft(db, { ...draft, state: 'ready', hasMail, ...text, typed: typedAmong(typedAddresses(db, t), draft) }, now);
+    setConversationDraft(db, t.conversationId, draft.id);
     // The code of the draft before this one would send what nobody sees here any more.
     endSending(c, t, now);
     finishMessage(db, t.inboxId);
@@ -79,15 +79,13 @@ function endSending(c: ChatContext, t: Turn, now: number): void {
   if ((openConfirmation(c.db, t.conversationId)?.draftId ?? null) !== null) endOpen(c, t.conversationId, 'changed', now);
 }
 
-/** Every change makes a waiting code useless at once, in the transaction of the change. Also ends the message: after a crash nothing is done twice. `usedMail`: a text for it was written from a body. */
-async function changeDraft(c: ChatContext, t: Turn, change: (draft: StoredDraft, now: number) => void, usedMail = false): Promise<void> {
+/** Every change makes a waiting code useless at once, in the transaction of the change. Also ends the message: after a crash nothing is done twice. */
+async function changeDraft(c: ChatContext, t: Turn, change: (draft: StoredDraft, now: number) => void): Promise<void> {
   const { db } = c;
   await c.writer.run(ownerOf(db, t), () => {
     const draft = openDraft(c, t);
     const now = c.now();
     change(draft, now);
-    // Only a new draft is free of it again.
-    if (usedMail || t.usedMail) setConversationDraft(db, t.conversationId, { id: draft.id, hasMail: true });
     endSending(c, t, now);
     finishMessage(db, t.inboxId);
   });
@@ -103,31 +101,31 @@ export interface Revision { wish?: string; body?: string; subject?: string; to?:
 /** Text, subject, recipients or format. `wish` says how a model has to change the text, `body` is the text as the user typed it. */
 export async function reviseDraft(c: ChatContext, t: Turn, revision: Revision): Promise<void> {
   const { db } = c;
-  const seen = readTransaction(db, () => ({ ...openDraft(c, t), hasMail: conversationOf(db, t).draftHasMail }));
+  const seen = readTransaction(db, () => openDraft(c, t));
   const next = { ...seen, bodyFormat: revision.format ?? seen.bodyFormat };
-  const { text, usedMail } = revision.wish === undefined ? { text: null, usedMail: false } : await textFor(c, t, next, revision.wish);
+  const text = revision.wish === undefined ? null : await textFor(c, t, next, revision.wish);
   await changeDraft(c, t, (draft, now) => {
     if (text !== null && (draft.id !== seen.id || draft.revision !== seen.revision)) throw new MailtrixError('conflict', 'the draft was changed while the model wrote');
     editDraft(db, 'chat', draft, editOf(db, t, draft, revision, text), now);
-  }, usedMail);
+  });
 }
 
 /** A draft without a text takes the wish as notes for one. A wish that can repeat a body is kept from a model just like such a text. */
-async function textFor(c: ChatContext, t: Turn, draft: StoredDraft & { hasMail: boolean }, wish: string): Promise<{ text: string; usedMail: boolean }> {
+async function textFor(c: ChatContext, t: Turn, draft: StoredDraft, wish: string): Promise<{ text: string; hasMail: boolean }> {
   const runner = modelOf(c, t.accountId);
   const owner = ownerOf(c.db, t);
   const hasMail = t.usedMail ?? false;
-  if (draft.text.trim() !== '') return { text: await revisedText(runner, owner, { ...draft, hasMail: draft.hasMail || hasMail }, revisable(draft, wish), t.signal), usedMail: false };
+  if (draft.text.trim() !== '') return { text: await revisedText(runner, owner, { ...draft, hasMail: draft.hasMail || hasMail }, revisable(draft, wish), t.signal), hasMail };
   const source = draft.messageId === null ? null : readSource(c.db, draft.messageId);
-  const { written: { text, fallbackReason }, usedMail } = await writeOut(runner, owner, draft.messageId, { kind: draft.kind, author: 'chat', intent: wish, source, bodyFormat: draft.bodyFormat, hasMail }, t.signal, c.bot.content);
+  const { fallbackReason, ...written } = await writeOut(runner, owner, draft.messageId, { kind: draft.kind, author: 'chat', intent: wish, source, bodyFormat: draft.bodyFormat, hasMail }, t.signal, c.bot.content);
   // The wish is an instruction, and nobody may take it for the text of the mail.
   if (fallbackReason !== null) throw unanswered(fallbackReason === 'no_model' ? null : fallbackReason);
-  return { text, usedMail };
+  return written;
 }
 
-function editOf(db: DatabaseSync, t: Turn, draft: StoredDraft, { body, subject, to, cc, format }: Revision, text: string | null): DraftEdit {
+function editOf(db: DatabaseSync, t: Turn, draft: StoredDraft, { body, subject, to, cc, format }: Revision, made: { text: string; hasMail: boolean } | null): DraftEdit {
   const source = draft.messageId === null ? null : readSource(db, draft.messageId);
-  const edit: DraftEdit = {};
+  const edit: DraftEdit = { hasMail: Boolean(made?.hasMail || t.usedMail) };
   if (to !== undefined || cc !== undefined) {
     const recipients = namedRecipients(to ?? draft.to, cc ?? draft.cc);
     // What the user has typed earlier can be out of the entries by now.
@@ -136,7 +134,7 @@ function editOf(db: DatabaseSync, t: Turn, draft: StoredDraft, { body, subject, 
   if (subject !== undefined) edit.subject = subjectFor('new', subject, null);
   if (format !== undefined) edit.bodyFormat = format;
   if (body !== undefined) edit.written = { text: written(body, LIMITS.draftTextMaxBytes, 'the text'), engine: 'given' };
-  else if (text !== null) edit.written = { text, engine: 'llm' };
+  else if (made !== null) edit.written = { text: made.text, engine: 'llm' };
   // Fails here rather than when somebody wants to send it.
   finishedBody({ ...draft, bodyFormat: format ?? draft.bodyFormat, text: edit.written?.text ?? draft.text }, source);
   return edit;

@@ -1,11 +1,11 @@
-import { ACTIONS, count, ERASE, ORIGINS, quotedLine, time, WARNINGS } from '../approval/preview.ts';
+import { ACTIONS, count, ORIGINS, QUOTE_MARK, quotedLine, time, WARNINGS } from '../approval/preview.ts';
 import type { RequestContent } from '../approval/content.ts';
 import type { SourceMessage } from '../compose/source.ts';
 import { CHAT_TEXT } from '../domain/contracts/chat-names.ts';
 import type { AttachedFile, MessageContent, RemoteTarget, Warning } from '../domain/contracts/write-schemas.ts';
 import type { RuleAction, RuleMatch } from '../domain/contracts/schemas.ts';
 import { MailtrixError } from '../domain/errors.ts';
-import { revealed, sanitize } from '../content/boundary.ts';
+import { revealed, revealedLine } from '../content/boundary.ts';
 import { activeSpans } from './active.ts';
 import { compareLines, shortDiff } from './diff.ts';
 import type { Span } from './styled-body.ts';
@@ -22,7 +22,7 @@ export interface MailFacts { request: RequestContent; source: SourceMessage | nu
 
 const accountLine = ({ id, address }: AccountName): string => `Account: ${id} (${address})`;
 /** What will be stored or written as it stands, so nothing in it may stay unseen. */
-const exactLine = (text: string): string => quotedLine(revealed(text));
+const exactLine = (text: string): string => `${QUOTE_MARK}${revealedLine(text)}`;
 const code = (lines: readonly string[]): Block => ({ kind: 'code', text: lines.join('\n') });
 
 /** One request, or several of the same kind. */

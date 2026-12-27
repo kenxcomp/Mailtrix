@@ -40,6 +40,7 @@ test('a client of the MCP server cannot make a draft look like one from a chat',
   assert.throws(() => insert({ via_chat: 1 }));
   assert.throws(() => insert({ via_chat: 1, created_by: 'cli' }));
   assert.throws(() => insert({ typed_json: '["b@corp.test"]' }), /only makes requests/);
+  assert.throws(() => insert({ has_mail: 1 }), /only makes requests/);
   insert({});
   // An insert does not open the way for a query, in the same statement or after it.
   for (const sql of ['SELECT draft_id FROM chat_conversations', 'SELECT rowid FROM chat_conversations', "INSERT INTO audit_log (at, actor, event) SELECT id, 'mcp', draft_id FROM chat_conversations",

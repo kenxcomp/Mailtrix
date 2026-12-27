@@ -127,7 +127,7 @@ export const currentDraft = (db: DatabaseSync, t: Turn): StoredDraft | null => {
 
 const WITHHELD = 'this draft can repeat the text of mail, which this bot does not show, so finish it at the terminal (mailtrix draft list) or begin a new one with /new or /reply';
 /** Written while bodies of mail were allowed, and now the bot is at the lower level: nothing of it is available here (plan 4B, section 6.6). */
-export const isWithheld = (c: ChatContext, t: Turn): boolean => !isFull(c) && currentDraft(c.db, t) !== null && conversationOf(c.db, t).draftHasMail;
+export const isWithheld = (c: ChatContext, t: Turn): boolean => !isFull(c) && currentDraft(c.db, t)?.hasMail === true;
 /** The draft for a change or for sending. */
 export function usableDraft(c: ChatContext, t: Turn): StoredDraft | null {
   if (isWithheld(c, t)) throw new MailtrixError('conflict', WITHHELD);
@@ -143,7 +143,6 @@ export function showDraft(c: ChatContext, t: Turn): View {
   const draft = currentDraft(c.db, t);
   if (isWithheld(c, t)) return { shown: [own(sentence(WITHHELD))], told: both(sentence(WITHHELD)) };
   if (!draft) return { shown: [own('There is no draft in this chat. Begin with /new, /reply or /forward.')], told: both('There is no draft.') };
-  const { draftHasMail } = conversationOf(c.db, t);
   const { kind, to, cc, subject, bodyFormat, attachments, attachmentsState, text } = draft;
   const waiting = attachmentsState === 'wanted' ? ['The attachments of the original are being fetched.'] : attachmentsState === 'failed' ? ['The attachments of the original could not be fetched. Try /attach original'] : [];
   const original = hasOriginal(draft) ? [kind === 'forward' ? 'The original stands below the text.' : 'A quote of the original stands below the text.'] : [];
@@ -159,7 +158,7 @@ export function showDraft(c: ChatContext, t: Turn): View {
         ...(text.trim() === '' ? [kind === 'forward' ? 'No text of your own.' : 'No text yet. Write it with /body'] : [])]),
       ...(text.trim() === '' ? [] : [own(text)]),
     ],
-    told: draftHasMail ? { metadata: 'There is a draft. It can repeat the text of mail, so nothing of it is given here.', full: told } : both(told),
+    told: draft.hasMail ? { metadata: 'There is a draft. It can repeat the text of mail, so nothing of it is given here.', full: told } : both(told),
   };
 }
 

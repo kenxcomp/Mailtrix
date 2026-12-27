@@ -11,7 +11,7 @@ import { refuseNewer, schemaVersion } from './upgrade.ts';
 const REFUSED: Record<string, string> = {
   drafts: `NEW.created_by IS NOT 'mcp' OR NEW.state NOT IN ('generating','ready') OR NEW.revision IS NOT 1 OR NEW.attachments_state NOT IN ('none','wanted')
     OR (NEW.kind IS NOT 'forward' AND NEW.attach_original IS NOT 'none') OR NEW.attachments_error IS NOT NULL OR NEW.attachments_attempts IS NOT 0
-    OR NEW.via_chat IS NOT 0 OR NEW.typed_json IS NOT NULL`,
+    OR NEW.via_chat IS NOT 0 OR NEW.typed_json IS NOT NULL OR NEW.has_mail IS NOT 0`,
   approval_requests: "NEW.actor IS NOT 'mcp'",
   audit_log: "NEW.actor IS NOT 'mcp' OR NEW.event NOT IN ('draft.created','approval.requested','request.refused')",
 };

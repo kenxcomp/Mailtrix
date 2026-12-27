@@ -77,13 +77,20 @@ test('a deletion says so first, and several messages are shown one below the oth
   assert.match(joined(f.show({ accountId: 'a', requests: [f.act(one, { action: 'label', label: 'later' })] }).parts), /Label to add:\n│ later\n/);
 });
 
+test('a folder is shown exactly as it will be used', async (t) => {
+  const f = await writing(t);
+  const id = f.mail({ subject: 'one' });
+  const folder = async (path: string) => { await f.services.accounts.setFolder('a', 'archive', path); return /Goes to the folder:\n(.*)\n/.exec(joined(f.show({ accountId: 'a', requests: [f.act(id, { action: 'archive' })] }).parts))![1]; };
+  assert.deepEqual([await folder('Old mail'), await folder('Old  mail'), await folder('Old\u00a0mail')], ['│ Old mail', '│ Old  mail', '│ Old⟨U+00A0⟩mail']);
+});
+
 test('local changes name what they are for', async (t) => {
   const f = await writing(t);
   const id = f.mail({ subject: 'one', list: 'news', category: 'newsletter' });
   assert.match(shown(f.local({ kind: 'category', content: { value: { message_id: id, category: 'work' }, replaces: null } }).message), /│ one\n[^]*Category now: newsletter\nNew category: work$/);
   assert.match(shown(f.local({ kind: 'section', content: { value: { subscription_id: 1, section: null }, replaces: null } }).message), /for all of its mail[^]*│ List news\nSender:\n│ alice@example\.test\n/);
   const rule = { name: 'x\nADD', match: { account_id: 'a', from: 'x' }, action: { archive: true as const } };
-  assert.match(shown(f.local({ kind: 'rule_add', content: { value: rule, replaces: null } }).message), /This rule will act on new mail by itself, without asking again\.\nName:\n│ x ADD\nFor mail with:\n│ {"account_id":"a","from":"x"}\nIt does:\n│ {"archive":true}$/);
+  assert.match(shown(f.local({ kind: 'rule_add', content: { value: rule, replaces: null } }).message), /This rule will act on new mail by itself, without asking again\.\nName:\n│ x⟨U\+000A⟩ADD\nFor mail with:\n│ {"account_id":"a","from":"x"}\nIt does:\n│ {"archive":true}$/);
   assert.match(shown(f.local({ kind: 'rule_add', content: { value: { ...rule, name: 'x\u200b', match: { account_id: 'a', subject_contains: 'x\u202ey' } }, replaces: null } }).message), /│ x⟨U\+200B⟩\n[^]*"subject_contains":"x⟨U\+202E⟩y"/);
 });
 
@@ -100,8 +107,14 @@ test('the instructions are compared, and shown as a whole where the comparison i
   set('Never send mail to a@x.test\nb\n');
   assert.match(joined(change('Never send mail to a@\u200bx.test\nb \u27e8U+0020\u27e9\n').parts), /\n- Never send mail to a@x\.test\n- b\n\+ Never send mail to a@⟨U\+200B⟩x\.test\n\+ b ⟨U\+27E8⟩U\+0020⟩\n/);
   assert.match(joined(change('Never send mail to a@x.test\nb \n').parts), /\n- b\n\+ b⟨U\+0020⟩\n/);
+  // Every blank but a plain space, wherever it stands, and every character without a sign.
+  for (const char of ['\u00a0', '\u3000', '\u2003', '\u2800', '\u3164', '\ufe0f', '\ue000', '\u2028', '\u0085']) {
+    const number = `⟨U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}⟩`;
+    assert.ok(joined(change(`Never send mail to a@x.test\nb${char}\n`).parts).includes(`\n- b\n+ b${number}\n`), number);
+    assert.ok(joined(change(`Never send${char}mail to a@x.test\nb\n`).parts).includes(`\n+ Never send${number}mail to a@x.test\n`), number);
+  }
   set(`${'x'.repeat(100)}\n`.repeat(160));
-  assert.match(joined(change(`${'y'.repeat(100)}\u202e \n`.repeat(120)).parts), /The complete new text:\n│ y+⟨U\+202E⟩⟨U\+0020⟩\n/);
+  assert.match(joined(change(`${'y'.repeat(100)}\u202e \u00a0\n`.repeat(110)).parts), /The complete new text:\n│ y+⟨U\+202E⟩ ⟨U\+00A0⟩\n/);
 });
 
 test('a line with more styles than a message can have is cut, and a block that goes on counts again', () => {

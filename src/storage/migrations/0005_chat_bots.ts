@@ -105,6 +105,10 @@ ${trigger('audit_log_last')}
 ALTER TABLE drafts ADD COLUMN via_chat INTEGER NOT NULL DEFAULT 0 CHECK (via_chat = 0 OR (via_chat = 1 AND created_by = 'cli'));
 -- The recipients that the user typed in the chat. Any other one that is not of the original was named by a model.
 ALTER TABLE drafts ADD COLUMN typed_json TEXT CHECK (typed_json IS NULL OR (via_chat = 1 AND json_type(typed_json) = 'array'));
+-- A model wrote something in it with the body or summary of a mail before it, so it can repeat that. An older one counts if it began
+-- with notes about a mail that a model wrote out, also when the user has edited the text since.
+ALTER TABLE drafts ADD COLUMN has_mail INTEGER NOT NULL DEFAULT 0 CHECK (has_mail IN (0,1));
+UPDATE drafts SET has_mail = 1 WHERE source_message_id IS NOT NULL AND intent IS NOT NULL AND engine <> 'template';
 CREATE TRIGGER drafts_via_chat BEFORE UPDATE OF via_chat ON drafts WHEN NEW.via_chat <> OLD.via_chat BEGIN SELECT RAISE(ABORT, 'drafts: origin cannot change'); END;
 ALTER TABLE instruction_revisions ADD COLUMN via_chat INTEGER NOT NULL DEFAULT 0 CHECK (via_chat = 0 OR (via_chat = 1 AND origin = 'cli'));
 -- The user's own word about one message. It goes before the model and the rules.
@@ -185,8 +189,6 @@ CREATE TABLE chat_conversations (
   chat_type TEXT NOT NULL CHECK (chat_type IN ('private','group')),
   -- The one that is worked on. Null after its removal.
   account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL, draft_id TEXT REFERENCES drafts(id) ON DELETE SET NULL,
-  -- Something in the current draft may repeat a body or summary of a mail.
-  draft_has_mail INTEGER NOT NULL DEFAULT 0 CHECK (draft_has_mail IN (0,1)),
   -- {"next": the number of the next handle, "messages": {"m1": message id, ...}}
   handles_json TEXT NOT NULL DEFAULT '{"next":1,"messages":{}}' CHECK (json_type(handles_json) = 'object'), created_at INTEGER NOT NULL,
   UNIQUE (bot_id, chat_id, user_id)

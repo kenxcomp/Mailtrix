@@ -24,11 +24,16 @@ export function sanitize(text: string): UntrustedText {
   return untrustedText(text.toWellFormed().replace(LINE_BREAKS, '\n').replace(INVISIBLE, ''));
 }
 
-/** What nobody would see in a text, and the sign that marks it here. */
-const UNSEEN = new RegExp(`${INVISIBLE.source}|[\\u2028\\u2029\\u27e8]|[ \\t](?=[ \\t]*$)`, 'gmu');
-/** Shows by its number each character that `sanitize` would take away, and blanks at the end of a line. Different texts stay different. */
-export const revealed = (text: string): UntrustedText =>
-  untrustedText(text.toWellFormed().replace(UNSEEN, (char) => `\u27e8U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}\u27e9`));
+/**
+ * What nobody would see in a text, or take for a plain space: every character without a sign of its own but newline and tab,
+ * every other blank, a plain one at the end of a line, and the mark that shows them here.
+ */
+const UNSEEN = /(?![\n\t])[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{DI}\u2028\u2029\u2800\u27e8]|[^\S\n\t ]|[ \t](?=[ \t]*$)/gmu;
+const byNumber = (char: string): string => `\u27e8U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}\u27e9`;
+/** Shows each of them by its number. Different texts stay different. */
+export const revealed = (text: string): UntrustedText => untrustedText(text.toWellFormed().replace(UNSEEN, byNumber));
+/** The same on one line. */
+export const revealedLine = (text: string): UntrustedText => untrustedText(revealed(text).replace(/[\n\t]/g, byNumber));
 
 /** Sanitizes, escapes and wraps. The only producer of WrappedText. */
 export function wrapUntrusted(text: string): WrappedText {

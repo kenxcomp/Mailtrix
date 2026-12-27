@@ -43,17 +43,16 @@ const question = (messageId: number | null, notes: Notes, most: Content, asks: (
   },
 });
 
-/** `usedMail`: a model wrote it with the body of the source before it, so it can repeat that. */
-export interface WrittenOut { written: WrittenText; usedMail: boolean }
 /** Writes the notes out, or uses them as they are. Rejects only when `signal` aborts, the account changed or storage fails. */
-export async function writeOut(runner: Pick<LlmRunner, 'ask'>, owner: Owner, messageId: number | null, notes: Notes, signal: AbortSignal, most: Content = 'full'): Promise<WrittenOut> {
-  let level: Content = 'metadata';
+export async function writeOut(runner: Pick<LlmRunner, 'ask'>, owner: Owner, messageId: number | null, notes: Notes, signal: AbortSignal, most: Content = 'full'): Promise<WrittenText> {
+  let level = 'metadata' as Content;
   const result = await runner.ask(owner, question(messageId, notes, most, (asked) => { level = asked; }), signal);
-  if (result.answer !== null) return { written: { text: result.answer, engine: 'llm', fallbackReason: null }, usedMail: notes.source !== null && (level as Content) === 'full' };
+  const { hasMail = false } = notes;
+  if (result.answer !== null) return { text: result.answer, engine: 'llm', fallbackReason: null, hasMail: hasMail || (notes.source !== null && level === 'full') };
   // `backfill` belongs to triage and never comes from a question.
-  return { written: fallback(notes.intent, result.reason === null || result.reason === 'backfill' ? 'no_model' : result.reason), usedMail: false };
+  return { ...fallback(notes.intent, result.reason === null || result.reason === 'backfill' ? 'no_model' : result.reason), hasMail };
 }
-const fallback = (intent: string, reason: NonNullable<WrittenText['fallbackReason']>): WrittenText => ({ text: intent, engine: 'template', fallbackReason: reason });
+const fallback = (intent: string, reason: NonNullable<WrittenText['fallbackReason']>): WrittenText => ({ text: intent, engine: 'template', fallbackReason: reason, hasMail: false });
 
 /** Queues the revision as it is. The operation holds its own copy. May throw a `Refusal`. */
 export function queueSave(db: DatabaseSync, actor: 'cli' | 'daemon', draft: StoredDraft, now: number): void {
@@ -121,7 +120,7 @@ export class DraftWorker {
     if (!draft) return;
     try {
       const source = draft.messageId === null ? null : readSource(this.#db, draft.messageId);
-      const { written } = await writeOut(this.#runner, this.#owner, draft.messageId, { kind: draft.kind, author: draft.createdBy, intent: draft.intent!, source, bodyFormat: draft.bodyFormat }, signal);
+      const written = await writeOut(this.#runner, this.#owner, draft.messageId, { kind: draft.kind, author: draft.createdBy, intent: draft.intent!, source, bodyFormat: draft.bodyFormat }, signal);
       await this.#writer.run(this.#owner, () => {
         endWorkOfWithdrawnRules(this.#db, 'daemon', this.#now(), { running: false });
         const current = getDraft(this.#db, draft.id);

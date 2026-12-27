@@ -40,12 +40,12 @@ function setup(t: TestContext, content: ChatContent = 'full', egress: 'full' | '
     bot = talk(f, { conversation, model, egress: () => policy });
     asked.length = 0;
   };
-  const row = () => f.db.prepare('SELECT draft_id, draft_has_mail FROM chat_conversations').get()!;
+  const row = () => f.db.prepare('SELECT c.draft_id, d.has_mail FROM chat_conversations c LEFT JOIN drafts d ON d.id = c.draft_id').get()!;
   return {
     ...f, conversation, script, asked, texts, send, level,
     /** The model takes `step`, and before the program does it the policy of the account is lowered. */
     lowered: (step: object) => () => { policy = 'metadata'; asked.length = 0; return step; },
-    code: () => bot.code(), bot: () => bot, flag: () => row()['draft_has_mail'], draft: () => getDraft(f.db, String(row()['draft_id']))!,
+    code: () => bot.code(), bot: () => bot, flag: () => row()['has_mail'], draft: () => getDraft(f.db, String(row()['draft_id']))!,
     questions: () => asked.map(({ user }) => user).join('\n'), kinds: () => asked.map(({ kind }) => kind).join(),
     confirmations: () => f.rows('SELECT kind, state, reason FROM chat_confirmations'),
   };
@@ -221,7 +221,7 @@ test('another account begins without a draft and without its mark', async (t) =>
   assert.equal(f.flag(), 1);
   assert.match(await f.send('/send'), CODE_LINE);
   await f.send('/account b');
-  assert.deepEqual([f.flag(), f.confirmations()], [0, ['request ended changed']]);
+  assert.deepEqual([f.draft(), f.confirmations()], [null, ['request ended changed']]);
 });
 
 test('a wish never becomes the text of a draft when no model writes it', async (t) => {

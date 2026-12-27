@@ -3,7 +3,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { intactContent } from '../approval/content.ts';
 import { areFilesIntact } from '../approval/files.ts';
 import { CHAT_TEXT, type ConfirmationEndReason, type ConfirmationKind } from '../domain/contracts/chat-names.ts';
-import { LIMITS } from '../domain/contracts/limits.ts';
 import { MailtrixError } from '../domain/errors.ts';
 import { rejectRequest, type StoredRequest } from '../storage/approvals.ts';
 import { endConfirmation, getConfirmation, insertConfirmation, openConfirmation, requestsOf, showConfirmation, stands, type Confirmation } from '../storage/chat-confirmations.ts';

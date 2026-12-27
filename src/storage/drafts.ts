@@ -17,6 +17,8 @@ export interface StoredDraft {
   createdBy: DraftOrigin;
   /** The recipients that the user typed in a chat. Any other one there that is not of the original was named by a model. */
   typed: string[];
+  /** Something in it can repeat the body or summary of a mail, because a model wrote it with one before it. Stays for good. */
+  hasMail: boolean;
   rule: RuleRef | null; saveQueued: boolean; claim: string | null; starts: number; createdAt: number; updatedAt: number;
   /** Of the newest save at the provider. */
   saveState: OperationState | null;
@@ -37,7 +39,7 @@ function toDraft(row: Row): StoredDraft {
     state: row['state'] as DraftState, revision: Number(row['revision']), saveTo: row['save_to'] as DraftTarget,
     to: JSON.parse(String(row['to_json'])) as string[], cc: JSON.parse(String(row['cc_json'])) as string[], subject: String(row['subject']), text: String(row['body_text']),
     includeQuote: row['include_quote'] === 1, intent: row['intent'] as string | null, engine: row['engine'] as DraftEngine | null, fallbackReason: row['fallback_reason'] as DraftFallbackReason | null,
-    createdBy: row['via_chat'] === 1 ? 'chat' : row['created_by'] as DraftOrigin, typed: row['typed_json'] === null ? [] : JSON.parse(String(row['typed_json'])) as string[], rule: row['rule_id'] === null ? null : { id: Number(row['rule_id']), authorization: String(row['rule_authorization']) },
+    createdBy: row['via_chat'] === 1 ? 'chat' : row['created_by'] as DraftOrigin, typed: row['typed_json'] === null ? [] : JSON.parse(String(row['typed_json'])) as string[], hasMail: row['has_mail'] === 1, rule: row['rule_id'] === null ? null : { id: Number(row['rule_id']), authorization: String(row['rule_authorization']) },
     saveQueued: row['save_queued'] === 1, claim: row['claim'] as string | null, starts: Number(row['starts']), createdAt: Number(row['created_at']), updatedAt: Number(row['updated_at']),
     saveState: row['save_state'] as OperationState | null, bodyFormat: row['body_format'] as BodyFormat, attachOriginal: toSelection(String(row['attach_original'])),
     attachmentsState: row['attachments_state'] as AttachmentState, attachmentsError: row['attachments_error'] as ErrorCode | null, attachmentsAttempts: Number(row['attachments_attempts']), attachments: JSON.parse(String(row['attachments_json'])) as AttachedFile[],
@@ -68,42 +70,42 @@ export function countDrafts(db: DatabaseSync, accountId: string, origin: DraftOr
 export type NewDraftRow = Pick<StoredDraft, 'id' | 'accountId' | 'kind' | 'messageId' | 'saveTo' | 'to' | 'cc' | 'subject' | 'text' | 'includeQuote' | 'intent' | 'engine' | 'createdBy' | 'rule' | 'bodyFormat' | 'attachOriginal'> & {
   /** `wanted`: the daemon fetches the attachments of the original later. */
   attachmentsState: 'none' | 'wanted';
-  state: 'generating' | 'ready'; fallbackReason?: DraftFallbackReason | null; typed?: readonly string[] };
+  state: 'generating' | 'ready'; fallbackReason?: DraftFallbackReason | null; typed?: readonly string[]; hasMail?: boolean };
 const ACTORS = { cli: 'cli', mcp: 'mcp', rule: 'daemon', chat: 'chat' } as const satisfies Record<DraftOrigin, AuditActor>;
 
 export function insertDraft(db: DatabaseSync, draft: NewDraftRow, now: number): void {
   const isChat = draft.createdBy === 'chat';
   db.prepare(`INSERT INTO drafts (id, account_id, kind, source_message_id, state, revision, save_to, to_json, cc_json, subject, body_text, include_quote, intent, engine, fallback_reason, created_by, rule_id, rule_authorization,
-      body_format, attach_original, attachments_state, via_chat, typed_json, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      body_format, attach_original, attachments_state, via_chat, typed_json, has_mail, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
     draft.id, draft.accountId, draft.kind, draft.messageId, draft.state, draft.saveTo, JSON.stringify(draft.to), JSON.stringify(draft.cc), draft.subject, draft.text, draft.includeQuote ? 1 : 0,
-    draft.intent, draft.engine, draft.fallbackReason ?? null, isChat ? 'cli' : draft.createdBy, draft.rule?.id ?? null, draft.rule?.authorization ?? null, draft.bodyFormat, fromSelection(draft.attachOriginal), draft.attachmentsState, isChat ? 1 : 0, isChat ? JSON.stringify(draft.typed ?? []) : null, now, now);
+    draft.intent, draft.engine, draft.fallbackReason ?? null, isChat ? 'cli' : draft.createdBy, draft.rule?.id ?? null, draft.rule?.authorization ?? null, draft.bodyFormat, fromSelection(draft.attachOriginal), draft.attachmentsState, isChat ? 1 : 0, isChat ? JSON.stringify(draft.typed ?? []) : null, draft.hasMail ? 1 : 0, now, now);
   writeAudit(db, {
     at: now, actor: ACTORS[draft.createdBy], event: 'draft.created', accountId: draft.accountId, messageId: draft.messageId,
     detail: { kind: draft.kind, draft: draft.id, recipients: draft.to.length + draft.cc.length, save_to: draft.saveTo, ...(draft.rule ? { rule: draft.rule.id } : {}) },
   });
 }
 
-type Change = Partial<Pick<StoredDraft, 'state' | 'text' | 'engine' | 'fallbackReason' | 'revision' | 'subject' | 'to' | 'cc' | 'typed' | 'bodyFormat'>>;
+type Change = Partial<Pick<StoredDraft, 'state' | 'text' | 'engine' | 'fallbackReason' | 'revision' | 'subject' | 'to' | 'cc' | 'typed' | 'bodyFormat' | 'hasMail'>>;
 
 /** Every change ends a claim: what was being written for the draft can no longer be stored. */
 function change(db: DatabaseSync, actor: AuditActor, event: 'draft.changed' | 'draft.discarded', draft: StoredDraft, changes: Change, now: number, detail: AuditDetail = {}): void {
   const next = { ...draft, ...changes };
-  db.prepare(`UPDATE drafts SET state = ?, body_text = ?, engine = ?, fallback_reason = ?, revision = ?, subject = ?, to_json = ?, cc_json = ?, typed_json = ?, body_format = ?,
+  db.prepare(`UPDATE drafts SET state = ?, body_text = ?, engine = ?, fallback_reason = ?, revision = ?, subject = ?, to_json = ?, cc_json = ?, typed_json = ?, body_format = ?, has_mail = max(has_mail, ?),
     claim = NULL, claimed_until = NULL, updated_at = ? WHERE id = ?`)
-    .run(next.state, next.text, next.engine, next.fallbackReason, next.revision, next.subject, JSON.stringify(next.to), JSON.stringify(next.cc), draft.createdBy === 'chat' ? JSON.stringify(next.typed) : null, next.bodyFormat, now, draft.id);
+    .run(next.state, next.text, next.engine, next.fallbackReason, next.revision, next.subject, JSON.stringify(next.to), JSON.stringify(next.cc), draft.createdBy === 'chat' ? JSON.stringify(next.typed) : null, next.bodyFormat, next.hasMail ? 1 : 0, now, draft.id);
   writeAudit(db, { at: now, actor, event, accountId: draft.accountId, messageId: draft.messageId, detail: { draft: draft.id, revision: next.revision, ...(draft.rule ? { rule: draft.rule.id } : {}), ...detail } });
 }
 
 /** What takes the place of the earlier content. A text names who wrote it: the user, or a model on the user's wish. */
-export type DraftEdit = Partial<Pick<StoredDraft, 'subject' | 'to' | 'cc' | 'typed' | 'bodyFormat'>> & { written?: { text: string; engine: 'given' | 'llm' } };
+export type DraftEdit = Partial<Pick<StoredDraft, 'subject' | 'to' | 'cc' | 'typed' | 'bodyFormat' | 'hasMail'>> & { written?: { text: string; engine: 'given' | 'llm' } };
 /** Raises the revision, so that no request or save of the earlier content is taken for one of this. The caller has checked the result. */
 export function editDraft(db: DatabaseSync, actor: AuditActor, draft: StoredDraft, { written, ...rest }: DraftEdit, now: number): void {
   change(db, actor, 'draft.changed', draft, { ...rest, ...(written ? { ...written, fallbackReason: null } : {}), revision: draft.revision + 1 }, now, { engine: written?.engine ?? draft.engine });
 }
 export function discardDraft(db: DatabaseSync, actor: AuditActor, draft: StoredDraft, now: number): void { change(db, actor, 'draft.discarded', draft, { state: 'discarded' }, now); }
 
-export interface WrittenText { text: string; engine: 'llm' | 'template'; fallbackReason: DraftFallbackReason | null }
+export interface WrittenText { text: string; engine: 'llm' | 'template'; fallbackReason: DraftFallbackReason | null; hasMail: boolean }
 /** The daemon has written the notes out. */
 export function finishDraft(db: DatabaseSync, draft: StoredDraft, written: WrittenText, now: number): void {
   change(db, 'daemon', 'draft.changed', draft, { state: 'ready', ...written }, now, { engine: written.engine, ...(written.fallbackReason === null ? {} : { fallback: written.fallbackReason }) });
