@@ -3,7 +3,7 @@ import { compareSections } from '../digest/sections.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
 import { bySeverity, isNothing, selectItems, type Candidates, type Judgement, type MailRow, type ReportMail } from '../schedule/items.ts';
 import { sectionQuestion } from '../schedule/question.ts';
-import { answeredText, hasHardFacts, templateText } from '../schedule/section.ts';
+import { answeredText, hasHardFacts, templateText, type SectionText } from '../schedule/section.ts';
 import { oldestInWindow } from '../schedule/window.ts';
 import { loadRulebook } from '../storage/rulebook.ts';
 import { highestMessageId, listNames, mailBodies, mailInWindow, unansweredMail, unreadMail, type MailWindow } from '../storage/schedule-items.ts';
@@ -39,12 +39,13 @@ export async function composeSection(db: DatabaseSync, wish: SectionWish, ask: <
   });
   const content = { kind, items: lastSync === undefined ? items : { ...items, lastSync }, mail, raised, listNames: names, zone };
   const common = { accountId, items: content.items, upto };
+  const written = ({ text, factLines }: SectionText) => ({ text, items: { ...content.items, factLines } });
   if (isNothing(items)) return { ...common, engine: 'none', fallbackReason: null, noteworthy: false, text: '' };
   // Only counts, and what is dangerous. There is nothing to ask a model about.
-  if (items.total === 0) return { ...common, engine: 'template', fallbackReason: null, noteworthy: true, text: templateText(content) };
+  if (items.total === 0) return { ...common, engine: 'template', fallbackReason: null, noteworthy: true, ...written(templateText(content)) };
   const result = await ask(sectionQuestion({ ...content, prompt, bodies, now }, assertHeld));
-  if (result.answer === null) return { ...common, engine: 'template', fallbackReason: result.reason, noteworthy: true, text: templateText(content) };
-  return { ...common, engine: 'llm', fallbackReason: null, noteworthy: result.answer.noteworthy || hasHardFacts(items), text: answeredText(result.answer.text, content) };
+  if (result.answer === null) return { ...common, engine: 'template', fallbackReason: result.reason, noteworthy: true, ...written(templateText(content)) };
+  return { ...common, engine: 'llm', fallbackReason: null, noteworthy: result.answer.noteworthy || hasHardFacts(items), ...written(answeredText(result.answer.text, content)) };
 }
 
 /** What each kind of report is about (plan 4A, section 6.4). */

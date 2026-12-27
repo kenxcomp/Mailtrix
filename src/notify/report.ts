@@ -2,7 +2,7 @@ import { singleLine } from '../content/boundary.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
 import type { ScheduleKind } from '../domain/contracts/hub-names.ts';
 import type { ChannelConfig, NotificationPayload } from '../domain/types.ts';
-import { cutMarked, partLines, shareRoom, type PartText } from './report-text.ts';
+import { reportText, shownPart, type PartText, type ShownPart } from './report-text.ts';
 
 /** As for alerts. */
 const MAX_TITLE_CHARS = 120;
@@ -13,9 +13,9 @@ export interface ReportNotice { runId: number; scheduleId: string; title: string
 /** The one message for a channel, with only as much text as the channel may have. It makes no sound and belongs to no account. */
 export function formatReport({ runId, scheduleId, title, kind, createdAt, parts, zone }: ReportNotice, channel: ChannelConfig): NotificationPayload {
   const heading = singleLine(title, MAX_TITLE_CHARS);
-  const texts = parts.map((part) => partLines(part, kind, channel.content, zone).join('\n'));
+  const shown = parts.map((part) => shownPart(part, kind, channel.content, zone));
   return {
-    id: `report:${runId}:${channel.id}`, kind: 'report', severity: 'important', title: heading, body: channel.kind === 'native' ? nativeLine(texts, scheduleId) : shareRoom(texts, '\n\n', roomIn(channel) - heading.length - 1),
+    id: `report:${runId}:${channel.id}`, kind: 'report', severity: 'important', title: heading, body: channel.kind === 'native' ? nativeLine(shown, scheduleId) : reportText(shown, '\n\n', roomIn(channel) - heading.length - 1),
     sound: false, accountId: null, accountLabel: null, createdAt,
   };
 }
@@ -24,7 +24,7 @@ export function formatReport({ runId, scheduleId, title, kind, createdAt, parts,
 const roomIn = ({ kind }: ChannelConfig): number => (kind === 'webhook' ? LIMITS.reportWebhookMaxChars : LIMITS.reportChatMaxChars);
 
 /** One line, and where to read the rest. */
-function nativeLine(texts: readonly string[], scheduleId: string): string {
+function nativeLine(parts: readonly ShownPart[], scheduleId: string): string {
   const command = ` mailtrix schedule show ${scheduleId}`;
-  return `${cutMarked(singleLine(texts.join(' '), Infinity).trimEnd(), MAX_NATIVE_CHARS - command.length)}${command}`;
+  return `${singleLine(reportText(parts, ' ', MAX_NATIVE_CHARS - command.length), Infinity).trimEnd()}${command}`;
 }

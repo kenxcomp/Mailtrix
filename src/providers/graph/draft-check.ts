@@ -40,9 +40,9 @@ export async function assertUnchanged(read: ApiClient, { made, files }: OwnDraft
     const [now, there] = await Promise.all([read.json(`${url}?$select=${FIELDS}`, draftMessage).then(({ data }) => data), filesOf(read, url, made.id)]);
     const isMessageSame = now.isDraft && now.id === made.id && (now.subject ?? '') === approved.subject
       && address(now.from) === approved.from.toLowerCase() && address(now.sender) === address(made.sender)
-      && same(addresses(now.toRecipients), approved.parts.to) && same(addresses(now.ccRecipients), approved.parts.cc) && addresses(now.bccRecipients).length === 0
+      && same(addresses(now.toRecipients), approved.parts.to.map(lower)) && same(addresses(now.ccRecipients), approved.parts.cc.map(lower)) && addresses(now.bccRecipients).length === 0
       && now.body.contentType === made.body.contentType && now.body.content === made.body.content;
-    const areFilesSame = there.length === files.length && files.every((own) => there.some(({ id, name }) => id === own.id && name === own.name));
+    const areFilesSame = same(there.map(asKey), files.map(asKey));
     if (!isMessageSame || !areFilesSame) throw new DraftChanged();
   } catch (error) {
     throw isRefused(error, 404) ? new DraftChanged() : error;
@@ -63,7 +63,10 @@ async function filesOf(read: ApiClient, url: string, messageId: string): Promise
 
 const address = (one: z.infer<typeof person>) => one?.emailAddress?.address?.toLowerCase() ?? '';
 const addresses = (list: z.infer<typeof people>) => (list ?? []).map(address);
-function same(found: readonly string[], approved: readonly string[]): boolean {
-  const wanted = approved.map((one) => one.toLowerCase()).sort();
+const lower = (one: string) => one.toLowerCase();
+const asKey = ({ id, name }: OwnDraft['files'][number]) => JSON.stringify([id, name]);
+/** One to one, in any order. */
+function same(found: readonly string[], expected: readonly string[]): boolean {
+  const wanted = expected.toSorted();
   return found.length === wanted.length && found.toSorted().every((one, index) => one === wanted[index]);
 }

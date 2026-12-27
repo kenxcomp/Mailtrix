@@ -113,6 +113,15 @@ test('a draft that somebody has changed is neither sent nor deleted', async (t) 
   // Already the answer to the first request had them like that.
   api.host.after = () => undefined;
   assert.equal(await run((w, d) => w.send({ ...small, parts: { ...small.parts, to: ['c@x.test'], cc: ['b@x.test'] } }, d)), 'conflict', 'approved in other fields');
+  // One id for two files would hide a third.
+  const twins = { ...small, parts: { ...small.parts, files: small.parts.files.map((one) => ({ ...one, file: { ...one.file, filename: 'same.bin' } })) } };
+  api.host.after = ({ url, method }) => {
+    if (method !== 'POST' || !url.pathname.endsWith('/attachments')) return undefined;
+    api.edit(api.drafts.at(-1)!.id, (c) => { c.attachments.forEach((file, index) => { file.id = index === 0 ? 'twice' : 'theirs'; }); });
+    return { status: 201, json: { id: 'twice' } };
+  };
+  assert.equal(await run((w, d) => w.send(twins, d)), 'conflict', 'one id for two files');
+  assert.deepEqual([log.includes(SEND), log.includes(DELETE)], [false, false]);
   // An entry without an address is one more than was approved.
   api.host.after = ({ url, method }) => { if (method === 'POST' && url.pathname.endsWith('/attachments')) api.edit(api.drafts.at(-1)!.id, (c) => { c.ccRecipients = [{ emailAddress: { name: 'x', address: '' } }]; }); return undefined; };
   assert.equal(await run((w, d) => w.send({ ...small, parts: { ...small.parts, mime: Buffer.from(mime.toString().replace(/Cc: .*\r\n/, '')), cc: [] } }, d)), 'conflict', 'no address');

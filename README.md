@@ -211,7 +211,7 @@ mailtrix schedule show morning              # next times, and the last report
 - **After sleep, a schedule runs once,** for the newest time that it missed, unless that is more than 12 hours ago. With `--catch-up skip` it waits for the next time. The daemon has to run.
 - A report covers all accounts unless you name some with `--account`. It goes to your Mac unless you name channels with `--channel`. Each channel gets only the accounts it covers, and as much as its [content level](#notify-other-places-optional) allows; your Mac shows one line.
 - Each account's part is written by the model of that account under its privacy policy, and counts towards its daily limit. Without a model the part is a list.
-- A part names at most 50 mails and counts the rest. Mail that one of your rules makes important or urgent is always named, up to 50 more.
+- A part names at most 50 mails and counts the rest. Mail that one of your rules makes important or urgent is also named separately, up to 50 of it. If a report is too long for a chat, the rest is cut first.
 - Without news there is no report. `--always` sends a short one anyway.
 - "Waits for your answer" means that Mailtrix has seen none. It knows the answers that it sent itself and mail from your address in the mailboxes it syncs. Add your Sent folder with `--mailbox` to make this exact.
 

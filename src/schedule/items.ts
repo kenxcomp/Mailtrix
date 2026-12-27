@@ -32,10 +32,12 @@ export interface SectionItems {
   total: number; groups: ItemGroup[];
   /** Only `digest`: counts of the mail that is from no mailing list. */
   others: Partial<Record<Category, number>>;
-  /** Mail that a rule of the user raises, wherever it is in the window. `ids` holds the first of it, also mail that no group names. */
+  /** Mail that a rule of the user raises, wherever it is in the window. `ids` holds the first by severity, also mail that no group names. */
   byRule: { total: number; ids: number[] };
   /** Mail of security level `high`, also beyond the limit. */
   dangerous: { total: number; ids: number[] };
+  /** How many lines at the end of the text of the section are facts of the program. A channel with little room cuts the text before them. */
+  factLines: number;
   /** Set if the account could not be synced for this run: when it last was, or null if never. */
   lastSync?: number | null;
 }
@@ -72,7 +74,7 @@ export function selectItems(candidates: Candidates): { items: SectionItems; mail
       total: all.size, groups: groups.map(({ mail: own, ...group }) => ({ ...group, total: own.length, ids: own.flatMap(({ id }) => (chosen.has(id) ? [id] : [])) })),
       others: Object.fromEntries([...Map.groupBy(others, ({ category }) => category)].map(([category, found]) => [category, found.length])),
       byRule: { total: byRule.length, ids: raised.map(({ id }) => id) },
-      dangerous: { total: dangerous.length, ids: dangerous.slice(0, LIMITS.sectionItemsMax).map(({ id }) => id) },
+      dangerous: { total: dangerous.length, ids: dangerous.slice(0, LIMITS.sectionItemsMax).map(({ id }) => id) }, factLines: 0,
     },
   };
 }
