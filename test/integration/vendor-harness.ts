@@ -88,16 +88,16 @@ export function vendorRig(t: TestContext, overrides: Partial<Omit<ServiceDeps, '
     return instance;
   }
 
-  async function gmail() {
+  async function gmail(address?: string) {
     const oauth = await FakeOAuth.start(net, 'gmail', clock);
     issued.set('gmail', oauth);
-    return { oauth, api: await FakeGmail.start(net, oauth, clock) };
+    return { oauth, api: await FakeGmail.start(net, oauth, clock, address) };
   }
 
-  async function graph() {
+  async function graph(address?: string) {
     const oauth = await FakeOAuth.start(net, 'outlook', clock);
     issued.set('outlook', oauth);
-    return { oauth, api: await FakeGraph.start(net, oauth, clock) };
+    return { oauth, api: await FakeGraph.start(net, oauth, clock, address) };
   }
 
   function input(oauth: FakeOAuth, address: string, options: Partial<NewOAuthAccount> = {}): NewOAuthAccount {
