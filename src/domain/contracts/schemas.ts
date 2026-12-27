@@ -57,15 +57,18 @@ export const ruleActionSchema = z.strictObject({
   apply_label: z.string().min(1).max(LIMITS.ruleTextMaxChars).optional(),
   archive: z.literal(true).optional(),
   quarantine: z.literal(true).optional(),
+  /** An existing folder. Needs the condition `account_id` with an IMAP account, which the service checks. */
+  move_to: z.string().min(1).max(LIMITS.ruleTextMaxChars).optional(),
   kenotex: z.enum(['todo', 'event']).optional(),
   draft: z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('reply'), intent: draftIntent, save: z.enum(DRAFT_TARGETS).optional() }),
     z.strictObject({ kind: z.literal('forward'), intent: draftIntent, to: z.array(z.string().min(1).max(320)).min(1).max(LIMITS.recipientsMax), save: z.enum(DRAFT_TARGETS).optional() }),
   ]).optional(),
-}).refine((a) => Object.values(a).some((v) => v !== undefined), 'at least one action is required');
+}).refine((a) => Object.values(a).some((v) => v !== undefined), 'at least one action is required')
+  .refine((a) => a.move_to === undefined || (a.archive === undefined && a.quarantine === undefined), 'move_to cannot stand together with archive or quarantine');
 export type RuleAction = z.infer<typeof ruleActionSchema>;
 /** The actions that change something outside of Mailtrix or write a draft. */
-export const ACTING_RULE_ACTIONS = ['apply_label', 'archive', 'quarantine', 'kenotex', 'draft'] as const satisfies readonly (keyof RuleAction)[];
+export const ACTING_RULE_ACTIONS = ['apply_label', 'archive', 'quarantine', 'move_to', 'kenotex', 'draft'] as const satisfies readonly (keyof RuleAction)[];
 /** A model's answer can decide them. */
 export const MODEL_DEPENDENT_CONDITIONS = ['category', 'min_thread_severity'] as const satisfies readonly (keyof RuleMatch)[];
 

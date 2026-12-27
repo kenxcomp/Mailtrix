@@ -12,6 +12,8 @@ export type Work =
   | ({ kind: 'send' | 'forward' | 'save_draft' } & MessageWork)
   | { kind: 'label'; target: RemoteTarget; label: string }
   | { kind: 'archive' | 'quarantine'; target: RemoteTarget }
+  /** The folder is `target.destination`. */
+  | { kind: 'move'; target: RemoteTarget }
   | { kind: 'delete'; target: RemoteTarget; permanent: boolean }
   | { kind: 'kenotex_todo' | 'kenotex_event'; content: KenotexContent };
 
@@ -20,7 +22,7 @@ export function requestedWork(request: RequestContent): Work {
     case 'send': case 'forward': return { kind: request.action, content: request.content, recipients: request.recipients, subject: request.subject ?? '', folder: request.content.sent_copy === 'append' ? request.content.sent_folder : null };
     case 'label': return { kind: 'label', target: request.content.target, label: request.content.label };
     case 'delete': return { kind: 'delete', target: request.content.target, permanent: request.content.permanent };
-    case 'archive': case 'quarantine': return { kind: request.action, target: request.content.target };
+    case 'archive': case 'quarantine': case 'move': return { kind: request.action, target: request.content.target };
     case 'kenotex_todo': case 'kenotex_event': return { kind: request.action, content: request.content };
   }
 }
@@ -35,7 +37,7 @@ export function queuedWork({ kind, params }: Pick<Operation, 'kind' | 'params'>)
   const read = <T, R>(schema: z.ZodType<T>, make: (value: T) => R): R | null => { const parsed = schema.safeParse(params); return parsed.success ? make(parsed.data) : null; };
   switch (kind) {
     case 'label': return read(labelParams, (p) => ({ kind, ...p }));
-    case 'archive': case 'quarantine': return read(moveParams, (p) => ({ kind, ...p }));
+    case 'archive': case 'quarantine': case 'move': return read(moveParams, (p) => ({ kind, ...p }));
     case 'save_draft': return read(saveParams, (p) => (isCleanMessage({ ...p.content, warnings: [] }, p.subject, p.recipients) ? { kind, ...p } : null));
     case 'kenotex_todo': case 'kenotex_event': return read(kenotexContentSchema, (content) => ({ kind, content }));
     default: return null;

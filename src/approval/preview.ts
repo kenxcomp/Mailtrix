@@ -19,11 +19,12 @@ const ACTIONS: Record<ApprovalAction, { what: string; undo: string }> = {
   label: { what: 'LABEL a message', undo: 'You can undo this in the mailbox.' },
   archive: { what: 'ARCHIVE a message', undo: 'You can undo this in the mailbox.' },
   quarantine: { what: 'QUARANTINE a message (move it to Junk)', undo: 'You can undo this in the mailbox.' },
+  move: { what: 'MOVE a message to another folder', undo: 'You can undo this in the mailbox.' },
   kenotex_todo: { what: 'CREATE A TODO in Kenotex', undo: 'You can undo this in Kenotex.' },
   kenotex_event: { what: 'CREATE AN EVENT in Kenotex', undo: 'You can undo this in Kenotex.' },
 };
 const ERASE = { what: 'ERASE a message for good', undo: 'This cannot be undone.' };
-const ACTORS: Record<RequestActor, string> = { cli: 'you, on the command line', mcp: 'an agent, over MCP', daemon: 'Mailtrix, in the background' };
+const ACTORS: Record<RequestActor, string> = { cli: 'you, on the command line', mcp: 'an agent, over MCP', daemon: 'Mailtrix, in the background', chat: 'you, in a chat' };
 const ORIGINS: Record<RecipientOrigin, string> = {
   sender: 'sender of the original', original: 'in To or Cc of the original', user: 'named by you', agent: 'named by an agent', rule: 'named by a rule',
 };
@@ -101,6 +102,7 @@ function effectOf(request: RequestContent): Effect {
     case 'delete': return moveEffect(request.content, request.content.permanent ? ['Then it is erased for good, not moved to the trash.'] : goesTo(request.content.target, 'the trash'));
     case 'archive': return moveEffect(request.content, goesTo(request.content.target, 'the archive'));
     case 'quarantine': return moveEffect(request.content, goesTo(request.content.target, 'Junk'));
+    case 'move': return moveEffect(request.content, goesTo(request.content.target, 'the folder'));
   }
 }
 

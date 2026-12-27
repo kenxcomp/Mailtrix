@@ -1,5 +1,5 @@
 import type { OAuthProviderKind } from './enums.ts';
-import { GMAIL_API, GRAPH_API } from './oauth.ts';
+import { FEISHU_HOSTS, GMAIL_API, GRAPH_API, TELEGRAM_API } from './oauth.ts';
 import { policyCovers, type WritePolicy } from './writes.ts';
 
 /**
@@ -114,4 +114,37 @@ function find<K extends string>(paths: readonly (readonly [K, RegExp])[], provid
 
 function decode(segment: string): string | null {
   try { return decodeURIComponent(segment); } catch { return null; }
+}
+
+export type ChatRequestKind =
+  | 'telegram.getMe' | 'telegram.getWebhookInfo' | 'telegram.getUpdates' | 'telegram.sendMessage' | 'telegram.getFile' | 'telegram.file'
+  | 'feishu.endpoint' | 'feishu.token' | 'feishu.bot' | 'feishu.send' | 'feishu.resource';
+
+const TOKEN = '\\d{1,20}:[A-Za-z0-9_-]{10,200}';
+const TELEGRAM_CALL = new RegExp(`^/bot${TOKEN}/(getMe|getWebhookInfo|getUpdates|sendMessage|getFile)$`);
+const TELEGRAM_FILE = new RegExp(`^/file/bot${TOKEN}/(?!.*\\.\\.)[A-Za-z0-9_./-]{1,500}$`);
+const FEISHU_CALLS: readonly (readonly [ChatRequestKind, 'GET' | 'POST', RegExp, RegExp])[] = [
+  ['feishu.endpoint', 'POST', /^\/callback\/ws\/endpoint$/, /^$/],
+  ['feishu.token', 'POST', /^\/open-apis\/auth\/v3\/tenant_access_token\/internal$/, /^$/],
+  ['feishu.bot', 'GET', /^\/open-apis\/bot\/v3\/info$/, /^$/],
+  ['feishu.send', 'POST', /^\/open-apis\/im\/v1\/messages$/, /^\?receive_id_type=chat_id$/],
+  ['feishu.resource', 'GET', /^\/open-apis\/im\/v1\/messages\/[A-Za-z0-9_-]{1,200}\/resources\/[A-Za-z0-9_-]{1,300}$/, /^\?type=(?:file|image)$/],
+];
+
+/**
+ * The frozen list of the requests of a chat bot (plan 4B, section 8). Null when one is not on it. Channels have requests
+ * of their own. A Telegram address holds the token, so nobody may write it anywhere.
+ */
+export function matchChatRequest(method: string, address: string): ChatRequestKind | null {
+  if (!URL.canParse(address)) return null;
+  const url = new URL(address);
+  if (url.username !== '' || url.password !== '' || url.hash !== '') return null;
+  if (url.origin === TELEGRAM_API) {
+    if (url.search !== '') return null;
+    if (method === 'GET') return TELEGRAM_FILE.test(url.pathname) ? 'telegram.file' : null;
+    const call = method === 'POST' ? TELEGRAM_CALL.exec(url.pathname)?.[1] : undefined;
+    return call === undefined ? null : `telegram.${call}` as ChatRequestKind;
+  }
+  if (!FEISHU_HOSTS.some((host) => url.origin === `https://${host}`)) return null;
+  return FEISHU_CALLS.find(([, verb, path, query]) => verb === method && path.test(url.pathname) && query.test(url.search))?.[0] ?? null;
 }

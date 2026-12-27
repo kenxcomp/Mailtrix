@@ -1,6 +1,6 @@
 import { LIMITS } from '../domain/contracts/limits.ts';
 import { MailtrixError } from '../domain/errors.ts';
-import type { Clock, CredentialStore, HttpTransport, LocalZone, Logger, NotifierChannel, SecurityAnalyzer } from '../domain/ports.ts';
+import type { Clock, CredentialStore, HttpTransport, LocalZone, Logger, NotifierChannel, SecurityAnalyzer, SocketConnector } from '../domain/ports.ts';
 import { createRedactor, type Redactor } from '../credentials/redactor.ts';
 import type { AccountCycleReport, EngineTimings } from '../domain/types.ts';
 import { GmailPacers } from '../providers/gmail/pacing.ts';
@@ -28,6 +28,8 @@ import { AccountWorker } from './account-worker.ts';
 import { cleanAttachments } from './attachment-cleanup.ts';
 import { createKenotexItems } from '../kenotex/client.ts';
 import { kenotexOptions } from './action-ports.ts';
+import { createChatBots } from './chat-worker.ts';
+import { connectSocket } from '../chat/socket.ts';
 import { createChannelDelivery } from './channel-worker.ts';
 import { CredentialLifecycle } from './credential-lifecycle.ts';
 import { createFeedProviders, REQUEST_TIMEOUT_MS } from './feed-sessions.ts';
@@ -59,6 +61,13 @@ export type EngineCheckpoint =
   | 'schedule.claimed' | 'schedule.section_done' | 'schedule.before_commit' | 'schedule.after_commit'
   /** The `authorize` pair for every channel, also `native`. */
   | 'report.claimed' | 'report.before_authorize' | 'report.after_authorize' | 'report.delivered'
+  /**
+   * Chat bots (plan 4B), in this order. Messages arrived and nothing is stored; they are stored and the service has not been
+   * told; a confirmation is `preparing`; one part of its preview was accepted; it is `waiting`; a code was recognized; the
+   * deciding transaction is committed; one of its requests has ended; the confirmation is `finished` and its report waits;
+   * the service took the report, which is not stored yet.
+   */
+  | 'chat.received' | 'chat.stored' | 'chat.proposed' | 'chat.part_sent' | 'chat.shown' | 'chat.before_decision' | 'chat.decided' | 'chat.request_done' | 'chat.finished' | 'chat.reported'
   /** For a draft: the attachments of the original have a temporary name; their rows are committed. */
   | 'attachments.fetched' | 'attachments.stored'
   | OperationCheckpoint
@@ -71,6 +80,8 @@ export interface EngineDeps {
   /** Shows the notifications of the channel `native`. Outbound channels come from the database. */
   notifier: NotifierChannel;
   http?: HttpTransport;
+  /** For the long connection of Feishu bots. The WebSocket client of Node if missing. */
+  sockets?: SocketConnector;
   /** Judges every stored message. The built-in static analyzer if missing. */
   analyzer?: SecurityAnalyzer;
   /** Folder with the files of Kenotex. Without it Kenotex is `kenotex_unavailable`: only the entry points know the real folder. */
@@ -90,7 +101,7 @@ export interface EngineDeps {
    * If it throws, the engine is dead: the pending call rejects with that error, no later step runs and
    * nothing more is written, as if the process had been killed. Open a new engine on the same home to recover.
    */
-  checkpoint?: (name: EngineCheckpoint, context: { /** Empty where a run or report belongs to no single account. */ accountId: string; channelId?: string; scheduleId?: string }) => void | Promise<void>;
+  checkpoint?: (name: EngineCheckpoint, context: { /** Empty where a run, a report or a chat belongs to no single account. */ accountId: string; channelId?: string; scheduleId?: string; botId?: string }) => void | Promise<void>;
 }
 
 export interface RunReport { accounts: AccountCycleReport[] }
@@ -104,7 +115,7 @@ export interface Engine {
    * until which the server asked to wait: such an account is reported with its stored error.
    */
   runOnce(options?: { force?: boolean }): Promise<RunReport>;
-  /** Starts the scheduler: a first cycle at once for each account, then by poll interval and backoff. */
+  /** Starts the scheduler and the chat bots, which `runOnce` never runs: a first cycle at once for each account, then by poll interval and backoff. */
   start(): Promise<void>;
   /** Stops new work, waits up to `shutdownMs`, destroys sessions, closes the database. Idempotent. */
   stop(): Promise<void>;
@@ -243,7 +254,7 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
       started = true;
       startScheduler({
         clock, logger, vitals, reloadMs: timings.accountReloadMs, reload, track: (task) => { void track(task); },
-        channels, schedules, reports, changed: watchChanges(db), recordInstructions,
+        chats: createChatBots({ sockets: deps.sockets ?? connectSocket }), channels, schedules, reports, changed: watchChanges(db), recordInstructions,
         daily: async () => {
           sweepBackup(db, home, now());
           await immediateWithRetry(db, () => { vitals.assertAlive(); deleteOldDrafts(db, now().getTime()); deleteOldRuns(db, now().getTime()); });

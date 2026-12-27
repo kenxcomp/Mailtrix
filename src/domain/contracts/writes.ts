@@ -7,34 +7,35 @@ export const WRITE_POLICIES = ['read_only', 'drafts_only', 'triage_actions', 'ga
 export type WritePolicy = (typeof WRITE_POLICIES)[number];
 
 /** What a request can ask for. */
-export const APPROVAL_ACTIONS = ['send', 'forward', 'delete', 'label', 'archive', 'quarantine', 'kenotex_todo', 'kenotex_event'] as const;
+export const APPROVAL_ACTIONS = ['send', 'forward', 'delete', 'label', 'archive', 'quarantine', 'move', 'kenotex_todo', 'kenotex_event'] as const;
 export type ApprovalAction = (typeof APPROVAL_ACTIONS)[number];
 export const OPERATION_KINDS = [...APPROVAL_ACTIONS, 'save_draft'] as const;
 export type OperationKind = (typeof OPERATION_KINDS)[number];
 
 /** Null: no policy, but the account must be enabled for Kenotex. */
 export const NEEDED_POLICY = {
-  save_draft: 'drafts_only', label: 'triage_actions', archive: 'triage_actions', quarantine: 'triage_actions',
+  save_draft: 'drafts_only', label: 'triage_actions', archive: 'triage_actions', quarantine: 'triage_actions', move: 'triage_actions',
   send: 'gated_send', forward: 'gated_send', delete: 'gated_send', kenotex_todo: null, kenotex_event: null,
 } as const satisfies Record<OperationKind, WritePolicy | null>;
 
 /** How long a request is valid. */
 export const APPROVAL_VALIDITY = {
   send: 'approvalMs', forward: 'approvalMs', delete: 'approvalMs',
-  label: 'approvalLongMs', archive: 'approvalLongMs', quarantine: 'approvalLongMs', kenotex_todo: 'approvalLongMs', kenotex_event: 'approvalLongMs',
+  label: 'approvalLongMs', archive: 'approvalLongMs', quarantine: 'approvalLongMs', move: 'approvalLongMs', kenotex_todo: 'approvalLongMs', kenotex_event: 'approvalLongMs',
 } as const satisfies Record<ApprovalAction, keyof typeof LIMITS>;
 
 export const policyCovers = (policy: WritePolicy, needed: WritePolicy | null): boolean =>
   needed === null || WRITE_POLICIES.indexOf(policy) >= WRITE_POLICIES.indexOf(needed);
 
-export const REQUEST_ACTORS = ['cli', 'mcp', 'daemon'] as const;
+export const REQUEST_ACTORS = ['cli', 'mcp', 'daemon', 'chat'] as const;
 export type RequestActor = (typeof REQUEST_ACTORS)[number];
 
 export const DRAFT_KINDS = ['reply', 'reply_all', 'forward', 'new'] as const;
 export type DraftKind = (typeof DRAFT_KINDS)[number];
 export const DRAFT_STATES = ['generating', 'ready', 'discarded'] as const;
 export type DraftState = (typeof DRAFT_STATES)[number];
-export const DRAFT_ORIGINS = ['cli', 'mcp', 'rule'] as const;
+/** `chat` is stored as `cli` with `drafts.via_chat`. */
+export const DRAFT_ORIGINS = ['cli', 'mcp', 'rule', 'chat'] as const;
 export type DraftOrigin = (typeof DRAFT_ORIGINS)[number];
 export const DRAFT_TARGETS = ['local', 'provider'] as const;
 export type DraftTarget = (typeof DRAFT_TARGETS)[number];
@@ -69,6 +70,8 @@ export const APPROVAL_REFUSALS = [
   'not_pending', 'expired', 'altered', 'policy', 'settings', 'wrong_code',
   /** A stored file is missing or not the one that was named. */
   'attachment',
+  /** The confirmation in the chat does not cover the request, or does not hold any more. */
+  'confirmation',
 ] as const;
 export type ApprovalRefusal = (typeof APPROVAL_REFUSALS)[number];
 
@@ -102,7 +105,7 @@ export const DEFAULT_SMTP_PORTS = { tls: 465, starttls: 587 } as const;
 /** An IMAP label is a keyword. */
 export const KEYWORD = /^[A-Za-z0-9_.-]{1,64}$/;
 
-export const LLM_PURPOSES = ['triage', 'draft', 'kenotex', 'schedule'] as const;
+export const LLM_PURPOSES = ['triage', 'draft', 'kenotex', 'schedule', 'chat'] as const;
 export type LlmPurpose = (typeof LLM_PURPOSES)[number];
 
 /** Why the notes of a draft were not written out by a model. */

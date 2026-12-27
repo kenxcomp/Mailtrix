@@ -367,7 +367,31 @@ mail category <message-id> <category|reset>
 
 No MCP tool is added. `list_approvals` can show the action `move` and the actor `chat`.
 
-The contract commit fixes the remaining names in code and adds them here as section 8.1.
+### 8.1 Names fixed by the contract commit
+
+The code is the authority; this lists where a name is and what the sections above did not say.
+
+| Subject | Place |
+| --- | --- |
+| Vocabularies, fixed lines of the program, code forms, first lines of the questions | `src/domain/contracts/chat-names.ts` (`CHAT_TEXT`, `CODE_LINE`, `BARE_CODE`, `CONFIRM_WITH_CODE`, `CHAT_QUESTIONS`) |
+| Secrets, model steps, instruction edits, `content_json` of a confirmation, `--json` shapes | `src/domain/contracts/chat-schemas.ts` |
+| Hash of a batch and of a local change | `canonicalBatch`, `canonicalLocal` in `canonical.ts` |
+| Allowed requests to both services | `matchChatRequest` in `vendor-requests.ts` |
+| Ports | `MailWriter.move(target, refusedFolders, dispatch)`, `SocketConnector`, `SocketConnection` in `ports.ts`; `EngineDeps.sockets` |
+| Services | `services.chats` (`src/app/chat-services.ts`), `drafts.revise`, `mail.move`, `mail.setCategory` |
+| Daemon | `createChatBots({ sockets })` with `reload`, `wake`, `onWork` (`src/app/chat-worker.ts`). Its dependencies can grow |
+| Seams with a test of their own | `connectSocket` (`src/chat/socket.ts`), `encodeFrame` and `decodeFrame` (`src/chat/feishu/frame.ts`), `styledBody` (`src/chat/styled-body.ts`) |
+| Checkpoints | `chat.received`, `chat.stored`, `chat.proposed`, `chat.part_sent`, `chat.shown`, `chat.before_decision`, `chat.decided`, `chat.request_done`, `chat.finished`, `chat.reported`, with `botId` in the context |
+| Timings | `chatPollMs`, `chatTurnMs`, `chatEventAnswerMs` |
+
+- **No step holds the finished text of a mail.** `draft_new`, `draft_reply` and `draft_forward` have an `intent`, `revise_draft` a `wish`; the text is written by the question of plan 3 or by the question `revise`, which answers `{"body": "..."}`. `/body` sets the text as typed.
+- **The number of a rule** in a chat is its id.
+- **Styles** of a preview are sent as entities (Telegram) and `post` nodes (Feishu), never as markup that the service parses.
+- **Columns beyond section 5:** `chat_bots.discover`, `denied_count`, `denied_logged_at`; `chat_conversations.chat_type`, `created_at`, and `handles_json` as `{"next": 1, "messages": {}}`; `chat_refused_senders.chat_type`; `chat_outbox.created_at`. `chat_bots.identity_sha256` is the SHA-256 of `telegram:<bot id>` or `feishu:<app id>`.
+- **The database raises the revision of a bot itself**, for each change of its users, chats, accounts, content level, `enabled` and `discover`. A bot that loses its last account with that account is disabled.
+- **Only a finished or ended confirmation can be deleted**, apart from the removal of its bot, account or conversation.
+- **An upgrade can have a check** (`Migration.check`): a digest of the rebuilt tables that must be equal before and after, inside the transaction. The backup of version 4 is named by the setting `upgradeBackupV4`.
+- **Fakes:** `FakeTelegram`, `FakeFeishu` with its `sockets`, `ScriptedModel`, `WebSocketServer`, `createPhase4Home`, and a frame codec for tests that shares no code with the one of the program. Their own tests are `FIXTURE-25` to `FIXTURE-30`.
 
 ## 9. Acceptance tests
 

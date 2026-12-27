@@ -6,7 +6,7 @@ import { readSource } from '../storage/source-messages.ts';
 import { immediateBlocking, immediateWithRetry, readTransaction } from '../storage/transaction.ts';
 import { Writer } from '../storage/writer.ts';
 import { finishedBody } from '../compose/body.ts';
-import { MailtrixError } from '../domain/errors.ts';
+import { MailtrixError, notImplemented } from '../domain/errors.ts';
 import { localFiles, orDiscard, stageLocalFiles, storeAttachments } from './attachment-files.ts';
 import { attachmentService } from './attachment-service.ts';
 import { queueSave, writeOut } from './draft-worker.ts';
@@ -66,6 +66,7 @@ export function draftService(context: ServiceContext): WriteServices['drafts'] {
       });
       return view(id);
     },
+    async revise() { return notImplemented('revising a draft'); },
     save(id) {
       accepted(immediateBlocking(db, () => {
         const draft = stored(id);

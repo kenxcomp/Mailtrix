@@ -1,4 +1,5 @@
 import { intactContent } from '../approval/content.ts';
+import { notImplemented } from '../domain/errors.ts';
 import { getRequest, listRequests, rejectRequest } from '../storage/approvals.ts';
 import { readSource } from '../storage/source-messages.ts';
 import { immediateBlocking, readTransaction } from '../storage/transaction.ts';
@@ -19,6 +20,8 @@ export function approvalService(context: ServiceContext): Pick<WriteServices, 'a
       label: (id, label) => request(id, { action: 'label', label }),
       archive: (id) => request(id, { action: 'archive' }),
       quarantine: (id) => request(id, { action: 'quarantine' }),
+      move: () => notImplemented('moving to a folder'),
+      setCategory: () => notImplemented('an own category'),
       delete: (id, { permanent = false } = {}) => request(id, { action: 'delete', permanent }),
     },
     approvals: {

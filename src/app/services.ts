@@ -12,6 +12,8 @@ import { accountService } from './account-service.ts';
 import { approvalService } from './approval-service.ts';
 import { auditService } from './audit-service.ts';
 import { channelService } from './channel-service.ts';
+import { chatService } from './chat-service.ts';
+import type { ChatServices } from './chat-services.ts';
 import { CredentialLifecycle } from './credential-lifecycle.ts';
 import { draftService } from './draft-service.ts';
 import { createHttpTransport } from './http.ts';
@@ -106,7 +108,7 @@ export interface ServiceDeps {
 }
 
 /** Everything the CLI can change. Every method validates input (`invalid_input`) and writes audit rows as `cli`. */
-export interface Services extends WriteServices, HubServices {
+export interface Services extends WriteServices, HubServices, ChatServices {
   accounts: {
     add(input: NewAccount, password: Secret): Promise<void>;
     /** Logs in first. Nothing is stored unless every check of plan 2, section 6.3 passed. */
@@ -213,6 +215,7 @@ export function createServices(deps: ServiceDeps): Services {
     kenotex: kenotexService(context),
     instructions: instructionService(context),
     schedules: scheduleService(context),
+    chats: chatService(context),
     close() {
       if (!open) return;
       open = false;

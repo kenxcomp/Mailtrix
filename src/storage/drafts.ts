@@ -66,7 +66,7 @@ export type NewDraftRow = Pick<StoredDraft, 'id' | 'accountId' | 'kind' | 'messa
   /** `wanted`: the daemon fetches the attachments of the original later. */
   attachmentsState: 'none' | 'wanted';
   state: 'generating' | 'ready'; fallbackReason?: DraftFallbackReason | null };
-const ACTORS = { cli: 'cli', mcp: 'mcp', rule: 'daemon' } as const satisfies Record<DraftOrigin, AuditActor>;
+const ACTORS = { cli: 'cli', mcp: 'mcp', rule: 'daemon', chat: 'chat' } as const satisfies Record<DraftOrigin, AuditActor>;
 
 export function insertDraft(db: DatabaseSync, draft: NewDraftRow, now: number): void {
   db.prepare(`INSERT INTO drafts (id, account_id, kind, source_message_id, state, revision, save_to, to_json, cc_json, subject, body_text, include_quote, intent, engine, fallback_reason, created_by, rule_id, rule_authorization,

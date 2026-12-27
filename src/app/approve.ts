@@ -26,6 +26,7 @@ const REFUSALS: Record<ApprovalRefusal, string> = {
   policy: 'the write policy of the account no longer allows this', settings: 'Kenotex was disabled or enabled anew since this request was made',
   wrong_code: 'that is not the code; nothing was approved',
   attachment: 'a file of this request is missing or was changed',
+  confirmation: 'the confirmation in the chat does not cover this request any more',
 };
 export const invalidApproval = (refusal: ApprovalRefusal) => new MailtrixError('approval_invalid', REFUSALS[refusal], { refusal });
 

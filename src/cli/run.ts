@@ -6,6 +6,7 @@ import { accountCommands } from './commands/account.ts';
 import { accountWriteCommands } from './commands/account-writes.ts';
 import { approvalCommands } from './commands/approval.ts';
 import { channelCommands } from './commands/channel.ts';
+import { chatCommands } from './commands/chat.ts';
 import { daemonCommands } from './commands/daemon.ts';
 import { doctorCommand } from './commands/doctor.ts';
 import { draftCommands } from './commands/draft.ts';
@@ -21,7 +22,7 @@ import { exitCodeOf } from './exit-code.ts';
 
 const COMMANDS: Readonly<Record<string, Command>> = {
   ...accountCommands, ...llmCommands, ...rulebookCommands, ...channelCommands, ...sectionCommands, ...readCommands, ...daemonCommands,
-  ...accountWriteCommands, ...draftCommands, ...approvalCommands, ...kenotexCommands, ...instructionCommands, ...scheduleCommands, doctor: doctorCommand,
+  ...accountWriteCommands, ...draftCommands, ...approvalCommands, ...kenotexCommands, ...instructionCommands, ...scheduleCommands, ...chatCommands, doctor: doctorCommand,
 };
 const LONGEST_NAME = 3;
 

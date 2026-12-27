@@ -3,7 +3,7 @@ import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import { chainInput, type AuditColumns } from '../domain/contracts/canonical.ts';
 import type { AuditEvent } from '../domain/contracts/enums.ts';
 
-export type AuditActor = 'daemon' | 'cli' | 'mcp';
+export type AuditActor = 'daemon' | 'cli' | 'mcp' | 'chat';
 export type AuditDetail = Record<string, string | number | boolean | null>;
 export interface AuditEntry {
   at: number;

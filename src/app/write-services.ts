@@ -1,5 +1,5 @@
 import type { CliResultOf, Recipient, Warning } from '../domain/contracts/write-schemas.ts';
-import type { ErrorCode, TlsMode } from '../domain/contracts/enums.ts';
+import type { Category, ErrorCode, TlsMode } from '../domain/contracts/enums.ts';
 import type {
   ApprovalAction, ApprovalState, AttachmentOrigin, AttachmentState, BodyFormat, DraftEngine, DraftFallbackReason, DraftKind, DraftOrigin, DraftState, DraftTarget, OperationOutcome, OperationState,
   RequestActor, SentCopyMode, SpecialFolder, WritePolicy,
@@ -121,16 +121,25 @@ export interface WriteServices {
     detach(id: string, place: number): Draft;
     /** Fetches attachments of the original now, in place of those of the original that the draft has. Without a selection the one that the draft was made with. */
     attachOriginal(id: string, selection?: OriginalSelection): Promise<Draft>;
+    /**
+     * Has a model write the user's own text anew after this wish. A quote or the original stays below it. `llm_unavailable`,
+     * `egress_denied` and the other codes of a question without an answer; the draft is then as it was.
+     */
+    revise(id: string, wish: string): Promise<Draft>;
     discard(id: string): void;
     /** A request to send, or to forward for a forward draft. */
     send(id: string): RequestReceipt;
   };
-  /** Each makes a request and changes nothing at the provider. */
+  /** Each makes a request and changes nothing at the provider, except `setCategory`, which makes none. */
   mail: {
     label(messageId: string, label: string): RequestReceipt;
     archive(messageId: string): RequestReceipt;
     quarantine(messageId: string): RequestReceipt;
+    /** `unsupported` unless it is an IMAP account. Whether the folder exists is looked up when the request is carried out. */
+    move(messageId: string, folder: string): RequestReceipt;
     delete(messageId: string, options?: { permanent?: boolean }): RequestReceipt;
+    /** The user's own category, for Mailtrix only and at once. Null takes it back. `conflict` for a message that is not triaged yet. */
+    setCategory(messageId: string, category: Category | null): void;
   };
   approvals: {
     /** Newest first. Only `pending` and `running` ones unless `all` is set. */

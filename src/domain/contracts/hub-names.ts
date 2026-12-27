@@ -2,8 +2,8 @@ import { NOTIFICATION_FAILURE_REASONS } from './enums.ts';
 
 /** Frozen vocabulary of standing instructions and schedules (plan 4A, section 8). Implementation and tests import it; neither redefines it. */
 
-/** `external`: a change of the file that was not made by a command. */
-export const INSTRUCTION_ORIGINS = ['default', 'cli', 'edit', 'external', 'rollback'] as const;
+/** `external`: a change of the file that was not made by a command. `chat` is stored as `cli` with `instruction_revisions.via_chat`. */
+export const INSTRUCTION_ORIGINS = ['default', 'cli', 'edit', 'external', 'rollback', 'chat'] as const;
 export type InstructionOrigin = (typeof INSTRUCTION_ORIGINS)[number];
 /** Why the file is not used and the newest revision stays in force. `not_regular`: a link, a folder, a pipe. */
 export const INSTRUCTION_PROBLEMS = ['missing', 'not_regular', 'unreadable', 'too_large', 'not_utf8'] as const;

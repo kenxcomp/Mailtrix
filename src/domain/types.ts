@@ -195,5 +195,5 @@ export interface AccountCycleReport { accountId: string; ok: boolean; errorCode:
 export type EngineTimings = Partial<Record<
   'connectTimeoutMs' | 'greetingTimeoutMs' | 'socketIdleTimeoutMs' | 'parseTimeoutMs' | 'llmTimeoutMs'
   | 'llmTotalMs' | 'notifyTimeoutMs' | 'channelTimeoutMs' | 'cycleDeadlineMs' | 'shutdownMs' | 'accountReloadMs'
-  | 'operationTimeoutMs' | 'quarantineAttemptMs' | 'kenotexTimeoutMs'
+  | 'operationTimeoutMs' | 'quarantineAttemptMs' | 'kenotexTimeoutMs' | 'chatPollMs' | 'chatTurnMs' | 'chatEventAnswerMs'
   & keyof typeof LIMITS, number>>;

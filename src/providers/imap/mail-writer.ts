@@ -22,6 +22,7 @@ export function createImapMailWriter({ account, smtp, password, signal, timings 
     applyLabel: async (target, label, dispatch) => imap.label(own(target), label, dispatch),
     archive: async (target, dispatch) => imap.move(own(target), dispatch),
     quarantine: async (target, dispatch) => imap.move(own(target), dispatch),
+    async move() { throw new MailtrixError('not_implemented', 'moving to a folder is not implemented yet'); },
     trash: async (target, dispatch) => imap.move(own(target), dispatch),
     erase: async (target, dispatch) => imap.erase(own(target), dispatch),
     async send(message, dispatch) {

@@ -38,7 +38,8 @@ function answerAddress({ fromAddress, replyTo }: SourceMessage): string | null {
   return domainOf(replyTo) === domain && !SHARED_MAIL_DOMAINS.has(domain) && parseAddress(replyTo) !== null ? replyTo : fromAddress;
 }
 
-const NAMED_BY = { cli: 'user', mcp: 'agent', rule: 'rule' } as const satisfies Record<DraftOrigin, RecipientOrigin>;
+/** In a chat a model can name one. The addresses that the user typed there are told apart by `drafts.typed_json`. */
+const NAMED_BY = { cli: 'user', mcp: 'agent', rule: 'rule', chat: 'agent' } as const satisfies Record<DraftOrigin, RecipientOrigin>;
 
 /** Who chose each address. One that the original already holds counts as the original's, whoever repeated it. */
 export function withOrigins(kind: DraftKind, { to, cc }: Recipients, source: SourceMessage | null, author: DraftOrigin): Recipient[] {
