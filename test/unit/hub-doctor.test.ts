@@ -15,7 +15,9 @@ test('doctor names what keeps instructions, reports and attachments from working
   writeFileSync(file, 'By hand.');
   assert.match(look()['instructions']!, /^ok .*not in the history/);
   rmSync(file);
-  assert.match(look()['instructions']!, /^PROBLEM .*missing.*Revision 1 is in force/);
+  assert.match(look()['instructions']!, /^PROBLEM .*missing.*Revision 1 is in force.* Put it back with: mailtrix instructions rollback 1$/);
+  f.services.instructions.rollback('1');
+  assert.match(look()['instructions']!, /^ok /);
 
   f.services.schedules.add({ id: 'r', kind: 'briefing', cron: '0 * * * *', accountIds: ['a'] });
   f.services.schedules.add({ id: 's', kind: 'briefing', cron: '0 * * * *' });

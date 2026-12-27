@@ -146,6 +146,18 @@ test('an account that was changed or removed loses its section, and the run goes
   assert.deepEqual([f.rows(RUNS), f.rows('SELECT account_id, engine FROM schedule_sections'), f.coverage().map((row) => row[0])], [['cron done - 0 1'], ['b llm'], ['b']]);
 });
 
+test('an account that changes after its section was stored loses it too, and its mail stays new', async (t) => {
+  const f = setup(t, { model: async ({ accountId }) => { if (accountId === 'b') f.db.exec("UPDATE accounts SET generation = 'new' WHERE id = 'a'"); return says('x'); } });
+  f.mail({ ago: 0 });
+  f.mail({ account: 'b', ago: 0 });
+  f.services.schedules.add(hourly);
+  await f.clock.advance(HOUR);
+  await f.worker.workOff();
+  assert.deepEqual([f.rows(RUNS), f.rows('SELECT account_id, engine FROM schedule_sections'), f.coverage().map((row) => row[0])], [['cron done - 0 1'], ['b llm'], ['b']]);
+  f.db.exec("UPDATE accounts SET generation = 'newer' WHERE id = 'b'");
+  assert.deepEqual(f.rows('SELECT account_id FROM schedule_sections'), ['b'], 'a run that has ended keeps its text');
+});
+
 test('a failure in the middle keeps the stored sections, and the third ends the run', async (t) => {
   const asked: string[] = [];
   let failures = 0;

@@ -20,7 +20,12 @@ test('each channel gets only the text that it may show', () => {
   assert.equal(report([part()], 'full').body, 'Work:\nModel words.\n- a line');
   const lists = part({ items: items({ groups: [{ kind: 'list', listId: 3, section: 'News', total: 2, ids: [1, 2] }], dangerous: { total: 1, ids: [9] } }), listNames: new Map([[3, 'Weekly']]), heads: new Map([[2, head('Kept')]]) });
   assert.equal(report([lists], 'metadata', { kind: 'digest' }).body, 'Work: 2 mails from 1 mailing list, 1 dangerous\nNews / Weekly: 2 mails\n- Kept — Bob');
-  assert.equal(report([part({ items: items({ total: 0, groups: [], dangerous: { total: 1, ids: [9] } }) })], 'minimal', { kind: 'digest' }).body, 'Work: 0 mails from 0 mailing lists, 1 dangerous');
+  const others = part({ text: 'Other mail: work 2, personal 1', items: items({ total: 0, groups: [], others: { work: 2, personal: 1 } }) });
+  assert.deepEqual((['minimal', 'metadata', 'full'] as const).map((content) => report([others], content, { kind: 'digest' }).body), [
+    'Work: 0 mails from 0 mailing lists, 3 other mails', 'Work: 0 mails from 0 mailing lists, 3 other mails\nOther mail: work 2, personal 1', 'Work:\nOther mail: work 2, personal 1',
+  ]);
+  assert.equal(report([part(), part({ label: 'Home', text: '' })], 'full').body, 'Work:\nModel words.\n- a line\n\nHome:\nNothing noteworthy: 2 mails.');
+  assert.equal(report([part({ items: items({ total: 0, groups: [], others: { work: 1 }, dangerous: { total: 1, ids: [9] } }) })], 'minimal', { kind: 'digest' }).body, 'Work: 0 mails from 0 mailing lists, 1 other mail, 1 dangerous');
 });
 
 test('the envelope: no account, no sound, and version 2 for a webhook', () => {

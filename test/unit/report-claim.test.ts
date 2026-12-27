@@ -19,9 +19,9 @@ async function setup(t: TestContext, { always = false }: { always?: boolean } = 
   return { ...f, ...d, claimed };
 }
 
-test('a claim holds the noteworthy accounts that are in the schedule and in the channel now', async (t) => {
+test('a claim holds the accounts that are in the schedule and in the channel now, if one of them is noteworthy', async (t) => {
   const f = await setup(t);
-  assert.deepEqual([await f.claimed(), await f.claimed(), await f.claimed('native')], ['a', null, 'a']);
+  assert.deepEqual([await f.claimed(), await f.claimed(), await f.claimed('native')], ['a b', null, 'a b']);
   const g = await setup(t, { always: true });
   assert.equal(await g.claimed('native'), 'a b');
   g.services.channels.update('hook', { accountIds: ['b'] });
@@ -53,7 +53,7 @@ test('disabling or removing a channel, or taking all accounts of the report from
   }
   const f = await setup(t);
   f.services.channels.update('native', { content: 'minimal' });
-  assert.equal(await f.claimed('native'), 'a', 'less content is no reason to withdraw, because the text is made later');
+  assert.equal(await f.claimed('native'), 'a b', 'less content is no reason to withdraw, because the text is made later');
 });
 
 test('the last check compares all that the text was made of', async (t) => {

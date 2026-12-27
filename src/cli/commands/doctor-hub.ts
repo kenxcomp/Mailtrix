@@ -18,7 +18,7 @@ function checkInstructions(db: DatabaseSync, home: string): Check {
   const { problem, revision } = instructionsInForce(db, home);
   // The first command or start of the daemon writes the file.
   if (problem === 'missing' && revision === null) return { name, ok: true, detail: 'not set up yet' };
-  if (problem !== null) return { name, ok: false, detail: `${problemText(problem, revision === null ? null : String(revision.id))} Put it back with: mailtrix instructions edit, or rollback` };
+  if (problem !== null) return { name, ok: false, detail: `${problemText(problem, revision === null ? null : String(revision.id))} Put it back with: mailtrix instructions ${revision === null ? 'set-stdin' : `rollback ${revision.id}`}` };
   return { name, ok: true, detail: revision === null ? 'a change of the file is in force and not in the history yet' : `revision ${revision.id} is in force` };
 }
 

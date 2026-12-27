@@ -65,7 +65,7 @@ function valuesOf(field: string, what: string, min: number, max: number, names: 
     const [range = '', step, ...rest] = part.split('/');
     const [from = '', to, ...more] = range.split('-');
     if (rest.length > 0 || more.length > 0 || (step !== undefined && (!/^[1-9]\d?$/.test(step) || (range !== '*' && to === undefined)))) throw wrong();
-    const [first, last] = range === '*' ? [min, max] : [read(from), to === undefined ? read(from) : read(to, true)];
+    const [first, last] = range === '*' ? [min, max] : [read(from), to === undefined || to.toLowerCase() === from.toLowerCase() ? read(from) : read(to, true)];
     if (first > last) throw wrong();
     for (let value = first; value <= last; value += Number(step ?? 1)) found.add(value);
   }

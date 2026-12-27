@@ -74,9 +74,9 @@ export interface OutgoingMessage {
   mime: Uint8Array;
   /**
    * The same message in parts, for a provider that takes a large one in several requests: the MIME without attachments,
-   * and each file with exactly the bytes whose digest was checked, in order.
+   * the addresses by field, and each file with exactly the bytes whose digest was checked, in order.
    */
-  parts: { mime: Uint8Array; files: readonly { file: AttachedFile; bytes: Uint8Array }[] };
+  parts: { mime: Uint8Array; to: readonly string[]; cc: readonly string[]; files: readonly { file: AttachedFile; bytes: Uint8Array }[] };
   subject: string;
   from: string;
   recipients: string[];

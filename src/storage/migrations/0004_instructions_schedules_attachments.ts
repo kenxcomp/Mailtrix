@@ -158,6 +158,10 @@ CREATE TRIGGER schedule_sections_insert BEFORE INSERT ON schedule_sections BEGIN
   SELECT RAISE(ABORT, 'schedule_sections: the run does not work') WHERE NOT EXISTS (SELECT 1 FROM schedule_runs WHERE id = NEW.run_id AND state = 'running');
 END;
 CREATE TRIGGER schedule_sections_no_update BEFORE UPDATE ON schedule_sections BEGIN SELECT RAISE(ABORT, 'schedule_sections cannot change'); END;
+-- An account that is changed during a run loses its section, also one that is stored already. What it was about stays new.
+CREATE TRIGGER accounts_generation_sections AFTER UPDATE OF generation ON accounts WHEN NEW.generation <> OLD.generation BEGIN
+  DELETE FROM schedule_sections WHERE account_id = NEW.id AND run_id IN (SELECT id FROM schedule_runs WHERE state IN ('pending','running'));
+END;
 
 -- Holds no text: it is made from the sections when the delivery is claimed.
 CREATE TABLE schedule_deliveries (

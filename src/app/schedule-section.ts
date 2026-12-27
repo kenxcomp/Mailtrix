@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { compareSections } from '../digest/sections.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
-import { bySeverity, selectItems, type Candidates, type Judgement, type MailRow, type ReportMail } from '../schedule/items.ts';
+import { bySeverity, isNothing, selectItems, type Candidates, type Judgement, type MailRow, type ReportMail } from '../schedule/items.ts';
 import { sectionQuestion } from '../schedule/question.ts';
 import { answeredText, hasHardFacts, templateText } from '../schedule/section.ts';
 import { oldestInWindow } from '../schedule/window.ts';
@@ -39,7 +39,9 @@ export async function composeSection(db: DatabaseSync, wish: SectionWish, ask: <
   });
   const content = { kind, items: lastSync === undefined ? items : { ...items, lastSync }, mail, listNames: names, zone };
   const common = { accountId, items: content.items, upto };
-  if (items.total === 0) return { ...common, engine: 'none', fallbackReason: null, noteworthy: false, text: '' };
+  if (isNothing(items)) return { ...common, engine: 'none', fallbackReason: null, noteworthy: false, text: '' };
+  // Only counts, and what is dangerous. There is nothing to ask a model about.
+  if (items.total === 0) return { ...common, engine: 'template', fallbackReason: null, noteworthy: true, text: templateText(content) };
   const result = await ask(sectionQuestion({ ...content, prompt, bodies, now }, assertHeld));
   if (result.answer === null) return { ...common, engine: 'template', fallbackReason: result.reason, noteworthy: true, text: templateText(content) };
   return { ...common, engine: 'llm', fallbackReason: null, noteworthy: result.answer.noteworthy || hasHardFacts(items), text: answeredText(result.answer.text, content) };

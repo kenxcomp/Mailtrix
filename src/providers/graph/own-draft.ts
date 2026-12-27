@@ -5,7 +5,7 @@ import { MailtrixError } from '../../domain/errors.ts';
 import type { AccessTokens, Dispatch, HttpResponse, MessageDispatch, OutgoingMessage } from '../../domain/ports.ts';
 import type { Secret } from '../../domain/secret.ts';
 import { ApiRefusal, createApiClient, type ApiDeps } from '../api-client.ts';
-import { createWriteClient, isRefused } from '../write-client.ts';
+import { createWriteClient, isRefused, UnclearAnswer } from '../write-client.ts';
 import { assertUnchanged, DraftChanged, draftMessage, type OwnDraft } from './draft-check.ts';
 import { GRAPH } from './errors.ts';
 import { API } from './links.ts';
@@ -55,6 +55,10 @@ export function createLargeMessages(deps: ApiDeps, policy: WritePolicy): LargeMe
       draft.uncertain = one.file.filename;
       const id = await first(draft, one, gate).catch((error: unknown) => {
         if (isSizeRefused(error)) return other(draft, one, gate);
+        throw error;
+      }).catch((error: unknown) => {
+        // After a certain refusal the file is not there. One with its name is from somebody else.
+        if (!(error instanceof UnclearAnswer)) draft.uncertain = null;
         throw error;
       });
       draft.files.push({ id, name: one.file.filename });
@@ -127,7 +131,7 @@ function remembering(source: AccessTokens): AccessTokens & { last: AccessTokens 
 const unclearSave = () => new MailtrixError('outcome_unknown', 'an incomplete draft may be in the mailbox');
 
 /** The request was carried out, but nobody can tell what it has made. */
-class UnreadableAnswer extends MailtrixError { constructor() { super('protocol_error', 'Microsoft Graph gave an unexpected answer'); } }
+class UnreadableAnswer extends UnclearAnswer { constructor() { super('protocol_error', 'Microsoft Graph gave an unexpected answer'); } }
 
 function parsed<T>({ body }: HttpResponse, schema: z.ZodType<T>): T {
   let value: unknown;

@@ -39,11 +39,17 @@ export function groupTitle(group: ItemGroup, listNames: ReadonlyMap<number, stri
 export function countLine(kind: ScheduleKind, items: SectionItems): string {
   const count = (group: ItemGroup['kind']) => items.groups.find((one) => one.kind === group)?.total ?? 0;
   const about = kind === 'followups' ? `${count('exceptions')} important and unread, ${count('unanswered')} waiting for your answer`
-    : kind === 'digest' ? `${mails(items.total)} from ${counted(items.groups.length, 'mailing list')}` : mails(items.total);
+    : kind === 'digest' ? `${mails(items.total)} from ${counted(items.groups.length, 'mailing list')}${otherMails(items)}` : mails(items.total);
   return items.dangerous.total === 0 ? about : `${about}, ${items.dangerous.total} dangerous`;
 }
 
-const othersLine = ({ others }: SectionItems): string[] => {
+const otherMails = ({ others }: SectionItems): string => {
+  const count = Object.values(others).reduce((sum, one) => sum + one, 0);
+  return count === 0 ? '' : `, ${counted(count, 'other mail')}`;
+};
+
+/** By category. Only a digest has these. */
+export const othersLine = ({ others }: SectionItems): string[] => {
   const counts = Object.entries(others);
   return counts.length === 0 ? [] : [`Other mail: ${counts.map(([category, count]) => `${category} ${count}`).join(', ')}`];
 };

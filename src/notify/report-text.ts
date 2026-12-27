@@ -2,8 +2,8 @@ import { linksIn } from '../compose/links.ts';
 import { cutUnits, singleLine } from '../content/boundary.ts';
 import type { ChannelContent } from '../domain/contracts/enums.ts';
 import type { ScheduleKind } from '../domain/contracts/hub-names.ts';
-import type { MailHead, SectionItems } from '../schedule/items.ts';
-import { countLine, groupTitle, headLine, syncLine } from '../schedule/section.ts';
+import { isNothing, type MailHead, type SectionItems } from '../schedule/items.ts';
+import { countLine, groupTitle, headLine, othersLine, syncLine } from '../schedule/section.ts';
 
 /** The report of one account, as far as it is stored. */
 export interface PartText {
@@ -25,13 +25,13 @@ export function safeLine(line: string): string {
 /** The lines about one account, as much as a channel with this content may show. */
 export function partLines({ label, text, items, heads, listNames }: PartText, kind: ScheduleKind, content: ChannelContent, zone: string): string[] {
   const title = singleLine(label, Infinity).trimEnd();
-  const about = items.total === 0 && items.dangerous.total === 0 ? 'nothing new' : countLine(kind, items);
-  if (content === 'full') return [`${title}:`, ...(text === '' ? ['Nothing new.'] : text.split('\n')).map(safeLine)].filter((line) => line !== '');
+  const about = isNothing(items) ? 'nothing new' : countLine(kind, items);
+  if (content === 'full') return [`${title}:`, ...(text !== '' ? text.split('\n') : isNothing(items) ? ['Nothing new.'] : [`Nothing noteworthy: ${about}.`]).map(safeLine)].filter((line) => line !== '');
   return [
     `${title}: ${about}`,
-    ...(content === 'minimal' ? [] : items.groups.flatMap((group) => [
+    ...(content === 'minimal' ? [] : [...items.groups.flatMap((group) => [
       ...(group.kind === 'mail' ? [] : [safeLine(groupTitle(group, listNames))]), ...group.ids.flatMap((id) => { const head = heads.get(id); return head ? [`- ${safeLine(headLine(head))}`] : []; }),
-    ])),
+    ]), ...othersLine(items)]),
     ...(items.lastSync === undefined ? [] : [syncLine(items.lastSync, zone)]),
   ];
 }

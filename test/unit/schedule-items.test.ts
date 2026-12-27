@@ -95,6 +95,24 @@ Other mail: work 1, personal 1`);
   assert.match(answered.text, /^Two releases\.\nDevelopment \/ List dev: 2 mails\nList news: 1 mail\nOther mail/);
 });
 
+test('a digest without a list still counts the other mail and names what is dangerous, without a question', async (t) => {
+  const f = setup(t);
+  f.mail({ category: 'personal' });
+  const phish = f.mail({ level: 'high' });
+  const section = await f.compose('digest', () => assert.fail('nothing to ask about'));
+  assert.deepEqual([section.engine, section.fallbackReason, section.noteworthy, section.text], ['template', null, true, `Other mail: work 1, personal 1\nDangerous mail: 1 (message ${phish}). Do not open its links or attachments.`]);
+});
+
+test('mail that a rule raises is among the 50 that are named', async (t) => {
+  const f = setup(t);
+  f.services.rules.add({ name: 'boss', match: { from_address: 'boss@corp.test' }, action: { severity: 'urgent' } });
+  f.mail({ subject: 'from the boss', from: 'boss@corp.test', name: null, list: 'news', ago: 20 });
+  for (let index = 0; index < 53; index += 1) f.mail({ subject: `m${index}`, list: 'news', ago: 1 + index / 100 });
+  const section = await f.compose('digest', () => says('Nothing.', false));
+  assert.deepEqual([section.noteworthy, section.items.total, section.items.groups[0]!.ids.length], [true, 54, 50]);
+  assert.match(section.text, /^Nothing\.\nImportant by your rules:\n- from the boss — boss@corp\.test\n/);
+});
+
 test('a prompt without a model gives a list that says so', async (t) => {
   const f = setup(t);
   f.mail({ subject: 'bulk', bulk: true });

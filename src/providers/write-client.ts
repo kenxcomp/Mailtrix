@@ -36,7 +36,7 @@ export function createWriteClient(vendor: ApiVendor, policy: WritePolicy, { http
       }, AbortSignal.any([signal, AbortSignal.timeout(transferTime(Buffer.byteLength(body ?? ''), timeoutMs))]));
     } catch (error) {
       if (error instanceof MailtrixError && error.requestSent === false) throw error;
-      throw unclear === 'network_error' && signal.aborted ? new MailtrixError('timeout', 'the message was stopped while it was prepared') : unclearAnswer(unclear);
+      throw unclear === 'network_error' && signal.aborted ? new UnclearAnswer('timeout', 'the message was stopped while it was prepared') : unclearAnswer(unclear);
     }
   };
   return async (request, gate) => {
@@ -51,6 +51,9 @@ export function createWriteClient(vendor: ApiVendor, policy: WritePolicy, { http
   };
 }
 
+/** The request may have been carried out. */
+export class UnclearAnswer extends MailtrixError {}
+
 export const isRefused = (error: unknown, status: number): boolean => error instanceof ApiRefusal && error.status === status;
 const unclearAnswer = (code: 'outcome_unknown' | 'network_error') =>
-  new MailtrixError(code, code === 'outcome_unknown' ? 'the mail service may have made the change' : 'the mail service gave no clear answer while the message was prepared');
+  new UnclearAnswer(code, code === 'outcome_unknown' ? 'the mail service may have made the change' : 'the mail service gave no clear answer while the message was prepared');

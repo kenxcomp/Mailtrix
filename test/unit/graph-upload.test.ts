@@ -42,7 +42,7 @@ const CREATE = 'POST messages', INLINE = 'POST messages/ID/attachments', SESSION
 const mime = Buffer.from('From: user@outlook.test\r\nTo: b@x.test\r\nCc: c@x.test\r\nSubject: files\r\nMessage-ID: <m@x.test>\r\n\r\nhi\r\n');
 function message(...sizes: number[]): OutgoingMessage {
   const files = sizes.map((size, index) => ({ file: { filename: `file-${index}.bin`, mime_type: 'application/octet-stream', size } as AttachedFile, bytes: Buffer.alloc(size, index + 1) }));
-  return { mime: Buffer.concat([mime, ...files.map(({ bytes }) => bytes)]), parts: { mime, files }, subject: 'files', from: 'User@outlook.test', recipients: ['b@x.test', 'c@x.test'], thread: null, folder: null, sentCopy: 'provider' };
+  return { mime: Buffer.concat([mime, ...files.map(({ bytes }) => bytes)]), parts: { mime, to: ['B@x.test'], cc: ['c@x.test'], files }, subject: 'files', from: 'User@outlook.test', recipients: ['b@x.test', 'c@x.test'], thread: null, folder: null, sentCopy: 'provider' };
 }
 /** Small, but too large together. */
 const small = message(1_200_000, 1_200_000);
@@ -71,16 +71,15 @@ test('the limit is that of the encoded body', async (t) => {
 });
 
 test('a size that is refused for certain is tried once in the other way', async (t) => {
-  const { api, log, run } = await graph(t);
+  const { api, log, run, note } = await graph(t);
   api.sessionMinBytes = 1_000_000;
   assert.equal(await run((w, d) => w.send(small, d)), 'done');
   assert.deepEqual(log, ['?', CREATE, '?', INLINE, '?', SESSION, '?', PIECE, '?', INLINE, '?', SESSION, '?', PIECE, '!', SEND]);
   api.sessionMinBytes = LIMITS.graphInlineMaxBytes + 1;
   assert.equal(await run((w, d) => w.send(large, d)), 'done');
   assert.deepEqual(log, ['?', CREATE, '?', SESSION, '?', INLINE, '!', SEND]);
-  api.host.after = ({ method, url }) => (method === 'POST' && /attachments/.test(url.pathname) ? { status: 413 } : undefined);
+  api.host.intercept = (request) => { note(request); return request.method === 'POST' && /attachments/.test(request.url.pathname) ? { status: 413 } : undefined; };
   assert.equal(await run((w, d) => w.send(large, d)), 'message_too_large');
-  // The fake has added the file in spite of its answer, as a service might: still nobody else has touched the draft.
   assert.deepEqual(log, ['?', CREATE, '?', SESSION, '?', INLINE, 'release', 'release', DELETE]);
 });
 
@@ -111,6 +110,9 @@ test('a draft that somebody has changed is neither sent nor deleted', async (t) 
     assert.deepEqual(log, ['?', CREATE, '?', INLINE, '?', INLINE], name);
     assert.equal(api.messages.has(api.drafts.at(-1)!.id), name !== 'gone', name);
   }
+  // Already the answer to the first request had them like that.
+  api.host.after = () => undefined;
+  assert.equal(await run((w, d) => w.send({ ...small, parts: { ...small.parts, to: ['c@x.test'], cc: ['b@x.test'] } }, d)), 'conflict', 'approved in other fields');
   assert.equal(api.sent.length, 0);
 });
 
@@ -158,6 +160,16 @@ test('a failure before the last request removes the draft, if it is as it was an
   failAt(/\/send$/, 'drop');
   assert.equal(await run((w, d) => w.send(small, d)), 'outcome_unknown');
   assert.deepEqual([log.at(-1), isLeft()], [SEND, true], 'it may have been sent');
+
+  // The refused file is not there, so one with its name is from the user.
+  api.host.intercept = (request) => {
+    note(request);
+    if (request.method !== 'POST' || !request.url.pathname.endsWith('/attachments')) return undefined;
+    api.messages.get(api.drafts.at(-1)!.id)!.content!.attachments.push({ id: 'theirs', name: 'file-0.bin', contentType: 'text/plain', bytes: Buffer.from('x'), way: 'inline' });
+    return { status: 400 };
+  };
+  assert.equal(await run((w, d) => w.send(small, d)), 'protocol_error');
+  assert.deepEqual([log.includes(DELETE), isLeft()], [false, true]);
 
   let prepared = 0;
   failAt(/never/, 'drop');

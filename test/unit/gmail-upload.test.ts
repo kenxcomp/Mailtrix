@@ -22,7 +22,7 @@ async function gmail(t: TestContext) {
 function message(size: number, thread: string | null): OutgoingMessage {
   const head = 'Subject: files\r\n\r\n';
   const mime = Buffer.from(head + 'x'.repeat(size - head.length));
-  return { mime, parts: { mime, files: [] }, subject: 'files', from: 'a@x.test', recipients: ['b@x.test'], thread, folder: null, sentCopy: 'provider' };
+  return { mime, parts: { mime, to: ['b@x.test'], cc: [], files: [] }, subject: 'files', from: 'a@x.test', recipients: ['b@x.test'], thread, folder: null, sentCopy: 'provider' };
 }
 
 test('a message above the limit goes as one upload with its thread, and both forms store the same bytes', async (t) => {

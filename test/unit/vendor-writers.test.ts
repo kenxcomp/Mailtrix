@@ -36,7 +36,7 @@ async function vendor(t: TestContext, provider: 'gmail' | 'outlook', answers: An
 }
 const target = (provider: 'gmail' | 'outlook') => (provider === 'gmail' ? { provider, id: 'm1', places: ['INBOX'], inbox: true } : { provider, id: 'm1', places: ['in'] });
 const bytes = Buffer.from('Subject: x\r\n\r\nhi\r\n');
-const outgoing = { mime: bytes, parts: { mime: bytes, files: [] }, subject: 'x', from: 'a@x.test', recipients: ['b@x.test'], thread: 't1', folder: null, sentCopy: 'provider' as const };
+const outgoing = { mime: bytes, parts: { mime: bytes, to: ['b@x.test'], cc: [], files: [] }, subject: 'x', from: 'a@x.test', recipients: ['b@x.test'], thread: 't1', folder: null, sentCopy: 'provider' as const };
 
 test('Gmail: one exact request for each action, none for what is as wanted already', async (t) => {
   let labels = ['INBOX'];

@@ -50,12 +50,15 @@ export function bySeverity(a: ReportMail, b: ReportMail): number {
   return SEVERITIES.indexOf(b.severity) - SEVERITIES.indexOf(a.severity) || b.receivedAt - a.receivedAt || b.id - a.id;
 }
 
-/** Takes the first `LIMITS.sectionItemsMax` mails and counts the rest. A mail in two groups is one item. */
+/** Whether there is nothing to report. A digest also counts mail that is from no mailing list. */
+export const isNothing = ({ total, others }: SectionItems): boolean => total === 0 && Object.keys(others).length === 0;
+
+/** Takes the first `LIMITS.sectionItemsMax` mails, those that a rule of the user raises before all others, and counts the rest. A mail in two groups is one item. */
 export function selectItems(candidates: Candidates): { items: SectionItems; mail: ReportMail[] } {
   const groups = groupsOf(candidates);
   const all = new Map(groups.flatMap(({ mail }) => mail.map((one) => [one.id, one] as const)));
-  const mail = [...all.values()].slice(0, LIMITS.sectionItemsMax);
-  const chosen = new Set(mail.map(({ id }) => id));
+  const chosen = new Set([...all.values()].sort((a, b) => Number(b.byRule) - Number(a.byRule)).slice(0, LIMITS.sectionItemsMax).map(({ id }) => id));
+  const mail = [...all.values()].filter(({ id }) => chosen.has(id));
   const others = candidates.kind === 'digest' ? candidates.others : [];
   const dangerous = [...all.values(), ...others].filter(({ security }) => security.level === 'high');
   return {

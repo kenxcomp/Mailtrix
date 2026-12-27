@@ -22,8 +22,9 @@ export async function deliver(
 async function outgoing(db: DatabaseSync, home: string, { content, recipients, subject, folder }: MessageWork, account: AccountConfig): Promise<OutgoingMessage> {
   const files = loadFiles(db, home, account.id, content.attachments ?? []);
   const mime = await buildMime(content, subject, recipients, files);
+  const field = (name: 'to' | 'cc') => recipients.filter((one) => one.field === name).map(({ address }) => address);
   return {
-    mime, parts: { mime: files.length === 0 ? mime : await buildMime(content, subject, recipients), files }, subject, from: content.from, recipients: recipients.map(({ address }) => address),
+    mime, parts: { mime: files.length === 0 ? mime : await buildMime(content, subject, recipients), to: field('to'), cc: field('cc'), files }, subject, from: content.from, recipients: recipients.map(({ address }) => address),
     thread: account.provider === 'gmail' ? content.thread : null, folder, sentCopy: content.sent_copy,
   };
 }

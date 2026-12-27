@@ -50,6 +50,6 @@ export function previewText({ state, reason, sections }: CliResultOf<'schedule r
 const indented = (text: string): string[] => sanitize(text).split('\n').map((line) => `  ${line}`);
 /** Every line is indented, so none of them can look like a line of Mailtrix. */
 const sectionLines = (sections: CliResultOf<'schedule run'>['sections']): string[] => sections.flatMap((s) => [
-  '', `${s.account_id} (${s.engine === 'llm' ? 'written by a model' : s.engine === 'template' ? `no model answered${s.fallback_reason === null ? '' : `: ${s.fallback_reason}`}` : 'nothing new'}${s.noteworthy || s.engine === 'none' ? '' : ', not noteworthy'}):`,
+  '', `${s.account_id} (${s.engine === 'llm' ? 'written by a model' : s.engine === 'template' ? s.fallback_reason === null ? 'only counts' : `no model answered: ${s.fallback_reason}` : 'nothing new'}${s.noteworthy || s.engine === 'none' ? '' : ', not noteworthy'}):`,
   ...(unwrap(s.text as WrappedText) === '' ? [] : indented(unwrap(s.text as WrappedText))),
 ]);

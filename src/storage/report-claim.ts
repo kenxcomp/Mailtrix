@@ -41,8 +41,10 @@ export class ReportStorage {
       const channel = getChannel(this.#db, channelId);
       const included = getSchedule(this.#db, run.scheduleId)?.accountIds;
       const accounts = new Map(listAccounts(this.#db).filter((account) => (included?.includes(account.id) ?? true) && (channel?.accountIds?.includes(account.id) ?? true)).map((account) => [account.id, account]));
-      const sections = readSections(this.#db, runId).filter(({ accountId, noteworthy }) => accounts.has(accountId) && (noteworthy || run.definition.options.always === true));
-      if (!channel?.enabled || sections.length === 0) {
+      const sections = readSections(this.#db, runId).filter(({ accountId }) => accounts.has(accountId));
+      // One section that matters is enough. The channel then gets them all, as the user reads them in the history.
+      const matters = sections.some(({ noteworthy }) => noteworthy || run.definition.options.always === true);
+      if (!channel?.enabled || !matters) {
         this.#db.prepare("UPDATE schedule_deliveries SET state = 'suppressed', reason = 'obsolete' WHERE id = ?").run(id);
         return { kind: 'suppressed' };
       }

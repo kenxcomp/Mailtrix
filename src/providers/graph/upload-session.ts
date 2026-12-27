@@ -6,6 +6,7 @@ import { MailtrixError } from '../../domain/errors.ts';
 import type { Dispatch, HttpResponse } from '../../domain/ports.ts';
 import { ApiRefusal, failureOf, type ApiDeps } from '../api-client.ts';
 import { transferTime } from '../transfer-time.ts';
+import { UnclearAnswer } from '../write-client.ts';
 import { GRAPH } from './errors.ts';
 
 const session = z.object({ uploadUrl: z.string() });
@@ -26,19 +27,19 @@ export async function uploadPieces({ http, clock, signal, timeoutMs }: ApiDeps, 
         headers: { accept: 'application/json', 'content-type': 'application/octet-stream', 'content-range': `bytes ${start}-${start + piece.byteLength - 1}/${bytes.byteLength}` },
       }, AbortSignal.any([signal, AbortSignal.timeout(transferTime(piece.byteLength, timeoutMs))]));
     } catch {
-      throw signal.aborted ? new MailtrixError('timeout', 'the upload of a file was stopped') : new MailtrixError('network_error', 'a file could not be uploaded completely');
+      throw signal.aborted ? new UnclearAnswer('timeout', 'the upload of a file was stopped') : new UnclearAnswer('network_error', 'a file could not be uploaded completely');
     }
     if (last.status < 200 || last.status >= 300) throw refusal(last, clock.now());
   }
   const id = attachmentIn(last?.headers['location']);
-  if (id === null) throw new MailtrixError('protocol_error', 'Microsoft Graph did not say which attachment an upload became');
+  if (id === null) throw new UnclearAnswer('protocol_error', 'Microsoft Graph did not say which attachment an upload became');
   return id;
 }
 
 /** A refusal here is about the upload address and says nothing about the login of the account. */
 function refusal(response: HttpResponse, now: Date): MailtrixError {
   if (response.status === 401 || response.status === 403) return new ApiRefusal(response.status, null);
-  return CERTAIN_REFUSALS.has(response.status) ? failureOf(GRAPH, response, now) : new MailtrixError('network_error', 'a file could not be uploaded completely');
+  return CERTAIN_REFUSALS.has(response.status) ? failureOf(GRAPH, response, now) : new UnclearAnswer('network_error', 'a file could not be uploaded completely');
 }
 
 function addressIn(body: string): string {
