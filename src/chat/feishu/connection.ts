@@ -26,14 +26,19 @@ export async function serveConnection(socket: SocketConnection, { service, pingM
   const over = new AbortController();
   const parts = new EventParts();
   let interval = pingMs;
+  /** Aborted when the server has changed the interval, so that the new one counts at once. */
+  let changed = new AbortController();
   let heard = now();
   let dropped = 0;
 
   const keepAlive = async () => {
     for (;;) {
-      // The server can change it in the meantime.
       const waited = interval;
-      await clock.sleep(waited, over.signal);
+      try { await clock.sleep(waited, AbortSignal.any([over.signal, changed.signal])); } catch {
+        if (over.signal.aborted) return;
+        changed = new AbortController();
+        continue;
+      }
       // A connection that died without a word looks open for ever.
       if (now() - heard >= 2 * waited) { socket.close(); return; }
       socket.send(encodeFrame({ seqId: 0n, logId: 0n, service, method: CONTROL, headers: [{ key: 'type', value: 'ping' }], payloadEncoding: null, payloadType: null, payload: new Uint8Array(), logIdNew: null }));
@@ -50,7 +55,11 @@ export async function serveConnection(socket: SocketConnection, { service, pingM
       let frame: Frame;
       try { frame = decodeFrame(bytes); } catch { dropped += 1; continue; }
       const type = headerOf(frame, 'type');
-      if (frame.method === CONTROL) { if (type === 'pong') interval = configOf(frame) ?? interval; continue; }
+      if (frame.method === CONTROL) {
+        const asked = type === 'pong' ? configOf(frame) : null;
+        if (asked !== null && asked !== interval) { interval = asked; changed.abort(); }
+        continue;
+      }
       const answer = frame.method === DATA ? await answerTo(frame, type, parts, deps, sink) : null;
       if (answer === null) dropped += 1;
       else if (answer !== 'incomplete') {

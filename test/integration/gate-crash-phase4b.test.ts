@@ -114,7 +114,9 @@ test('GATE-06 one fixed provider refusal does not stop another member', chatTime
   const operations = r.rows("SELECT state FROM operations WHERE kind='archive' ORDER BY id");
   assert.deepEqual(operations.map(({ state }) => state), ['failed', 'done']);
   const report = r.texts().slice(start).join('\n');
-  assert.ok(report.includes('Provider refusal one') || report.includes('Provider refusal two'));
+  // By their handles: the stored report holds no text of a mail.
+  assert.match(report, /^m1: not done/m);
+  assert.match(report, /^m2: done/m);
 });
 
 test('GATE-07 an unattached SQL request with actor chat cannot be confirmed by its hash prefix', chatTimeout, async (t) => {

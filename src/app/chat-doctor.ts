@@ -24,8 +24,8 @@ export const checkChats = (db: DatabaseSync, isDaemonRunning: boolean): ChatChec
   const name = `chat ${id}`;
   // Its state is the one from before, or none.
   if (!enabled) return { name, ok: true, detail: `disabled, ${about}` };
-  if (!isDaemonRunning) return { name, ok: false, detail: `enabled, but no daemon runs: start it with mailtrix daemon run or install; ${about}` };
   const problem = STATES[state];
+  if (!isDaemonRunning) return { name, ok: false, detail: `enabled, but no daemon runs: start it with mailtrix daemon run or install; ${problem === undefined ? '' : `when it last ran, ${state}: ${problem}; `}${about}` };
   if (problem !== undefined) return { name, ok: false, detail: `${state}: ${problem}; ${about}` };
   return { name, ok: true, detail: `${discover ? 'only looks for ids, ' : ''}${state}, ${about}` };
 });

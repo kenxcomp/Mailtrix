@@ -191,6 +191,8 @@ export const LIMITS = {
   chatPingMaxMs: 300 * 1000,
   chatPingDefaultMs: 120 * 1000,
   chatTokenMarginMs: 10 * 60 * 1000,
+  /** No token of Feishu lives longer. One that seems to means that the clock was set back. */
+  chatTokenLifeMs: 2 * 60 * 60 * 1000,
   telegramTextMaxChars: 4_096,
   feishuTextMaxChars: 8_000,
   chatMessageMaxAgeMs: 60 * 60 * 1000,

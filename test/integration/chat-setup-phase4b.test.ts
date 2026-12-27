@@ -7,6 +7,9 @@ import { runCli } from '../support/system.ts';
 import { botId, chatRig, chatTimeout, until } from './chat-harness.ts';
 import { isolatedEnv, writeMcp } from './write-mcp-harness.ts';
 
+/** A secret of an app is stored in parts, each under the reference and a number. */
+const storedIn = (r: Awaited<ReturnType<typeof chatRig>>) => (ref: string): string => [...r.credentials.items].filter(([key]) => key === ref || key.startsWith(`${ref}-`)).map(([, value]) => value).join('');
+
 test('CHAT-01 disabled setup, duplicate identity, access management and credential removal', chatTimeout, async (t) => {
   const r = await chatRig(t);
   await r.add({ userIds: [], chatIds: [] });
@@ -24,11 +27,12 @@ test('CHAT-01 disabled setup, duplicate identity, access management and credenti
   r.chats.disable(botId);
   assert.equal(r.chats.list()[0]?.enabled, false);
   const ref = String(r.rows('SELECT credential_ref FROM chat_bots')[0]?.credential_ref);
-  assert.ok(r.credentials.items.get(ref)?.includes(CHAT_TELEGRAM_TOKEN));
+  const stored = storedIn(r);
+  assert.ok(stored(ref).includes(CHAT_TELEGRAM_TOKEN));
   r.assertPrivate(CHAT_TELEGRAM_TOKEN);
   await r.chats.remove(botId);
   assert.deepEqual(r.chats.list(), []);
-  assert.equal(r.credentials.items.has(ref), false);
+  assert.equal(stored(ref), '');
 });
 
 test('CHAT-01 a channel and its copied bot have independent credentials in both removal orders', chatTimeout, async (t) => {
@@ -38,6 +42,7 @@ test('CHAT-01 a channel and its copied bot have independent credentials in both 
   await addChannel();
   await copyBot();
   const ref = String(r.rows('SELECT credential_ref FROM chat_bots')[0]?.credential_ref);
+  const stored = storedIn(r);
   const channelRef = String(r.rows("SELECT credential_ref FROM notifier_channels WHERE id='notify'")[0]?.credential_ref);
   assert.notEqual(ref, channelRef);
   await r.services.channels.remove('notify');
@@ -45,7 +50,8 @@ test('CHAT-01 a channel and its copied bot have independent credentials in both 
   await addChannel();
   const replacement = String(r.rows("SELECT credential_ref FROM notifier_channels WHERE id='notify'")[0]?.credential_ref);
   await r.chats.remove(botId);
-  assert.ok(r.credentials.items.get(replacement)?.includes(CHAT_TELEGRAM_TOKEN));
+  assert.equal(stored(ref), '');
+  assert.ok(stored(replacement).includes(CHAT_TELEGRAM_TOKEN));
 });
 
 test('CHAT-02 discover records strangers without answering and test sends only when asked', chatTimeout, async (t) => {
@@ -115,6 +121,7 @@ test('CHAT-02 doctor reports every persisted bot state offline', chatTimeout, as
   const { sql } = await import('./write-harness.ts');
   const r = await chatRig(t);
   await r.add({ chatIds: ['-100'] });
+  r.chats.enable(botId);
   const env = isolatedEnv(r.home);
   using db = sql(r.home);
   const requestCount = r.net.sent.length;
@@ -122,11 +129,12 @@ test('CHAT-02 doctor reports every persisted bot state offline', chatTimeout, as
     db.prepare('UPDATE chat_bots SET state=?, last_ok_at=? WHERE id=?').run(state, r.clock.now().getTime(), botId);
     const result = await runCli(env, ['doctor', '--json'], { timeoutMs: 4_000 });
     const { checks } = JSON.parse(result.stdout) as { checks: { name: string; detail: string }[] };
-    const bot = checks.find(({ name, detail }) => name.includes(botId) || detail.includes(botId));
+    // Not the check of the keychain, which has no item for the process of the CLI here.
+    const bot = checks.find(({ name }) => name.includes(botId));
     assert.ok(bot, `doctor omitted the bot in state ${state}`);
     const summary = `${bot.name} ${bot.detail}`.toLowerCase().replaceAll(/[^a-z]+/g, ' ');
     assert.ok(summary.includes('telegram') && summary.includes('full'), summary);
-    if (state === 'conflict') assert.ok(summary.includes('conflict'));
+    if (!['off', 'starting', 'ok'].includes(state)) assert.ok(summary.includes(state.replaceAll('_', ' ')), summary);
   }
   assert.equal(r.net.sent.length, requestCount);
 });
@@ -258,7 +266,7 @@ test('CHAT-02 doctor distinguishes disabled bots and diagnoses enabled bots with
   const doctor = async () => {
     const reply = await runCli(env, ['doctor', '--json'], { timeoutMs: 4_000 });
     const { checks } = JSON.parse(reply.stdout) as { checks: { name: string; detail: string; ok: boolean }[] };
-    const own = checks.filter(({ name, detail }) => name.includes(botId) || detail.includes(botId));
+    const own = checks.filter(({ name }) => name.includes(botId));
     assert.ok(own.length, 'doctor includes this bot');
     return { own, text: own.map(({ name, detail }) => name + ' ' + detail).join(' ').toLowerCase() };
   };

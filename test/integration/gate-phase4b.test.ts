@@ -358,7 +358,7 @@ test('GATE-05 unknown SMTP delivery is reported and never retried after restart'
   r.tg.updates.push({ update_id: offset, at: r.clock.now().getTime(), message: response });
   r.tg.release();
   await r.start();
-  await until('unknown result reported', () => r.texts().some((text) => text.includes(CHAT_TEXT.finished.unknown)), r.tick);
+  await until('unknown result reported', () => r.texts().some((text) => text.includes(CHAT_TEXT.finished.unknown)), () => r.clock.advance(30_000));
   assert.equal(smtp.deliveries.length, 1);
   assert.equal(r.rows("SELECT id FROM operations WHERE kind='send' AND state='unknown'").length, 1);
 });
@@ -451,18 +451,34 @@ test('GATE-03 confirmation at its exact expiry is refused even if the sweep has 
   assert.deepEqual(r.audit('confirmation.accepted'), []);
 });
 
-test('GATE-06 changing one target before a batch decision prevents all effects', chatTimeout, async (t) => {
+test('GATE-06 a member that is gone before the decision is named and does not stop the other one', chatTimeout, async (t) => {
   const r = await chatRig(t);
   await r.policy('triage_actions');
   await r.receive({ subject: 'Batch unaffected member' });
   const changed = await r.receive({ subject: 'Batch disappearing member' });
   await r.ready();
   await r.command('/unread', (text) => text.includes('m1') && text.includes('m2'));
-  const { code, confirmation } = await r.propose('/archive m1 m2');
+  const { code } = await r.propose('/archive m1 m2');
   r.server.inbox.messages.splice(r.server.inbox.messages.indexOf(changed.remote), 1);
   await r.run();
-  r.say(`/confirm ${code}`);
-  await until('whole batch ended', () => r.rows('SELECT reason FROM chat_confirmations WHERE id=?', confirmation.id!)[0]?.reason === 'changed', r.tick);
+  const report = await r.command(`/confirm ${code}`, (text) => text.includes(CHAT_TEXT.finished.partial));
+  assert.match(report, /^m1: not done/m);
+  assert.match(report, /^m2: done/m);
+  assert.deepEqual(r.rows('SELECT state, outcome FROM operations ORDER BY id').map(({ state, outcome }) => [state, outcome]), [['failed', 'gone'], ['done', 'done']]);
+  assert.equal(r.server.mailbox(r.folders.archive).messages.length, 1);
+});
+
+test('GATE-06 a batch that is refused at the decision has no effect at all', chatTimeout, async (t) => {
+  const r = await chatRig(t);
+  await r.policy('triage_actions');
+  for (const subject of ['Batch refused Alpha', 'Batch refused Beta']) await r.receive({ subject });
+  await r.ready();
+  await r.command('/unread', (text) => text.includes('m1') && text.includes('m2'));
+  const { code, confirmation, requests } = await r.propose('/archive m1 m2');
+  await r.policy('read_only');
+  await r.command(`/confirm ${code}`, (text) => text.includes(CHAT_TEXT.ended.changed));
+  assert.equal(r.rows('SELECT reason FROM chat_confirmations WHERE id=?', confirmation.id!)[0]?.reason, 'changed');
+  for (const { id } of requests) assert.equal(r.rows('SELECT decision FROM approval_decisions WHERE request_id=?', id!)[0]?.decision, 'rejected');
   assert.deepEqual(r.changes(), []);
   assert.deepEqual(r.rows('SELECT id FROM operations'), []);
 });

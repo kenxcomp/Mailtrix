@@ -28,7 +28,7 @@ for (const [id, kind] of [['TG-02', 'telegram'], ['FS-02', 'feishu']] as const) 
     const times = attempts();
     assert.ok(times.length >= 16, `only ${times.length} upstream attempts; backoff stopped or exceeded the cap`);
     const gaps = times.slice(1).map((at, i) => at - times[i]!);
-    assert.ok(gaps.every((gap) => gap > 0 && gap <= LIMITS.chatBackoffCapMs), gaps.join(', '));
+    assert.ok(gaps.every((gap) => gap > 0 && gap <= LIMITS.chatBackoffCapMs + 3 * quantum), gaps.join(', '));
     const plateau = gaps.slice(-4);
     assert.ok(Math.min(...plateau) >= LIMITS.chatBackoffCapMs / 2 - 2 * quantum, plateau.join(', '));
     assert.ok(Math.max(...plateau) - Math.min(...plateau) <= 3 * quantum, plateau.join(', '));

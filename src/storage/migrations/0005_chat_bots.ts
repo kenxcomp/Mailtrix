@@ -59,6 +59,8 @@ export function check(db: DatabaseSync): string {
  * `ON CONFLICT` cannot be used: look first, then insert or update. An id that SQLite chooses is still -1 in such a trigger.
  *
  * No trigger that can fire for an insert of the MCP server reads a table `chat_*`, because that connection cannot read them.
+ * SQLite itself does: it looks in the tables that refer to `approval_requests` or `drafts`. For that connection the authorizer
+ * (`chat-guard.ts`) answers these reads with nothing instead of refusing the whole statement.
  */
 export const up = `
 DROP TRIGGER approval_decisions_insert;

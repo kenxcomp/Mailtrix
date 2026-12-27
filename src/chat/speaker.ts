@@ -15,7 +15,7 @@ export interface SpeakerDeps {
 
 /** Everything that one bot writes goes through here, one message after the other in each chat and no faster than the service wants. */
 export function createSpeaker({ kind, clock, send, audit }: SpeakerDeps): ChatContext['speaker'] {
-  /** The end of the last message to each chat, and when the newest ones began. */
+  /** The end of the last message to each chat, and when the newest ones were over: one that took long may have arrived only then. */
   const lines = new Map<string, { last: Promise<unknown>; recent: number[] }>();
   const now = () => clock.now().getTime();
 
@@ -40,7 +40,7 @@ export function createSpeaker({ kind, clock, send, audit }: SpeakerDeps): ChatCo
       const { recent } = line;
       const said = line.last.then(async () => {
         await turn(recent, chat.type, signal);
-        const outcome = await send(chat.id, message, id, signal);
+        const outcome = await send(chat.id, message, id, signal).finally(() => { recent[recent.length - 1] = now(); });
         await audit(outcome);
         return outcome;
       });

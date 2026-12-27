@@ -92,7 +92,7 @@ export class ChatRunner {
   /** The supervisor begins again with a new one. */
   #fail(error: unknown): void {
     const { logger, vitals } = this.#deps;
-    if (!vitals.cause && !this.#stop.aborted && !(error instanceof BotChanged)) logger.log('error', 'chat.failed', { channelId: this.bot.id, code: codeOf(error) });
+    if (!vitals.cause && !this.#stop.aborted && !(error instanceof BotChanged)) logger.log('error', 'chat.failed', { botId: this.bot.id, code: codeOf(error) });
     this.#end.abort();
   }
 
@@ -121,7 +121,7 @@ export class ChatRunner {
     };
     const lanes = this.#lanes = new Lanes(context, {
       slots: this.#deps.slots, turnMs: this.#deps.timings.turnMs, confirming: this.#deps.confirming, track: (task) => { this.#track(task); }, fail: (error) => { this.#fail(error); },
-      log: (event, code) => { this.#deps.logger.log('error', event, { channelId: id, code }); },
+      log: (event, code) => { this.#deps.logger.log('error', event, { botId: id, code }); },
     });
     this.#track(this.#say(context));
     lanes.look();
@@ -141,7 +141,7 @@ export class ChatRunner {
         const host = this.bot.host ?? DEFAULT_CHAT_HOST;
         return new FeishuTransport(service.api, {
           http, timeoutMs: REQUEST_TIMEOUT_MS, clock, app: secret as Extract<typeof secret, { app_id: string }>, origin: CHAT_HOSTS[host], register: (value, what) => redactor.register(value, `chat:${this.bot.id}:${what}`), host, sockets, bot, answerMs: timings.answerMs,
-          onDropped: (count) => { logger.log('warn', 'chat.frames_dropped', { channelId: this.bot.id, count }); },
+          onDropped: (count) => { logger.log('warn', 'chat.frames_dropped', { botId: this.bot.id, count }); },
         });
       } catch (error) {
         if (!(error instanceof MailtrixError)) throw error;
@@ -236,7 +236,7 @@ export class ChatRunner {
 
   /** `ms` on the clock, or until the computer has slept. */
   async #pause(state: ChatBotState, error: MailtrixError, ms: number): Promise<void> {
-    if (this.#state !== state) this.#deps.logger.log('warn', 'chat.disconnected', { channelId: this.bot.id, code: error.code, state });
+    if (this.#state !== state) this.#deps.logger.log('warn', 'chat.disconnected', { botId: this.bot.id, code: error.code, state });
     await this.#set(state, error.code);
     await this.#deps.clock.sleep(ms, AbortSignal.any([this.#stop, this.#wake.signal])).catch(() => {});
     if (this.#wake.signal.aborted) this.#wake = new AbortController();

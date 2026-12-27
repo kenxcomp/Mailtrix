@@ -5,9 +5,6 @@ import type { Clock } from '../../domain/ports.ts';
 import { Secret } from '../../domain/secret.ts';
 import { callVendor, objectOf, type CallDeps } from '../vendor-call.ts';
 
-/** No token lives longer. One that seems to means that the clock was set back. */
-const LIFE_MS = 2 * 60 * 60 * 1000;
-
 export interface FeishuDeps extends CallDeps {
   origin: string; app: FeishuAppSecret; clock: Clock;
   /** Learns a token or the address of a connection before anybody uses it. */
@@ -25,7 +22,7 @@ export class FeishuToken {
   async get(signal: AbortSignal, spent?: string): Promise<string> {
     const now = this.#deps.clock.now().getTime();
     const known = this.#token;
-    if (known && known.value !== spent && known.until - LIMITS.chatTokenMarginMs > now && known.until - now <= LIFE_MS) return known.value;
+    if (known && known.value !== spent && known.until - LIMITS.chatTokenMarginMs > now && known.until - now <= LIMITS.chatTokenLifeMs) return known.value;
     return this.#asking ??= this.#ask(signal).finally(() => { this.#asking = null; });
   }
 
@@ -39,7 +36,7 @@ export class FeishuToken {
     if (code !== 0) throw new MailtrixError('auth_failed', 'Feishu does not accept the app id and the app secret', { requestSent: false });
     if (typeof value !== 'string' || !/^[\x21-\x7e]{1,4096}$/.test(value) || typeof expire !== 'number' || !(expire > 0)) throw new MailtrixError('protocol_error', 'Feishu sent an answer that cannot be read', { requestSent: false });
     register(new Secret(value), 'access');
-    this.#token = { value, until: asked + Math.min(expire * 1000, LIFE_MS) };
+    this.#token = { value, until: asked + Math.min(expire * 1000, LIMITS.chatTokenLifeMs) };
     return value;
   }
 }

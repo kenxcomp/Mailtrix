@@ -35,7 +35,8 @@ test('ALLOW-01 both allowlists and person checks precede model, download and per
   assert.deepEqual(r.rows('SELECT id FROM operations'), []);
   assert.deepEqual(r.changes(), []);
   assert.deepEqual(smtp.deliveries, []);
-  assert.equal(r.audit('chat.denied').length, 1);
+  // The daemon refuses them, so the row has its name and not that of the chat.
+  assert.equal(r.rows("SELECT id FROM audit_log WHERE event='chat.denied'").length, 1);
   assert.equal(r.chats.senders(botId).reduce((count, sender) => count + sender.count, 0), 4);
   r.assertPrivate(...markers, r.tg.token);
 });

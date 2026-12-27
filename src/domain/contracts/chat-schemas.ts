@@ -94,7 +94,8 @@ const sha256 = z.string().regex(/^[0-9a-f]{64}$/);
 const requests = z.array(z.strictObject({ id: z.string().length(36), payload_sha256: sha256 }));
 /**
  * `replaces`: the SHA-256 of what the change takes the place of, null where there is nothing. For the instructions that
- * of the text in force; else of the JSON of the same form as `value`, with what is stored now.
+ * of the text in force; else of the JSON of the same form as `value`, with what is stored now. A category or section that is
+ * not set yet is no nothing: it is that JSON with null in its place.
  */
 const local = <T extends z.ZodType>(value: T) => z.strictObject({ value, replaces: sha256.nullable() });
 const rule = { name: z.string(), match: ruleMatchSchema, action: ruleActionSchema };

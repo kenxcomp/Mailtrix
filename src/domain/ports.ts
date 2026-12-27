@@ -209,7 +209,7 @@ export type LocalZone = () => string;
 
 /** Allowlisted fields only. Never subjects, addresses, bodies, server text or secrets. */
 export interface LogFields {
-  accountId?: string; mailboxId?: number; messageId?: number; profileId?: string; channelId?: string;
+  accountId?: string; mailboxId?: number; messageId?: number; profileId?: string; channelId?: string; botId?: string;
   code?: string; count?: number; durationMs?: number; state?: string;
 }
 export interface Logger { log(level: 'info' | 'warn' | 'error', event: string, fields?: LogFields): void }

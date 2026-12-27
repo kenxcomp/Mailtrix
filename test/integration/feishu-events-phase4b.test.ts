@@ -35,7 +35,7 @@ test('FS-02 reject foreign socket hosts, then ping and reconnect beyond the vend
   await until('control ping', () => link.frames.some((part) => part.headers['type'] === 'ping'), r.tick);
   for (let i = 1; i <= 3; i += 1) {
     r.fs.link.close();
-    await until(`socket reconnect ${i}`, () => r.fs.links.length > i, r.tick);
+    await until(`socket reconnect ${i}`, () => r.fs.links.length > i, () => r.clock.advance(5_000));
   }
   r.assertPrivate(secretAddress, FEISHU_APP.app_secret);
 });
@@ -247,7 +247,7 @@ test('FS-02 keeps reconnecting after repeated endpoint failures and reopens an o
   assert.ok(gaps.every((gap) => gap > 0 && gap <= 305_000));
   assert.ok(gaps.at(-1)! >= gaps[0]!);
   r.fs.endpoint.code = 0;
-  await until('connection recovers after repeated failures', () => r.fs.links.length, () => r.clock.advance(5_000));
+  await until('connection recovers after repeated failures', () => r.fs.links.length, () => r.clock.advance(10_000));
   const old = r.fs.link;
   await r.clock.jump(180_000);
   await until('new connection after wake', () => old.closed && r.fs.links.length > 1, () => r.clock.advance(5_000));

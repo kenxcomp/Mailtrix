@@ -11,6 +11,7 @@ import { getBot } from '../storage/chat-bots.ts';
 import { getConversation, type Conversation } from '../storage/chat-conversations.ts';
 import { finishMessage } from '../storage/chat-inbox.ts';
 import { queueLine } from '../storage/chat-outbox.ts';
+import { arrives } from './arrives.ts';
 import type { ChatContext, Showing } from './context.ts';
 import { codeOf, contentHash, decideWith, filesIn, previewHash, type Decision } from './decide.ts';
 import { renderPreview, type Asked } from './preview-facts.ts';
@@ -19,9 +20,7 @@ import type { ChatMessage } from './transport.ts';
 
 /** A user who answers at once can be faster than the answer of the service to the last part. Real time, so it ends for sure. */
 const ANSWER_GRACE_MS = 1_000;
-/** A service that asks to wait has not taken the part, so it can get it again. */
 const TRIES = 4;
-const RETRY_MS = 2_000;
 
 /** What to confirm. `terminal`: a chat may not show it. `draft`: its revision is a part of what the user confirms. */
 export type Proposal = Asked & { draft?: { id: string; revision: number }; terminal?: boolean };
@@ -81,7 +80,8 @@ async function show(c: ChatContext, confirmation: Confirmation, parts: readonly 
   for (const [index, part] of parts.entries()) {
     if (!isWanted()) break;
     showing.isLast = index === parts.length - 1;
-    if (!await arrives(c, chat, part, `${confirmation.id}-${index + 1}`, isWanted)) {
+    // Without a clear answer nobody knows what the user sees, so the code is worth nothing.
+    if (!await arrives(c, chat, part, { id: `${confirmation.id}-${index + 1}`, signal: c.stop, tries: TRIES, isWanted })) {
       await writer.runShared(() => {
         const now = c.now();
         const current = getConfirmation(db, confirmation.id);
@@ -103,17 +103,6 @@ async function show(c: ChatContext, confirmation: Confirmation, parts: readonly 
     return true;
   });
   if (isShown) await c.reach('chat.shown');
-}
-
-/** Whether the service has clearly taken the part. Without a clear answer nobody knows what the user sees, so the code is worth nothing. */
-async function arrives(c: ChatContext, chat: Parameters<ChatContext['speaker']['say']>[0], part: ChatMessage, id: string, isWanted: () => boolean): Promise<boolean> {
-  for (let left = TRIES; ; left -= 1) {
-    const outcome = await c.speaker.say(chat, part, id, c.stop);
-    if (outcome.kind === 'sent') return true;
-    if (outcome.kind !== 'retry' || left <= 1 || (outcome.retryAfterMs ?? 0) > LIMITS.chatTurnMs) return false;
-    await c.sleep(outcome.retryAfterMs ?? RETRY_MS);
-    if (!isWanted()) return false;
-  }
 }
 
 /** Deals with a message that is a code. Returns the confirmation whose work has to be carried out now. */

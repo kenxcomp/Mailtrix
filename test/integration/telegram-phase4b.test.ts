@@ -93,7 +93,7 @@ for (const status of [401, 404, 409, 429, 503, 'cut', 'malformed', 'oversized', 
         assert.equal(r.tg.webhook, 'https://example.test/bot-hook');
         r.tg.webhook = '';
       }
-      await until('normal polling resumes', () => r.tg.polls[0], async () => { await r.clock.advance(5_000); });
+      await until('normal polling resumes', () => r.tg.polls[0], async () => { await r.clock.advance(10_000); });
     }
     assert.equal(r.telegram.host.count(({ url }) => url.pathname.endsWith('/deleteWebhook')), 0);
     r.assertPrivate(r.tg.token);
@@ -117,7 +117,8 @@ test('TG-03 previews use UTF-16 entities, pace multipart sends and void an ambig
   await r.command('/body ' + '😀 x '.repeat(790));
   let failed = false;
   r.telegram.host.after = ({ url }, answer) => {
-    if (url.pathname.endsWith('/sendMessage') && !failed) {
+    // Not the rest of the answer to /body.
+    if (url.pathname.endsWith('/sendMessage') && !failed && r.rows("SELECT id FROM chat_confirmations WHERE state='preparing'").length) {
       failed = true;
       return 'cut';
     }

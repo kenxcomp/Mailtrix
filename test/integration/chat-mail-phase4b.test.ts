@@ -17,7 +17,7 @@ async function smtpReady(r: ChatRig) {
 }
 
 test('PREVIEW-01 rich preview spans use the outgoing plain text and UTF-16 positions', { timeout: 5_000 }, () => {
-  const html = '<p>😀 <strong>Bold</strong> <em>Italic</em> <del>Struck</del> <code>Code</code></p><blockquote><p>Quoted</p></blockquote>';
+  const html = '<p>😀 <strong>Bold</strong> <em>Italic</em> <s>Struck</s> <code>Code</code></p><blockquote><p>Quoted</p></blockquote>';
   const { text, spans } = styledBody(html);
   assert.equal(text, plainOf(html));
   for (const [style, word] of [['bold', 'Bold'], ['italic', 'Italic'], ['strikethrough', 'Struck'], ['code', 'Code'], ['quote', 'Quoted']]) {

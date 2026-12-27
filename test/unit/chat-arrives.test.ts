@@ -1,0 +1,43 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { arrives, type Sending } from '../../src/chat/arrives.ts';
+import { createSpeaker } from '../../src/chat/speaker.ts';
+import { plainMessage, type SendOutcome } from '../../src/chat/transport.ts';
+import type { ChatBotKind } from '../../src/domain/contracts/chat-names.ts';
+import { FakeClock } from '../support/fakes.ts';
+
+const unclear: SendOutcome = { kind: 'unknown', code: 'timeout' };
+const chat = { id: '1', type: 'private' } as const;
+
+async function send(kind: ChatBotKind, outcomes: SendOutcome[], more: Partial<Sending> = {}) {
+  const ids: string[] = [];
+  const waits: number[] = [];
+  const c = { bot: { kind }, sleep: async (ms: number) => { waits.push(ms); }, speaker: { say: async (_chat: unknown, _message: unknown, id: string) => { ids.push(id); return outcomes.shift() ?? { kind: 'sent' } as const; } } } as unknown as Parameters<typeof arrives>[0];
+  return { has: await arrives(c, chat, plainMessage('text'), { id: 'name', signal: new AbortController().signal, tries: 3, ...more }), ids, waits };
+}
+
+test('after an unclear answer only Feishu gets the message again, under the same name', async () => {
+  assert.deepEqual(await send('feishu', [unclear, unclear]), { has: true, ids: ['name', 'name', 'name'], waits: [2_000, 2_000] });
+  assert.deepEqual(await send('telegram', [unclear]), { has: false, ids: ['name'], waits: [] });
+  assert.equal((await send('feishu', [unclear, unclear, unclear])).has, false);
+});
+
+test('a message that was not taken goes again, a refused or unwanted one does not', async () => {
+  const later: SendOutcome = { kind: 'retry', code: 'rate_limited', retryAfterMs: 9_000 };
+  assert.deepEqual(await send('telegram', [later]), { has: true, ids: ['name', 'name'], waits: [9_000] });
+  assert.equal((await send('feishu', [{ kind: 'rejected', code: 'channel_rejected' }])).ids.length, 1);
+  assert.deepEqual(await send('feishu', [unclear], { isWanted: () => false }), { has: false, ids: ['name'], waits: [2_000] });
+  // Longer than a turn lasts.
+  assert.equal((await send('telegram', [{ ...later, retryAfterMs: 10 * 60_000 }])).has, false);
+});
+
+test('the pause between two messages begins when the first one is over', async () => {
+  const clock = new FakeClock();
+  const began: number[] = [];
+  const speaker = createSpeaker({ kind: 'telegram', clock, audit: async () => {}, send: async () => { began.push(clock.now().getTime()); await clock.sleep(3_000); return { kind: 'sent' }; } });
+  const { signal } = new AbortController();
+  const both = Promise.all(['a', 'b'].map((id) => speaker.say(chat, plainMessage(id), id, signal)));
+  for (let i = 0; i < 80; i += 1) await clock.advance(100);
+  await both;
+  assert.equal(began[1]! - began[0]!, 4_000);
+});
