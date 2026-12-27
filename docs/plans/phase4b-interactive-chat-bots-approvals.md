@@ -493,3 +493,20 @@ The gate with all its refusals comes before the first transport and before the f
 4. Remove the secrets of the bots with `chat remove` before step 1, or in Keychain Access afterwards; revoke the token at BotFather or the app secret in the Feishu console if they are not used elsewhere.
 
 Bots, conversations, drafts, requests, revisions and audit rows since the upgrade are only in the moved files. `MAILTRIX.md` keeps its last text.
+
+## 12. As built
+
+What the code settles beyond the sections above. Nothing here changes a requirement.
+
+- **Pace.** The second between two messages to a chat begins when the first one was answered, since a slow one may arrive only then.
+- **Unclear answer to a send.** Feishu gets the message again under the same `uuid`, up to 3 times for an answer and 4 for a part of a preview; only then is it lost, or `not_shown`. Telegram knows no such name: there an answer about mail is not repeated, a preview is `not_shown`, and only a line of the outbox may come twice.
+- **Ping.** An interval that a `pong` changes counts at once, from that moment.
+- **Invalid step.** The model is asked once more; the second invalid answer in a message ends the turn. Both count as steps.
+- **Target gone before the code.** Mail that left its folder after the preview is no reason to void a batch: the executor reports that member as gone, and the others are done. What voids the whole batch is the list in 6.8, step 4.
+- **Names in a report** are the handles (`m1`), because `chat_outbox` holds no text of mail.
+- **`chat.denied`** has the actor `daemon`: nobody who is listed did anything.
+- **`doctor`** without a daemon also names the problem that the bot had when it last ran.
+- **MCP and foreign keys.** SQLite reads the tables that refer to `approval_requests` and `drafts` by itself. The authorizer answers such a read of a table `chat_*` with nothing and still refuses every statement that reads one.
+- **Report after a crash during an operation** comes when its claim has run out (10 minutes, 20 with files), as in P3 6.5.
+- **Refused login:** the bot starts again after a change of its settings or a restart of the daemon.
+- **Not run:** the smoke tests 18 to 22 of the README. They need real bots of the user.
