@@ -1,12 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { ChatCheckpoint, ChatContext, ChatPorts } from '../chat/context.ts';
+import type { ChatCheckpoint, ChatContext, OpenPorts } from '../chat/context.ts';
 import { FeishuTransport } from '../chat/feishu/transport.ts';
 import { BotChanged, takeIn } from '../chat/inbound.ts';
 import { Lanes } from '../chat/lanes.ts';
 import { deliverLines } from '../chat/outbox.ts';
 import type { Slots } from '../chat/slots.ts';
 import { createSpeaker } from '../chat/speaker.ts';
-import { assertCurrent, maySpeak } from '../chat/standing.ts';
+import { assertCurrent, guarded, isCurrent, maySpeak } from '../chat/standing.ts';
 import { TelegramTransport } from '../chat/telegram/transport.ts';
 import type { ChatSink, ChatTransport } from '../chat/transport.ts';
 import type { Redactor } from '../credentials/redactor.ts';
@@ -14,7 +14,7 @@ import { CHAT_HOSTS, DEFAULT_CHAT_HOST, type ChatBotState } from '../domain/cont
 import { LIMITS } from '../domain/contracts/limits.ts';
 import { MailtrixError } from '../domain/errors.ts';
 import type { Clock, CredentialStore, HttpTransport, Logger, SocketConnector } from '../domain/ports.ts';
-import { getBot, setBotState, type BotRow } from '../storage/chat-bots.ts';
+import { setBotState, type BotRow } from '../storage/chat-bots.ts';
 import { getCursor } from '../storage/chat-inbox.ts';
 import { nextLineAt } from '../storage/chat-outbox.ts';
 import type { Writer } from '../storage/writer.ts';
@@ -29,7 +29,7 @@ export interface RunnerContext {
   db: DatabaseSync; home: string; writer: Writer; clock: Clock; vitals: Vitals; logger: Logger; random: () => number;
   http: HttpTransport; sockets: SocketConnector; credentials: CredentialStore; redactor: Redactor;
   timings: { pollMs: number; turnMs: number; answerMs: number };
-  ports: ChatPorts;
+  ports: OpenPorts;
   reach: (name: ChatCheckpoint, botId: string) => Promise<void>;
   /** Of all bots together. */
   slots: Slots;
@@ -70,7 +70,7 @@ export class ChatRunner {
   async run(): Promise<void> {
     const { db, writer } = this.#deps;
     try {
-      await writer.runShared(() => { recoverBot(db, this.bot.id, this.#now()); });
+      await writer.runShared(() => { assertCurrent({ db, bot: this.bot }); recoverBot(db, this.bot.id, this.#now()); });
       await this.#work();
     } catch (error) {
       this.#fail(error);
@@ -105,21 +105,25 @@ export class ChatRunner {
     const audited = (what: 'message' | 'file', result: Parameters<typeof auditRequest>[4]) => writer.runShared(() => { auditRequest(db, 'daemon', this.bot, what, result, this.#now()); });
     const bot = { id, kind, name, content, accountIds, revision, createdAt };
     const context: ChatContext = {
-      bot, home: this.#deps.home, db, writer: writer.guardedBy(() => { assertCurrent({ db, bot }); }), plainWriter: writer, now: () => this.#now(), stop: this.#stop, ports: this.#deps.ports, showing: new Map(),
+      bot, home: this.#deps.home, db, plainWriter: writer, now: () => this.#now(), stop: this.#stop, showing: new Map(),
+      ...guarded({ db, bot }, {
+        writer, ports: this.#deps.ports,
+        download: async (...about) => {
+          try {
+            const bytes = await transport.download(...about);
+            await audited('file', { kind: 'loaded' });
+            return bytes;
+          } catch (error) {
+            vitals.assertAlive();
+            // Then the file was not asked for.
+            if (error instanceof MailtrixError && !(error instanceof BotChanged)) await audited('file', { kind: 'rejected', code: error.code });
+            throw error;
+          }
+        },
+      }),
       reach: (point) => this.#deps.reach(point, id),
-      speaker: createSpeaker({ kind, clock, send: (chat, message, key, signal) => transport.send(chat, message, key, signal), audit: (outcome) => audited('message', outcome) }),
+      speaker: createSpeaker({ kind, clock, send: (...about) => transport.send(...about), audit: (outcome) => audited('message', outcome) }),
       sleep: (ms) => clock.sleep(ms, this.#stop), onLine: () => { this.#lines.ring(); },
-      load: async (file, maxBytes, signal) => {
-        try {
-          const bytes = await transport.download(file, maxBytes, signal);
-          await audited('file', { kind: 'loaded' });
-          return bytes;
-        } catch (error) {
-          vitals.assertAlive();
-          if (error instanceof MailtrixError) await audited('file', { kind: 'rejected', code: error.code });
-          throw error;
-        }
-      },
     };
     const lanes = this.#lanes = new Lanes(context, {
       slots: this.#deps.slots, turnMs: this.#deps.timings.turnMs, confirming: this.#deps.confirming, track: (task) => { this.#track(task); }, fail: (error) => { this.#fail(error); },
@@ -190,11 +194,10 @@ export class ChatRunner {
   #sink(lanes: Lanes): ChatSink {
     const { db, writer } = this.#deps;
     const { id } = this.bot;
-    const access = () => { const bot = getBot(db, id); return bot?.revision === this.bot.revision ? bot : null; };
     return {
       store: async (messages, cursor) => {
         if (messages.length > 0) await this.#deps.reach('chat.received', id);
-        try { await writer.runShared(() => { takeIn(db, id, access, messages, cursor, this.#now()); }); } catch (error) {
+        try { await writer.runShared(() => { takeIn(db, id, () => assertCurrent({ db, bot: this.bot }), messages, cursor, this.#now()); }); } catch (error) {
           this.#deps.vitals.assertAlive();
           // A busy database is no word of the service.
           throw error instanceof MailtrixError && !(error instanceof BotChanged) ? new MailtrixError('timeout', 'the message could not be stored in time') : error;
@@ -252,7 +255,7 @@ export class ChatRunner {
     if (state === 'ok') this.#okAt = at;
     await writer.runShared(() => {
       // A later state may have been stored already, and another revision has its own worker.
-      if (this.#state === state && getBot(db, this.bot.id)?.revision === this.bot.revision) setBotState(db, this.bot.id, state, error, state === 'ok' ? at : null);
+      if (this.#state === state && isCurrent({ db, bot: this.bot })) setBotState(db, this.bot.id, state, error, state === 'ok' ? at : null);
     });
   }
 }

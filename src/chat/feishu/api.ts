@@ -2,7 +2,7 @@ import type { ErrorCode } from '../../domain/contracts/enums.ts';
 import { MailtrixError } from '../../domain/errors.ts';
 import type { HttpResponse } from '../../domain/ports.ts';
 import { retryAfterMs } from '../../providers/retry-after.ts';
-import type { ChatFile, ChatIdentity, ChatMessage, SendOutcome } from '../transport.ts';
+import type { ChatFile, ChatIdentity, ChatMessage, SendOutcome, StillWanted } from '../transport.ts';
 import { callVendor, fileOf, objectOf, outcomeOfFailure, type VendorCall } from '../vendor-call.ts';
 import { feishuPost } from './post.ts';
 import { FeishuToken, type FeishuDeps } from './token.ts';
@@ -25,17 +25,17 @@ export class FeishuApi {
     return { externalId: bot.open_id, name: typeof bot.app_name === 'string' && bot.app_name !== '' ? bot.app_name : bot.open_id };
   }
   /** The service shows only one message for the same `uuid` within an hour. */
-  async send(chatId: string, message: ChatMessage, uuid: string, signal: AbortSignal): Promise<SendOutcome> {
+  async send(chatId: string, message: ChatMessage, uuid: string, signal: AbortSignal, isWanted: StillWanted): Promise<SendOutcome> {
     try {
-      await this.#call({ url: `${this.#deps.origin}/open-apis/im/v1/messages?receive_id_type=chat_id`, method: 'POST', json: { receive_id: chatId, msg_type: 'post', content: feishuPost(message), uuid } }, signal);
+      await this.#call({ url: `${this.#deps.origin}/open-apis/im/v1/messages?receive_id_type=chat_id`, method: 'POST', json: { receive_id: chatId, msg_type: 'post', content: feishuPost(message), uuid }, isWanted }, signal);
       return { kind: 'sent' };
     } catch (error) {
       return outcomeOfFailure(error, REFUSALS);
     }
   }
-  async download(file: ChatFile, maxBytes: number, signal: AbortSignal): Promise<Uint8Array> {
+  async download(file: ChatFile, maxBytes: number, signal: AbortSignal, isWanted: StillWanted): Promise<Uint8Array> {
     const url = `${this.#deps.origin}/open-apis/im/v1/messages/${encodeURIComponent(file.messageId)}/resources/${encodeURIComponent(file.id)}?type=${file.kind === 'photo' ? 'image' : 'file'}`;
-    return fileOf(await this.#call({ url, method: 'GET', maxBytes }, signal), maxBytes);
+    return fileOf(await this.#call({ url, method: 'GET', maxBytes, isWanted }, signal), maxBytes);
   }
 
   async #call(call: VendorCall, signal: AbortSignal): Promise<HttpResponse> {

@@ -1,7 +1,7 @@
 import type { ChatHost } from '../../domain/contracts/chat-names.ts';
 import { LIMITS } from '../../domain/contracts/limits.ts';
 import type { SocketConnector } from '../../domain/ports.ts';
-import type { ChatFile, ChatIdentity, ChatMessage, ChatSink, ChatTransport, SendOutcome } from '../transport.ts';
+import type { ChatFile, ChatIdentity, ChatMessage, ChatSink, ChatTransport, SendOutcome, StillWanted } from '../transport.ts';
 import type { FeishuApi } from './api.ts';
 import { serveConnection } from './connection.ts';
 import { askEndpoint } from './endpoint.ts';
@@ -33,6 +33,6 @@ export class FeishuTransport implements ChatTransport {
     if (dropped > 0) onDropped(dropped);
   }
 
-  send(chatId: string, message: ChatMessage, id: string, signal: AbortSignal): Promise<SendOutcome> { return this.#api.send(chatId, message, id, signal); }
-  download(file: ChatFile, maxBytes: number, signal: AbortSignal): Promise<Uint8Array> { return this.#api.download(file, maxBytes, signal); }
+  send(chatId: string, message: ChatMessage, id: string, signal: AbortSignal, isWanted: StillWanted): Promise<SendOutcome> { return this.#api.send(chatId, message, id, signal, isWanted); }
+  download(file: ChatFile, maxBytes: number, signal: AbortSignal, isWanted: StillWanted): Promise<Uint8Array> { return this.#api.download(file, maxBytes, signal, isWanted); }
 }

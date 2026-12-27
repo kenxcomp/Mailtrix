@@ -14,7 +14,7 @@ import { immediate } from '../../src/storage/transaction.ts';
 import type { ChatCheckpoint, ChatContext } from '../../src/chat/context.ts';
 import type { ChatMessage, SendOutcome } from '../../src/chat/transport.ts';
 import { getBot } from '../../src/storage/chat-bots.ts';
-import { assertCurrent } from '../../src/chat/standing.ts';
+import { guarded } from '../../src/chat/standing.ts';
 import { Writer } from '../../src/storage/writer.ts';
 import { recoverBot } from '../../src/app/chat-recovery.ts';
 import { carryOutConfirmed } from '../../src/app/confirmed.ts';
@@ -32,16 +32,16 @@ import type { FakeClock } from '../support/fakes.ts';
 import { askFake, type FakeModel } from './hub-support.ts';
 import type { testHome } from './support.ts';
 
-export interface BotSeed { id?: string; kind?: 'telegram' | 'feishu'; content?: ChatContent; accounts?: string[]; users?: string[]; chats?: string[]; enabled?: boolean; at?: number }
+export interface BotSeed { id?: string; kind?: 'telegram' | 'feishu'; content?: ChatContent; accounts?: string[]; users?: string[]; chats?: string[]; enabled?: boolean; at?: number; /** Another one for a bot that is set up again. */ createdAt?: number }
 export const hasCode = (code: ErrorCode) => (error: unknown): boolean => error instanceof MailtrixError && error.code === code;
 export const sha = (text: string): string => createHash('sha256').update(text).digest('hex');
 
 /** A bot in the database, without a server and without a secret. */
-export function seedBot(db: DatabaseSync, { id = 'bot', kind = 'telegram', content = 'full', accounts = ['a'], users = ['7001'], chats = ['7001'], enabled = true, at = 0 }: BotSeed = {}): string {
+export function seedBot(db: DatabaseSync, { id = 'bot', kind = 'telegram', content = 'full', accounts = ['a'], users = ['7001'], chats = ['7001'], enabled = true, at = 0, createdAt = 0 }: BotSeed = {}): string {
   const ref = randomUUID();
   db.prepare("INSERT INTO credential_refs (ref, kind, state, updated_at) VALUES (?, 'channel', 'active', 0)").run(ref);
-  db.prepare('INSERT INTO chat_bots (id, kind, host, credential_ref, identity_sha256, bot_name, bot_external_id, content, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)')
-    .run(id, kind, kind === 'telegram' ? null : 'feishu.cn', ref, sha(`${kind}:${id}`), 'fixture_bot', kind === 'telegram' ? '555' : 'ou_bot', content);
+  db.prepare('INSERT INTO chat_bots (id, kind, host, credential_ref, identity_sha256, bot_name, bot_external_id, content, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(id, kind, kind === 'telegram' ? null : 'feishu.cn', ref, sha(`${kind}:${id}`), 'fixture_bot', kind === 'telegram' ? '555' : 'ou_bot', content, createdAt);
   for (const [position, account] of accounts.entries()) db.prepare('INSERT INTO chat_bot_accounts (bot_id, account_id, position) VALUES (?, ?, ?)').run(id, account, position);
   for (const user of users) db.prepare("INSERT INTO chat_allowed (bot_id, kind, external_id) VALUES (?, 'user', ?)").run(id, user);
   for (const chat of chats) db.prepare("INSERT INTO chat_allowed (bot_id, kind, external_id) VALUES (?, 'chat', ?)").run(id, chat);
@@ -97,11 +97,14 @@ export function chatContext(f: { home: string; db: DatabaseSync; clock: FakeCloc
   const running = { id, kind, name, content, accountIds, revision, createdAt };
   const plainWriter = new Writer(f.db, () => {});
   const context: ChatContext = {
-    bot: running, home: f.home, db: f.db, writer: plainWriter.guardedBy(() => { assertCurrent({ db: f.db, bot: running }); }), plainWriter, now: () => f.clock.now().getTime(), stop: stop.signal, reach,
-    speaker: { async say(_chat, message, messageId) { const outcome = await state.answer(shown(message)); if (outcome.kind === 'sent') said.push({ text: shown(message), id: messageId, message }); return outcome; } },
+    bot: running, home: f.home, db: f.db, plainWriter, now: () => f.clock.now().getTime(), stop: stop.signal, reach,
+    speaker: { async say(_chat, message, messageId, _signal, isWanted) { if (!isWanted()) return { kind: 'unwanted' }; const outcome = await state.answer(shown(message)); if (outcome.kind === 'sent') said.push({ text: shown(message), id: messageId, message }); return outcome; } },
     sleep: async () => {}, onLine: () => { state.lines += 1; }, showing: new Map(),
-    load: async ({ id: file }) => { const bytes = state.files.get(file); if (!bytes) throw new MailtrixError('network_error', 'no such file at the fake'); return bytes; },
-    ports: { runnerFor: (accountId) => runnerOf(accountId, model, egress), findFolder: (_account, folder) => state.folder(folder), onWork: () => { state.work += 1; } },
+    ...guarded({ db: f.db, bot: running }, {
+      writer: plainWriter,
+      download: async ({ id: file }) => { const bytes = state.files.get(file); if (!bytes) throw new MailtrixError('network_error', 'no such file at the fake'); return bytes; },
+      ports: { runnerFor: (accountId) => runnerOf(accountId, model, egress), findFolder: (_account, folder) => state.folder(folder), onWork: () => { state.work += 1; } },
+    }),
   };
   return { context, said, state, stop, lines: () => f.db.prepare('SELECT text FROM chat_outbox ORDER BY id').all().map((row) => String(row['text'])) };
 }

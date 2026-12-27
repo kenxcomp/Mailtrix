@@ -77,14 +77,14 @@ export class Lanes {
     try { await dealWith(this.#c, row, this.#deps.turnMs); } catch (error) { await this.#broken(row, error); } finally { release(); }
   }
 
-  /** Nobody is left without an answer, and no message is tried again for ever. */
+  /** Nobody is left without an answer, and no message is tried again for ever. Under other settings the next worker decides whether there is one. */
   async #broken({ id, conversationId }: Row, error: unknown): Promise<void> {
-    const { db, stop, plainWriter } = this.#c;
+    const { db, stop, writer } = this.#c;
     if (stop.aborted) return;
     if (error instanceof BotChanged) { this.#deps.fail(error); return; }
     this.#deps.log('chat.message_failed', error instanceof MailtrixError ? error.code : error instanceof Error ? error.name : 'unknown');
     try {
-      await plainWriter.runShared(() => { finishMessage(db, id); queueLine(db, conversationId, BROKEN, this.#c.now()); });
+      await writer.runShared(() => { finishMessage(db, id); queueLine(db, conversationId, BROKEN, this.#c.now()); });
       this.#c.onLine();
     } catch (again) { this.#deps.fail(again); }
   }

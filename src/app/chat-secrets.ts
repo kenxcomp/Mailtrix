@@ -10,7 +10,7 @@ import { chatSecretSchemas } from '../domain/contracts/chat-schemas.ts';
 import type { ErrorCode } from '../domain/contracts/enums.ts';
 import type { Clock, CredentialStore, HttpTransport } from '../domain/ports.ts';
 import { Secret } from '../domain/secret.ts';
-import type { SendOutcome } from '../chat/transport.ts';
+import type { MadeRequest } from '../chat/speaker.ts';
 import { writeAudit } from '../storage/audit.ts';
 import { partsOf } from '../storage/credential-refs.ts';
 import type { BotRow } from '../storage/chat-bots.ts';
@@ -40,7 +40,7 @@ export function chatApi({ http, clock, redactor, timeoutMs = REQUEST_TIMEOUT_MS 
 }
 
 /** One row for each message that was sent and each file that was loaded. Without the chat, the text and the name. */
-export function auditRequest(db: DatabaseSync, actor: 'cli' | 'daemon', bot: Pick<BotRow, 'id' | 'kind'>, what: 'message' | 'file', result: { kind: SendOutcome['kind'] | 'loaded'; code?: ErrorCode }, now: number): void {
+export function auditRequest(db: DatabaseSync, actor: 'cli' | 'daemon', bot: Pick<BotRow, 'id' | 'kind'>, what: 'message' | 'file', result: { kind: MadeRequest['kind'] | 'loaded'; code?: ErrorCode }, now: number): void {
   const request = bot.kind === 'telegram' ? (what === 'message' ? 'telegram.sendMessage' : 'telegram.file') : what === 'message' ? 'feishu.send' : 'feishu.resource';
   writeAudit(db, { at: now, actor, event: 'chat.request', outcome: OUTCOMES[result.kind], detail: { bot: bot.id, request, ...(result.code === undefined ? {} : { code: result.code }) } });
 }

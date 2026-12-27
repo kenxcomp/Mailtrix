@@ -27,7 +27,7 @@ async function setup(t: TestContext, extensions: ('MOVE' | 'UIDPLUS')[] = ['MOVE
   return {
     server, dispatched: () => dispatched,
     changes: () => server.commands.filter(({ name }) => CHANGES.has(name)).map(({ name }) => name),
-    find: (folder: string) => findFolder(account, new Secret(server.password), folder, ['Own bin'], new AbortController().signal, timings).catch(failed),
+    find: (folder: string) => findFolder(account, new Secret(server.password), folder, ['Own bin'], new AbortController().signal, () => {}, timings).catch(failed),
     move: async (destination: string) => {
       const writer = createImapMailWriter({ account, smtp: null, password: async () => new Secret(server.password), signal: new AbortController().signal, timings });
       const target = { provider: 'imap' as const, destination, locations: [{ mailbox: 'INBOX', uid, uidValidity: String(server.mailbox('INBOX').uidValidity) }] };

@@ -76,33 +76,30 @@ async function show(c: ChatContext, confirmation: Confirmation, parts: readonly 
   const { db, plainWriter } = c;
   const isWanted = () => getConfirmation(db, confirmation.id)?.state === 'preparing' && stands(db, confirmation.id);
   const chat = { id: confirmation.chatId, type: confirmation.chatType };
+  let arrived = 0;
   await c.reach('chat.proposed');
   for (const [index, part] of parts.entries()) {
-    if (!isWanted()) break;
     showing.isLast = index === parts.length - 1;
     // Without a clear answer nobody knows what the user sees, so the code is worth nothing.
-    if (!await arrives(c, chat, part, { id: `${confirmation.id}-${index + 1}`, signal: c.stop, tries: TRIES, isWanted })) {
-      await plainWriter.runShared(() => {
-        const now = c.now();
-        const current = getConfirmation(db, confirmation.id);
-        if (current?.state !== 'preparing') return;
-        endConfirmation(db, current, 'not_shown', now);
-        queueLine(db, current.conversationId, CHAT_TEXT.ended.not_shown, now, current.id);
-      });
-      c.onLine();
-      return;
-    }
+    if (!await arrives(c, chat, part, { id: `${confirmation.id}-${index + 1}`, signal: c.stop, tries: TRIES, isWanted })) break;
+    arrived += 1;
     await c.reach('chat.part_sent');
   }
   const isShown = await plainWriter.runShared(() => {
     const now = c.now();
     const current = getConfirmation(db, confirmation.id);
     if (current?.state !== 'preparing') return false;
+    // Without a word: the user may not hear one any more.
     if (!stands(db, current.id)) { endConfirmation(db, current, 'revoked', now); return false; }
+    if (arrived < parts.length) {
+      endConfirmation(db, current, 'not_shown', now);
+      queueLine(db, current.conversationId, CHAT_TEXT.ended.not_shown, now, current.id);
+      return false;
+    }
     showConfirmation(db, current, parts.length, now);
     return true;
   });
-  if (isShown) await c.reach('chat.shown');
+  if (isShown) await c.reach('chat.shown'); else c.onLine();
 }
 
 /** Deals with a message that is a code. Returns the confirmation whose work has to be carried out now. */

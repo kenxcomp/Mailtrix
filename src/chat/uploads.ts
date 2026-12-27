@@ -13,7 +13,6 @@ import { finishMessage } from '../storage/chat-inbox.ts';
 import type { ChatContext, Turn } from './context.ts';
 import { attachUpload } from './drafting.ts';
 import { BotChanged } from './inbound.ts';
-import { assertCurrent } from './standing.ts';
 import type { ChatFile, ChatMessage } from './transport.ts';
 import { accountLines, code, conversationOf, currentDraft, fileLine, fileWarnings, isWithheld } from './views.ts';
 
@@ -36,7 +35,6 @@ async function keepFile(c: ChatContext, t: Turn, file: ChatFile): Promise<{ plac
   const tooLarge = () => new MailtrixError('message_too_large', `a file from this chat can have at most ${maxBytes} bytes`);
   if (file.size !== null && file.size > maxBytes) throw tooLarge();
   if (listUploads(db, t, c.now()).length >= LIMITS.chatUploadsMax) throw new MailtrixError('conflict', `${LIMITS.chatUploadsMax} files wait already; put them into a draft first`);
-  assertCurrent(c);
   const bytes = await c.load(file, maxBytes, t.signal);
   const filename = nameOf(file, bytes, c.bot, c.now());
   const staged: StagedAttachment = { ...await stageFile(home, [bytes], maxBytes), filename, mime_type: typeOfFile(filename), origin: 'file', source_position: null };

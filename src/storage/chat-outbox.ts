@@ -27,6 +27,8 @@ export function nextLineAt(db: DatabaseSync, botId: string): number | null {
 export const claimLine = (db: DatabaseSync, id: number): boolean => db.prepare("UPDATE chat_outbox SET state = 'sending', attempts = attempts + 1 WHERE id = ? AND state = 'pending'").run(id).changes === 1;
 export function endLine(db: DatabaseSync, id: number, state: 'sent' | 'failed'): void { db.prepare('UPDATE chat_outbox SET state = ? WHERE id = ?').run(state, id); }
 export function postponeLine(db: DatabaseSync, id: number, notBefore: number): void { db.prepare("UPDATE chat_outbox SET state = 'pending', not_before = ? WHERE id = ?").run(notBefore, id); }
+/** Gives back a line that was claimed but not sent, without counting it as an attempt. */
+export function returnLine(db: DatabaseSync, id: number, notBefore: number): void { db.prepare("UPDATE chat_outbox SET state = 'pending', attempts = attempts - 1, not_before = ? WHERE id = ?").run(notBefore, id); }
 /** What a dead process was sending. It may arrive twice, except where the service knows the message by its id. */
 export function recoverOutbox(db: DatabaseSync, botId: string | null = null): void {
   db.prepare("UPDATE chat_outbox SET state = 'pending' WHERE state = 'sending' AND conversation_id IN (SELECT id FROM chat_conversations WHERE bot_id = coalesce(?, bot_id))").run(botId);

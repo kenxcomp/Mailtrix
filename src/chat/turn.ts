@@ -16,7 +16,7 @@ import { stepPrompt, type Taken } from './history.ts';
 import { filterReply } from './output-filter.ts';
 import { BotChanged } from './inbound.ts';
 import { say } from './say.ts';
-import { assertCurrent, modelOf } from './standing.ts';
+import { modelOf } from './standing.ts';
 import { takeStep } from './steps.ts';
 import { accountLines, code, own, sentence, type Told } from './views.ts';
 
@@ -79,8 +79,6 @@ async function take(c: ChatContext, t: Turn, step: Exclude<ChatStep, { step: 're
     if (!(error instanceof MailtrixError) || error instanceof BotChanged || t.signal.aborted || c.stop.aborted) throw error;
     return error.safeMessage;
   };
-  // While the model answered, the user may have been taken off the lists.
-  assertCurrent(c);
   if (step.step === 'propose' || step.step === 'edit_instructions') {
     let text: string | null;
     try {

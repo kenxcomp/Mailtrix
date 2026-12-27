@@ -52,3 +52,8 @@ test('of the tables with settings a chat only has the functions that read', () =
     if (!/^src\/chat\/(?:telegram|feishu)\/|vendor-call|socket/.test(file)) assert.doesNotMatch(source, /\bSecret\b|credentials?\b/, file);
   }
 });
+
+test('only one file of a worker reads the stored bot and compares it with the one of the worker', () => {
+  const readers = [...chatFiles, 'src/app/chat-runner.ts'].filter((file) => importsOf(file).some(({ target, names }) => target === 'src/storage/chat-bots.ts' && names.includes('getBot')));
+  assert.deepEqual(readers, ['src/chat/standing.ts']);
+});

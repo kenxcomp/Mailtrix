@@ -1,6 +1,6 @@
 import { LIMITS } from '../domain/contracts/limits.ts';
 import { getConfirmation } from '../storage/chat-confirmations.ts';
-import { claimLine, dueLines, endLine, postponeLine, type OutboxRow } from '../storage/chat-outbox.ts';
+import { claimLine, dueLines, endLine, postponeLine, returnLine, type OutboxRow } from '../storage/chat-outbox.ts';
 import type { ChatContext } from './context.ts';
 import { answerParts } from './preview-parts.ts';
 import { isListed, maySpeak } from './standing.ts';
@@ -35,14 +35,19 @@ async function deliver(c: ChatContext, line: OutboxRow): Promise<void> {
     await plainWriter.runShared(() => { endLine(db, line.id, 'sent'); });
     return;
   }
+  if (outcome.kind === 'unwanted') {
+    // Nobody has tried to send it. It waits for a bot that is silent, and is over for somebody who was taken off.
+    await plainWriter.runShared(() => { if (maySpeak(c) && !isListed(c, line.conversationId)) endLine(db, line.id, 'failed'); else returnLine(db, line.id, c.now() + RETRY_MS); });
+    return;
+  }
   const attempts = line.attempts + 1;
   // Without a clear answer it may arrive twice at Telegram. That is better than a report that never comes.
-  const isOver = attempts >= LIMITS.chatOutboxAttempts || (outcome.kind === 'rejected' && maySpeak(c));
+  const isOver = attempts >= LIMITS.chatOutboxAttempts || outcome.kind === 'rejected';
   const waitMs = Math.max(RETRY_MS * 2 ** (attempts - 1), outcome.kind === 'retry' ? outcome.retryAfterMs ?? 0 : 0);
   await plainWriter.runShared(() => { if (isOver) endLine(db, line.id, 'failed'); else postponeLine(db, line.id, c.now() + waitMs); });
 }
 
-/** Before each part leaves the bot and the lists are asked again, because it may have waited for its turn. */
+/** Before each part leaves, the bot and the lists are asked again. */
 async function send(c: ChatContext, { id, conversationId, createdAt, chatId, chatType, text }: OutboxRow): Promise<SendOutcome> {
   let outcome: SendOutcome = { kind: 'rejected', code: 'message_too_large' };
   for (const [index, part] of (answerParts([own(text)], c.bot.kind) ?? []).entries()) {

@@ -1,19 +1,31 @@
-import { matchChatRequest } from '../domain/contracts/vendor-requests.ts';
+import { matchChatRequest, type ChatRequestKind } from '../domain/contracts/vendor-requests.ts';
 import type { ErrorCode } from '../domain/contracts/enums.ts';
 import { MailtrixError } from '../domain/errors.ts';
 import type { HttpRequest, HttpResponse, HttpTransport } from '../domain/ports.ts';
 import { ask } from '../providers/ask.ts';
-import type { SendOutcome } from './transport.ts';
+import { BotChanged } from './inbound.ts';
+import type { SendOutcome, StillWanted } from './transport.ts';
 
 /** Enough for 20 messages of a poll with all their fields. */
 const ANSWER_MAX_BYTES = 4 * 1024 * 1024;
 
 export interface CallDeps { http: HttpTransport; timeoutMs: number }
-export type VendorCall = Pick<HttpRequest, 'url' | 'method'> & { json?: object; headers?: Record<string, string>; timeoutMs?: number; maxBytes?: number };
+export type VendorCall = Pick<HttpRequest, 'url' | 'method'> & { json?: object; headers?: Record<string, string>; timeoutMs?: number; maxBytes?: number; isWanted?: StillWanted };
 
-/** One request of the frozen list. A Telegram address holds the token, so no error may repeat it: those of the transport never do. */
+/** They carry text to a chat or a file out of one. The others serve the bot itself. */
+const PROTECTED: ReadonlySet<ChatRequestKind> = new Set<ChatRequestKind>(['telegram.sendMessage', 'telegram.getFile', 'telegram.file', 'feishu.send', 'feishu.resource']);
+/** Nobody may have it any more, so the request was not made. */
+class Unwanted extends MailtrixError { constructor() { super('conflict', 'this is not wanted any more'); } }
+
+/**
+ * One request of the frozen list. A Telegram address holds the token, so no error may repeat it: those of the transport never do.
+ * Permission is asked here and nowhere earlier, because a token, a pause or another request can take time before each attempt.
+ */
 export async function callVendor({ http, timeoutMs }: CallDeps, call: VendorCall, signal: AbortSignal): Promise<HttpResponse> {
-  if (matchChatRequest(call.method, call.url) === null) throw new MailtrixError('protocol_error', 'this request to the chat service is not allowed');
+  const kind = matchChatRequest(call.method, call.url);
+  if (kind === null || (PROTECTED.has(kind) && !call.isWanted)) throw new MailtrixError('protocol_error', 'this request to the chat service is not allowed');
+  // Nothing may wait between this and the request.
+  if (call.isWanted && !call.isWanted()) throw new Unwanted();
   return ask(http, {
     url: call.url, method: call.method, headers: { ...(call.json ? { 'content-type': 'application/json; charset=utf-8' } : {}), ...call.headers }, direct: false,
     ...(call.json ? { body: JSON.stringify(call.json) } : {}), maxResponseBytes: call.maxBytes ?? ANSWER_MAX_BYTES, ...(call.maxBytes === undefined ? {} : { onLimit: 'truncate' as const }),
@@ -31,7 +43,8 @@ export function objectOf(response: HttpResponse): Record<string, unknown> {
 
 /** What the end of a request says about a message. `refusals` mean that the service has not taken it. */
 export function outcomeOfFailure(error: unknown, refusals: ReadonlySet<ErrorCode>): SendOutcome {
-  if (!(error instanceof MailtrixError)) throw error;
+  if (!(error instanceof MailtrixError) || error instanceof BotChanged) throw error;
+  if (error instanceof Unwanted) return { kind: 'unwanted' };
   if (error.code === 'rate_limited') return { kind: 'retry', code: error.code, retryAfterMs: error.retryAfterMs };
   if (refusals.has(error.code)) return { kind: 'rejected', code: error.code };
   return error.requestSent === false ? { kind: 'retry', code: error.code, retryAfterMs: null } : { kind: 'unknown', code: error.code };

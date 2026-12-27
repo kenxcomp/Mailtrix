@@ -40,7 +40,11 @@ export type SendOutcome =
   | { kind: 'unknown'; code: ErrorCode }
   /** Not taken. It can be tried again. */
   | { kind: 'retry'; code: ErrorCode; retryAfterMs: number | null }
-  | { kind: 'rejected'; code: ErrorCode };
+  | { kind: 'rejected'; code: ErrorCode }
+  /** No request was made, because the receiver may not have it any more. */
+  | { kind: 'unwanted' };
+/** Asked right before each request that carries a message or a file. Throws `BotChanged` if the settings changed. */
+export type StillWanted = () => boolean;
 
 export interface ChatIdentity { name: string; externalId: string }
 
@@ -60,7 +64,7 @@ export interface ChatTransport {
   /** Receives until the signal aborts or something fails. Resolves for a connection that has to be made again at once. */
   run(sink: ChatSink, signal: AbortSignal): Promise<void>;
   /** `id` names the message, so that a service that knows it does not show it twice. */
-  send(chatId: string, message: ChatMessage, id: string, signal: AbortSignal): Promise<SendOutcome>;
+  send(chatId: string, message: ChatMessage, id: string, signal: AbortSignal, isWanted: StillWanted): Promise<SendOutcome>;
   /** `message_too_large` above `maxBytes`, also while loading. */
-  download(file: ChatFile, maxBytes: number, signal: AbortSignal): Promise<Uint8Array>;
+  download(file: ChatFile, maxBytes: number, signal: AbortSignal, isWanted: StillWanted): Promise<Uint8Array>;
 }

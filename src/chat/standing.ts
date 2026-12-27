@@ -3,42 +3,57 @@ import { getBot, type BotRow } from '../storage/chat-bots.ts';
 import { getConversation } from '../storage/chat-conversations.ts';
 import { finishMessage, type InboxRow } from '../storage/chat-inbox.ts';
 import { queueLine } from '../storage/chat-outbox.ts';
+import type { Writer } from '../storage/writer.ts';
 import type { LlmRunner } from '../triage/runner.ts';
 import { admit } from './allowlist.ts';
-import type { ChatContext } from './context.ts';
+import type { ChatContext, OpenPorts, RunningBot } from './context.ts';
 import { BotChanged } from './inbound.ts';
+import type { ChatTransport } from './transport.ts';
 
 /**
  * Whether a bot may still do something for somebody. A message was let in once, but it can wait or be worked on for long, and
  * the lists or the content level can change meanwhile (invariant I-32). So this is asked again before everything that counts.
+ * Nobody else compares a revision or the time when a bot was set up.
  */
-type Standing = Pick<ChatContext, 'db' | 'bot'>;
+interface Standing extends Pick<ChatContext, 'db'> { bot: Pick<RunningBot, 'id' | 'revision' | 'createdAt'> }
 
-/** Null once the settings are not those of this worker any more. */
-function currentBot({ db, bot }: Standing): BotRow | null {
-  const current = getBot(db, bot.id);
-  // One that was removed and set up again can have the same revision.
-  return current?.revision === bot.revision && current.createdAt === bot.createdAt ? current : null;
+/** The bot with its settings of now. Null if it was removed, also when another one has its id: that one can even have the same revision. */
+function storedBot({ db, bot }: Standing): BotRow | null {
+  const stored = getBot(db, bot.id);
+  return stored?.createdAt === bot.createdAt ? stored : null;
 }
+/** Whether the settings are still those of this worker. */
+export const isCurrent = (standing: Standing): boolean => storedBot(standing)?.revision === standing.bot.revision;
 
 /** Throws under other settings than those of this worker. The next one deals with the message under the new ones. */
 export function assertCurrent(standing: Standing): BotRow {
-  const current = currentBot(standing);
-  if (!current) throw new BotChanged();
-  return current;
+  const stored = storedBot(standing);
+  if (stored?.revision !== standing.bot.revision) throw new BotChanged();
+  return stored;
 }
 
 /** Somebody who was taken off the lists hears nothing more. */
-export function isListed({ db, bot }: Standing, conversationId: number): boolean {
-  const current = getBot(db, bot.id);
+export function isListed(standing: Standing, conversationId: number): boolean {
+  const { db } = standing;
+  const current = storedBot(standing);
   const conversation = getConversation(db, conversationId);
   return current !== null && conversation !== null && current.userIds.includes(conversation.userId) && current.chatIds.includes(conversation.chatId);
 }
 
 /** Whether the bot may say anything at all. One that is switched off, or on only to see who writes, is silent, and what it has to say waits. */
-export function maySpeak({ db, bot }: Standing): boolean {
-  const current = getBot(db, bot.id);
-  return current !== null && current.createdAt === bot.createdAt && current.enabled && !current.discover;
+export function maySpeak(standing: Standing): boolean {
+  const current = storedBot(standing);
+  return current !== null && current.enabled && !current.discover;
+}
+
+/** The ways of a worker to the database, the mail server and the files of the chat. Each asks by itself, also after a wait inside of it, so that no caller has to. */
+export function guarded(standing: Standing, { writer, ports, download }: { writer: Writer; ports: OpenPorts; download: ChatTransport['download'] }): Pick<ChatContext, 'writer' | 'ports' | 'load'> {
+  const assertWanted = () => { assertCurrent(standing); };
+  return {
+    writer: writer.guardedBy(assertWanted),
+    ports: { ...ports, findFolder: async (accountId, folder, signal) => { assertWanted(); return ports.findFolder(accountId, folder, signal, assertWanted); } },
+    load: async (file, maxBytes, signal) => { assertWanted(); return download(file, maxBytes, signal, () => { assertWanted(); return true; }); },
+  };
 }
 
 type Message = Pick<InboxRow, 'id' | 'conversationId' | 'sentAt'>;
@@ -49,7 +64,7 @@ export const isAdmitted = (c: ChatContext, message: Message): boolean => admitUn
  * still admit it the decision finds that the confirmation does not stand any more, and ends it as revoked.
  */
 export function isCodeAdmitted(c: ChatContext, message: Message): boolean {
-  const current = getBot(c.db, c.bot.id);
+  const current = storedBot(c);
   if (!current) throw new BotChanged();
   return admitUnder(current, c, message);
 }

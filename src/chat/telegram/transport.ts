@@ -1,6 +1,6 @@
 import { LIMITS } from '../../domain/contracts/limits.ts';
 import type { Clock } from '../../domain/ports.ts';
-import type { ChatFile, ChatIdentity, ChatMessage, ChatSink, ChatTransport, SendOutcome } from '../transport.ts';
+import type { ChatFile, ChatIdentity, ChatMessage, ChatSink, ChatTransport, SendOutcome, StillWanted } from '../transport.ts';
 import type { TelegramApi } from './api.ts';
 import { messageOf, updateId } from './updates.ts';
 
@@ -33,6 +33,6 @@ export class TelegramTransport implements ChatTransport {
   }
 
   /** Telegram knows no id for a message, so one that was sent without a clear answer can stand there twice. */
-  send(chatId: string, message: ChatMessage, _id: string, signal: AbortSignal): Promise<SendOutcome> { return this.#api.send(chatId, message, signal); }
-  download({ id }: ChatFile, maxBytes: number, signal: AbortSignal): Promise<Uint8Array> { return this.#api.download(id, maxBytes, signal); }
+  send(chatId: string, message: ChatMessage, _id: string, signal: AbortSignal, isWanted: StillWanted): Promise<SendOutcome> { return this.#api.send(chatId, message, signal, isWanted); }
+  download({ id }: ChatFile, maxBytes: number, signal: AbortSignal, isWanted: StillWanted): Promise<Uint8Array> { return this.#api.download(id, maxBytes, signal, isWanted); }
 }

@@ -68,8 +68,8 @@ test('a line, or the rest of one, that waited for its turn is not sent to somebo
   for (const [text, before] of [['report', 1], ['long '.repeat(1_000), 0]] as const) {
     const f = setup(t);
     const sent: string[] = [];
-    f.context.speaker = createSpeaker({ kind: 'telegram', clock: f.clock, audit: async () => {}, send: async (_chat, _message, id) => { sent.push(id); return { kind: 'sent' }; } });
-    if (before === 1) await f.context.speaker.say({ id: '7001', type: 'private' }, plainMessage('x'), 'earlier', f.context.stop);
+    f.context.speaker = createSpeaker({ kind: 'telegram', clock: f.clock, audit: async () => {}, send: async (_chat, _message, id, _signal, isWanted) => { if (!isWanted()) return { kind: 'unwanted' }; sent.push(id); return { kind: 'sent' }; } });
+    if (before === 1) await f.context.speaker.say({ id: '7001', type: 'private' }, plainMessage('x'), 'earlier', f.context.stop, () => true);
     f.line(text);
     const delivered = deliverLines(f.context);
     await f.clock.advance(0);
@@ -85,8 +85,8 @@ test('a bot that is switched off is silent, and says what waits when it is on ag
   for (const silence of [(f: ReturnType<typeof setup>) => { disableBot(f.db, 'bot'); }, (f: ReturnType<typeof setup>) => { enableBot(f.db, 'bot', true, f.now()); }]) {
     const f = setup(t);
     const sent: string[] = [];
-    f.context.speaker = createSpeaker({ kind: 'telegram', clock: f.clock, audit: async () => {}, send: async (_chat, _message, id) => { sent.push(id); return { kind: 'sent' }; } });
-    await f.context.speaker.say({ id: '7001', type: 'private' }, plainMessage('x'), 'earlier', f.context.stop);
+    f.context.speaker = createSpeaker({ kind: 'telegram', clock: f.clock, audit: async () => {}, send: async (_chat, _message, id, _signal, isWanted) => { if (!isWanted()) return { kind: 'unwanted' }; sent.push(id); return { kind: 'sent' }; } });
+    await f.context.speaker.say({ id: '7001', type: 'private' }, plainMessage('x'), 'earlier', f.context.stop, () => true);
     f.line('report');
     // It waits for its turn in the chat.
     const delivered = deliverLines(f.context);
@@ -94,13 +94,13 @@ test('a bot that is switched off is silent, and says what waits when it is on ag
     silence(f);
     await f.clock.advance(5_000);
     await delivered;
-    assert.deepEqual([sent, f.states()], [['earlier'], ['pending 1']]);
+    assert.deepEqual([sent, f.states()], [['earlier'], ['pending 0']]);
     f.clock.jump(60_000);
     await deliverLines(f.context);
-    assert.deepEqual([sent.length, f.states()], [1, ['pending 1']]);
+    assert.deepEqual([sent.length, f.states()], [1, ['pending 0']]);
     enableBot(f.db, 'bot', false, f.now());
     await deliverLines(f.context);
-    assert.deepEqual([sent.length, f.states()], [2, ['sent 2']]);
+    assert.deepEqual([sent.length, f.states()], [2, ['sent 1']]);
   }
 });
 
@@ -124,7 +124,7 @@ test('one message a second to a chat, twenty a minute to a Telegram group, and c
   const sent: string[] = [];
   const speaker = createSpeaker({ kind: 'telegram', clock, audit: async () => {}, send: async (chat) => { sent.push(`${chat} ${(clock.now().getTime() - start) / 1000}`); return { kind: 'sent' }; } });
   const signal = new AbortController().signal;
-  const say = (id: string, type: 'private' | 'group') => speaker.say({ id, type }, plainMessage('x'), 'id', signal);
+  const say = (id: string, type: 'private' | 'group') => speaker.say({ id, type }, plainMessage('x'), 'id', signal, () => true);
   const all = Promise.all([say('1', 'private'), say('1', 'private'), say('2', 'private'), ...Array.from({ length: 21 }, () => say('-3', 'group'))]);
   await clock.advance(0);
   assert.deepEqual(sent.toSorted(), ['-3 0', '1 0', '2 0']);
@@ -136,7 +136,7 @@ test('one message a second to a chat, twenty a minute to a Telegram group, and c
   assert.equal(sent.at(-1), '-3 60');
   // One that was given up does not hold back the next one.
   const over = new AbortController();
-  const waiting = speaker.say({ id: '-3', type: 'group' }, plainMessage('x'), 'id', over.signal);
+  const waiting = speaker.say({ id: '-3', type: 'group' }, plainMessage('x'), 'id', over.signal, () => true);
   over.abort();
   await assert.rejects(waiting);
 });

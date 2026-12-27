@@ -23,7 +23,6 @@ export async function say(c: ChatContext, t: Pick<Turn, 'conversationId' | 'inbo
   const parts = answerParts(message, c.bot.kind) ?? [TOO_LONG];
   const isWanted = () => { assertCurrent(c); return isListed(c, t.conversationId); };
   for (const [index, part] of parts.entries()) {
-    if (!isWanted()) return false;
     // Names this part for good, so that Feishu does not show it twice.
     if (!await arrives(c, chat, part, { id: `${name}-${index}`, signal: t.signal, tries: TRIES, isWanted })) return false;
   }

@@ -2,15 +2,17 @@ import type { ChatBotKind, ChatType } from '../domain/contracts/chat-names.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
 import type { Clock } from '../domain/ports.ts';
 import type { ChatContext } from './context.ts';
-import type { ChatMessage, SendOutcome } from './transport.ts';
+import type { ChatMessage, SendOutcome, StillWanted } from './transport.ts';
 
 const MINUTE_MS = 60_000;
 
+/** How a message ended for which there was a request. */
+export type MadeRequest = Exclude<SendOutcome, { kind: 'unwanted' }>;
 export interface SpeakerDeps {
   kind: ChatBotKind; clock: Clock;
-  send: (chatId: string, message: ChatMessage, id: string, signal: AbortSignal) => Promise<SendOutcome>;
+  send: (chatId: string, message: ChatMessage, id: string, signal: AbortSignal, isWanted: StillWanted) => Promise<SendOutcome>;
   /** One row in the log for each request, however it ended. */
-  audit: (outcome: SendOutcome) => Promise<void>;
+  audit: (outcome: MadeRequest) => Promise<void>;
 }
 
 /** Everything that one bot writes goes through here, one message after the other in each chat and no faster than the service wants. */
@@ -34,15 +36,14 @@ export function createSpeaker({ kind, clock, send, audit }: SpeakerDeps): ChatCo
   }
 
   return {
-    say(chat, message, id, signal, isWanted = () => true) {
+    say(chat, message, id, signal, isWanted) {
       let line = lines.get(chat.id);
       if (!line) lines.set(chat.id, line = { last: Promise.resolve(), recent: [] });
       const { recent } = line;
       const said = line.last.then(async () => {
         await turn(recent, chat.type, signal);
-        if (!isWanted()) return { kind: 'rejected', code: 'conflict' } as const;
-        const outcome = await send(chat.id, message, id, signal).finally(() => { recent[recent.length - 1] = now(); });
-        await audit(outcome);
+        const outcome = await send(chat.id, message, id, signal, isWanted).finally(() => { recent[recent.length - 1] = now(); });
+        if (outcome.kind !== 'unwanted') await audit(outcome);
         return outcome;
       });
       line.last = said.catch(() => {});

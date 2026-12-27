@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { ChatBotKind, ChatContent, ChatType } from '../domain/contracts/chat-names.ts';
 import type { Writer } from '../storage/writer.ts';
 import type { LlmRunner } from '../triage/runner.ts';
-import type { ChatFile, ChatMessage, SendOutcome } from './transport.ts';
+import type { ChatFile, ChatMessage, SendOutcome, StillWanted } from './transport.ts';
 
 export type ChatCheckpoint = 'chat.received' | 'chat.stored' | 'chat.proposed' | 'chat.part_sent' | 'chat.shown' | 'chat.before_decision' | 'chat.decided' | 'chat.request_done' | 'chat.finished' | 'chat.reported';
 
@@ -13,7 +13,7 @@ export interface RunningBot {
   createdAt: number;
 }
 
-/** What a chat may ask of the rest of the program beside the database. Made in `src/app/chat-ports.ts`. */
+/** What a chat may ask of the rest of the program beside the database. A worker has them from `guarded` in `standing.ts`. */
 export interface ChatPorts {
   /** The models of an account, under its egress policy and daily limit. */
   runnerFor: (accountId: string) => LlmRunner;
@@ -22,19 +22,23 @@ export interface ChatPorts {
   /** Operations, or attachments to fetch, wait in the database. */
   onWork: () => void;
 }
+/** The same as `src/app/chat-ports.ts` makes them. `assertWanted` is asked again after each wait, before the next login or request, so nobody can take them for the ports of a worker. */
+export interface OpenPorts extends Omit<ChatPorts, 'findFolder'> {
+  findFolder: (accountId: string, folder: string, signal: AbortSignal, assertWanted: () => void) => Promise<string>;
+}
 
 /** What every part of a running bot works with. Nothing here gives a way to a login, a policy or another secret. */
 export interface ChatContext {
   bot: RunningBot; home: string; db: DatabaseSync; now: () => number;
   /** For everything that a message asks for. A transaction may have waited long for its turn, so each one throws `BotChanged` first if the settings are not those of `bot` any more. */
   writer: Writer;
-  /** Without that look: only to end or book what has begun already, and to decide a code, which has a check of its own. */
+  /** Without that look: only to end or book what has begun already, and to decide a code, which has a check of its own. Whoever puts a line into the outbox with it asks in the same transaction whether the user may hear it. */
   plainWriter: Writer;
   /** Aborts when this worker has to end. */
   stop: AbortSignal;
   reach: (name: ChatCheckpoint) => Promise<void>;
-  /** `isWanted` is asked right before the message leaves, because it may have waited for its turn. */
-  speaker: { say: (chat: { id: string; type: ChatType }, message: ChatMessage, id: string, signal: AbortSignal, isWanted?: () => boolean) => Promise<SendOutcome> };
+  /** `isWanted` goes with the message to the request itself, because it can wait for its turn and for a token. */
+  speaker: { say: (chat: { id: string; type: ChatType }, message: ChatMessage, id: string, signal: AbortSignal, isWanted: StillWanted) => Promise<SendOutcome> };
   /** A file of an admitted message. At most `maxBytes`, checked while it is loaded. */
   load: (file: ChatFile, maxBytes: number, signal: AbortSignal) => Promise<Uint8Array>;
   ports: ChatPorts;
