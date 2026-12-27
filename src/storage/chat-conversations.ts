@@ -5,11 +5,11 @@ import type { ChatType } from '../domain/contracts/chat-names.ts';
 export interface Conversation {
   id: number; botId: string; chatId: string; userId: string; chatType: ChatType;
   /** The account that is worked on. Null after its removal. */
-  accountId: string | null; draftId: string | null; handles: { next: number; messages: Record<string, number> };
+  accountId: string | null; draftId: string | null; /** Something in the draft may repeat a body or summary. */ draftHasMail: boolean; handles: { next: number; messages: Record<string, number> };
 }
 const toConversation = (row: Record<string, SQLOutputValue>): Conversation => ({
   id: Number(row['id']), botId: String(row['bot_id']), chatId: String(row['chat_id']), userId: String(row['user_id']), chatType: row['chat_type'] as ChatType,
-  accountId: row['account_id'] as string | null, draftId: row['draft_id'] as string | null, handles: JSON.parse(String(row['handles_json'])) as Conversation['handles'],
+  accountId: row['account_id'] as string | null, draftId: row['draft_id'] as string | null, draftHasMail: row['draft_has_mail'] === 1, handles: JSON.parse(String(row['handles_json'])) as Conversation['handles'],
 });
 
 export function getConversation(db: DatabaseSync, id: number): Conversation | null {
@@ -29,7 +29,9 @@ export const accountsOfBot = (db: DatabaseSync, botId: string): string[] => db.p
 
 /** Nothing of the old account stays in reach: neither its draft nor a name for its mail. The draft itself is kept. */
 export function setConversationAccount(db: DatabaseSync, { id, handles }: Conversation, accountId: string | null): void {
-  db.prepare('UPDATE chat_conversations SET account_id = ?, draft_id = NULL, handles_json = ? WHERE id = ?').run(accountId, JSON.stringify({ next: handles.next, messages: {} }), id);
+  db.prepare('UPDATE chat_conversations SET account_id = ?, draft_id = NULL, draft_has_mail = 0, handles_json = ? WHERE id = ?').run(accountId, JSON.stringify({ next: handles.next, messages: {} }), id);
 }
-export function setConversationDraft(db: DatabaseSync, id: number, draftId: string | null): void { db.prepare('UPDATE chat_conversations SET draft_id = ? WHERE id = ?').run(draftId, id); }
+export function setConversationDraft(db: DatabaseSync, id: number, draft: { id: string; hasMail: boolean } | null): void {
+  db.prepare('UPDATE chat_conversations SET draft_id = ?, draft_has_mail = ? WHERE id = ?').run(draft?.id ?? null, draft?.hasMail ? 1 : 0, id);
+}
 export function setHandles(db: DatabaseSync, id: number, handles: Conversation['handles']): void { db.prepare('UPDATE chat_conversations SET handles_json = ? WHERE id = ?').run(JSON.stringify(handles), id); }

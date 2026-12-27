@@ -29,7 +29,8 @@ export interface ChatContext {
   /** Aborts when this worker has to end. */
   stop: AbortSignal;
   reach: (name: ChatCheckpoint) => Promise<void>;
-  speaker: { say: (chat: { id: string; type: ChatType }, message: ChatMessage, id: string, signal: AbortSignal) => Promise<SendOutcome> };
+  /** `isWanted` is asked right before the message leaves, because it may have waited for its turn. */
+  speaker: { say: (chat: { id: string; type: ChatType }, message: ChatMessage, id: string, signal: AbortSignal, isWanted?: () => boolean) => Promise<SendOutcome> };
   /** A file of an admitted message. At most `maxBytes`, checked while it is loaded. */
   load: (file: ChatFile, maxBytes: number, signal: AbortSignal) => Promise<Uint8Array>;
   ports: ChatPorts;
@@ -45,4 +46,8 @@ export interface ChatContext {
 export interface Showing { isLast: boolean; done: Promise<void> }
 
 /** One message that is being dealt with, and the account it is about (invariant I-38). */
-export interface Turn { conversationId: number; accountId: string; inboxId: number; signal: AbortSignal }
+export interface Turn {
+  conversationId: number; accountId: string; inboxId: number; signal: AbortSignal;
+  /** A model takes the step and had a body or summary in this turn, so what it writes can repeat one. */
+  usedMail?: boolean;
+}

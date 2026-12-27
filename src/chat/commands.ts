@@ -25,7 +25,7 @@ export async function runCommand(c: ChatContext, t: Turn, command: Command): Pro
   switch (command.does) {
     case 'help': return [code([helpText()])];
     case 'account': return account(c, t, command.id);
-    case 'cancel': return cancel(c, t);
+    case 'cancel': return c.writer.runShared(() => endForUser(c, t));
     case 'status': return status(c, t);
     case 'uploads': return showUploads(c, t).shown;
     case 'draft': {
@@ -60,12 +60,10 @@ async function account(c: ChatContext, t: Turn, id: string | null): Promise<Chat
   return [code([`Account: ${id} (${getAccount(db, id)?.address ?? ''})`])];
 }
 
-export async function cancel(c: ChatContext, t: Pick<Turn, 'conversationId' | 'inboxId'>): Promise<ChatMessage> {
-  const hadOne = await c.writer.runShared(() => {
-    finishMessage(c.db, t.inboxId);
-    return endOpen(c, t.conversationId, 'rejected', c.now());
-  });
-  return [own(hadOne ? CHAT_TEXT.ended.rejected : 'There is nothing to cancel.')];
+/** For `/cancel`, in a transaction of the caller. */
+export function endForUser(c: ChatContext, t: Pick<Turn, 'conversationId' | 'inboxId'>): ChatMessage {
+  finishMessage(c.db, t.inboxId);
+  return [own(endOpen(c, t.conversationId, 'rejected', c.now()) ? CHAT_TEXT.ended.rejected : 'There is nothing to cancel.')];
 }
 
 function status(c: ChatContext, t: Turn): ChatMessage {

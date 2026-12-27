@@ -41,3 +41,18 @@ test('the pause between two messages begins when the first one is over', async (
   await both;
   assert.equal(began[1]! - began[0]!, 4_000);
 });
+
+test('what is not wanted any more when its turn comes is not sent', async () => {
+  const clock = new FakeClock();
+  const sent: string[] = [];
+  const speaker = createSpeaker({ kind: 'telegram', clock, audit: async () => {}, send: async (_chat, _message, id) => { sent.push(id); return { kind: 'sent' }; } });
+  let isWanted = true;
+  const about = { signal: new AbortController().signal, tries: 3, isWanted: () => isWanted };
+  const c = { bot: { kind: 'telegram' }, sleep: async () => {}, speaker } as unknown as Parameters<typeof arrives>[0];
+  assert.equal(await arrives(c, chat, plainMessage('a'), { id: 'a', ...about }), true);
+  const second = arrives(c, chat, plainMessage('b'), { id: 'b', ...about });
+  isWanted = false;
+  for (let i = 0; i < 20; i += 1) await clock.advance(100);
+  assert.equal(await second, false);
+  assert.deepEqual(sent, ['a']);
+});

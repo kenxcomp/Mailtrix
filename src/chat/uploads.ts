@@ -12,8 +12,10 @@ import { addUpload, listUploads } from '../storage/chat-files.ts';
 import { finishMessage } from '../storage/chat-inbox.ts';
 import type { ChatContext, Turn } from './context.ts';
 import { attachUpload } from './drafting.ts';
+import { BotChanged } from './inbound.ts';
+import { assertCurrent } from './standing.ts';
 import type { ChatFile, ChatMessage } from './transport.ts';
-import { accountLines, code, conversationOf, currentDraft, fileLine, fileWarnings } from './views.ts';
+import { accountLines, code, conversationOf, currentDraft, fileLine, fileWarnings, isWithheld } from './views.ts';
 
 /** Files that the listed user sent (plan 4B, section 6.11). They wait 24 hours for a draft of the same conversation and account. */
 
@@ -34,11 +36,14 @@ async function keepFile(c: ChatContext, t: Turn, file: ChatFile): Promise<{ plac
   const tooLarge = () => new MailtrixError('message_too_large', `a file from this chat can have at most ${maxBytes} bytes`);
   if (file.size !== null && file.size > maxBytes) throw tooLarge();
   if (listUploads(db, t, c.now()).length >= LIMITS.chatUploadsMax) throw new MailtrixError('conflict', `${LIMITS.chatUploadsMax} files wait already; put them into a draft first`);
+  assertCurrent(c);
   const bytes = await c.load(file, maxBytes, t.signal);
   const filename = nameOf(file, bytes, c.bot, c.now());
   const staged: StagedAttachment = { ...await stageFile(home, [bytes], maxBytes), filename, mime_type: typeOfFile(filename), origin: 'file', source_position: null };
   return orDiscard([staged], () => c.writer.run(required(getAccount(db, t.accountId), 'account'), () => {
     const now = c.now();
+    // Loading takes time too.
+    assertCurrent(c);
     conversationOf(db, t);
     if (listUploads(db, t, now).length >= LIMITS.chatUploadsMax) throw new MailtrixError('conflict', `${LIMITS.chatUploadsMax} files wait already; put them into a draft first`);
     if (namedBytes(db) + (isNamed(db, staged.sha256) ? 0 : staged.size) > LIMITS.attachmentStoreMaxBytes) throw new MailtrixError('conflict', 'the store for attachments is full; discard drafts with attachments first');
@@ -57,12 +62,12 @@ export async function takeFiles(c: ChatContext, t: Turn, files: readonly ChatFil
     try {
       const { place, staged } = await keepFile(c, t, file);
       const about = [...fileLine(staged), ...fileWarnings([staged])];
-      if (alone && currentDraft(c.db, t)?.state === 'ready') {
+      if (alone && currentDraft(c.db, t)?.state === 'ready' && !isWithheld(c, t)) {
         await attachUpload(c, t, place);
         lines.push('Attached to the draft:', ...about);
       } else lines.push(`Received as number ${place}:`, ...about, `Put it into a draft with: /attach ${place}`);
     } catch (error) {
-      if (!(error instanceof MailtrixError) || t.signal.aborted) throw error;
+      if (!(error instanceof MailtrixError) || error instanceof BotChanged || t.signal.aborted) throw error;
       lines.push('A file was not taken:', ...(file.name === null ? [] : [quotedLine(file.name)]), `${error.safeMessage}.`);
     }
   }

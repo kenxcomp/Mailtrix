@@ -27,10 +27,14 @@ import { assertComplete } from './requests.ts';
 import { required } from './service-context.ts';
 
 type Content = 'full' | 'metadata';
-/** `most`: what may be in the question even if the account allows more. */
-const question = (messageId: number | null, notes: Notes, most: Content): Question<string> => ({
+/** `most`: what may be in the question even if the account allows more. `asks` hears what is in it, each time that it is made. */
+const question = (messageId: number | null, notes: Notes, most: Content, asks: (level: Content) => void): Question<string> => ({
   purpose: 'draft', messageId, schema: () => DRAFT_JSON_SCHEMA,
-  prompt: (content, { instructions }) => draftPrompt(notes, most === 'metadata' ? most : content, instructions),
+  prompt(content, { instructions }) {
+    const level = most === 'metadata' ? most : content;
+    asks(level);
+    return draftPrompt(notes, level, instructions);
+  },
   parse(text, clean) {
     const body = cleanText(clean(parseJson(draftAnswerSchema, text).body, LIMITS.draftModelMaxChars));
     if (body.trim() === '') throw invalidOutput('the model wrote nothing');
@@ -39,12 +43,15 @@ const question = (messageId: number | null, notes: Notes, most: Content): Questi
   },
 });
 
+/** `usedMail`: a model wrote it with the body of the source before it, so it can repeat that. */
+export interface WrittenOut { written: WrittenText; usedMail: boolean }
 /** Writes the notes out, or uses them as they are. Rejects only when `signal` aborts, the account changed or storage fails. */
-export async function writeOut(runner: LlmRunner, owner: Owner, messageId: number | null, notes: Notes, signal: AbortSignal, most: Content = 'full'): Promise<WrittenText> {
-  const result = await runner.ask(owner, question(messageId, notes, most), signal);
-  if (result.answer !== null) return { text: result.answer, engine: 'llm', fallbackReason: null };
+export async function writeOut(runner: Pick<LlmRunner, 'ask'>, owner: Owner, messageId: number | null, notes: Notes, signal: AbortSignal, most: Content = 'full'): Promise<WrittenOut> {
+  let level: Content = 'metadata';
+  const result = await runner.ask(owner, question(messageId, notes, most, (asked) => { level = asked; }), signal);
+  if (result.answer !== null) return { written: { text: result.answer, engine: 'llm', fallbackReason: null }, usedMail: notes.source !== null && (level as Content) === 'full' };
   // `backfill` belongs to triage and never comes from a question.
-  return fallback(notes.intent, result.reason === null || result.reason === 'backfill' ? 'no_model' : result.reason);
+  return { written: fallback(notes.intent, result.reason === null || result.reason === 'backfill' ? 'no_model' : result.reason), usedMail: false };
 }
 const fallback = (intent: string, reason: NonNullable<WrittenText['fallbackReason']>): WrittenText => ({ text: intent, engine: 'template', fallbackReason: reason });
 
@@ -114,7 +121,7 @@ export class DraftWorker {
     if (!draft) return;
     try {
       const source = draft.messageId === null ? null : readSource(this.#db, draft.messageId);
-      const written = await writeOut(this.#runner, this.#owner, draft.messageId, { kind: draft.kind, author: draft.createdBy, intent: draft.intent!, source, bodyFormat: draft.bodyFormat }, signal);
+      const { written } = await writeOut(this.#runner, this.#owner, draft.messageId, { kind: draft.kind, author: draft.createdBy, intent: draft.intent!, source, bodyFormat: draft.bodyFormat }, signal);
       await this.#writer.run(this.#owner, () => {
         endWorkOfWithdrawnRules(this.#db, 'daemon', this.#now(), { running: false });
         const current = getDraft(this.#db, draft.id);

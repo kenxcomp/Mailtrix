@@ -13,6 +13,7 @@ import { promptText } from '../triage/prompt.ts';
 import { EDIT_FORM } from './answer-forms.ts';
 import type { ChatContext, Turn } from './context.ts';
 import { proposeInstructions, usable } from './proposals/instructions.ts';
+import { modelOf } from './standing.ts';
 
 /** Changes `MAILTRIX.md` on the wish of the user (plan 4B, section 6.10). */
 
@@ -47,7 +48,7 @@ export async function editInstructions(c: ChatContext, t: Turn): Promise<string 
     prompt: () => ({ system: TASK, user: promptText(['<current_instructions>', escapeMarkup(text), '</current_instructions>', ...wishes.map((wish) => `<user_message>\n${escapeMarkup(wish)}\n</user_message>`)]), maxOutputTokens: MAX_OUTPUT_TOKENS }),
     parse: (answer) => parseJson(instructionEditSchema, answer),
   };
-  const result = await c.ports.runnerFor(t.accountId).ask(required(getAccount(c.db, t.accountId), 'account'), question, t.signal);
+  const result = await modelOf(c, t.accountId).ask(required(getAccount(c.db, t.accountId), 'account'), question, t.signal);
   if (result.answer === null) throw unanswered(result.reason);
   if (result.answer.result === 'none') return NOTHING;
   return proposeInstructions(c, t, applyEdits(text, result.answer.edits), sha256);

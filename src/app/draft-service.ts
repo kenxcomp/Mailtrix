@@ -41,7 +41,7 @@ export function draftService(context: ServiceContext): WriteServices['drafts'] {
       const text = await orDiscard(staged, async () => {
         if (draft.attachOriginal !== 'none') staged.push(...await fetchOriginals(context, account, { messageId: draft.messageId!, selection: draft.attachOriginal, taken: localFiles(staged) }, new AbortController().signal));
         return draft.intent === null ? null
-          : writeOut(commandRunner(context), account, draft.messageId, { kind: draft.kind, author: 'cli', intent: draft.intent, source, bodyFormat: draft.bodyFormat }, new AbortController().signal);
+          : (await writeOut(commandRunner(context), account, draft.messageId, { kind: draft.kind, author: 'cli', intent: draft.intent, source, bodyFormat: draft.bodyFormat }, new AbortController().signal)).written;
       });
       if (staged.length > 0) await checkpoint('attachments.fetched');
       await orDiscard(staged, async () => accepted(await new Writer(db, () => {}).run(account, () => refusable(db, about, () => {

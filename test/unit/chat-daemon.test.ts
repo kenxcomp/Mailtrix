@@ -240,3 +240,24 @@ test('a forward with the files of the original and one from the chat, a folder a
   // Neither the token nor an address of a file is anywhere in the database.
   for (const { name } of f.db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE '%fts%'").all()) assert.doesNotMatch(JSON.stringify(f.db.prepare(`SELECT * FROM "${name}"`).all()), /chat-bot-token|api\.telegram\.org/, String(name));
 });
+
+test('a user who is taken off while the model answers hears nothing more, also not about what waits', async (t) => {
+  const f = await setup(t, { model: true });
+  f.services.chats.enable('tg');
+  await f.start();
+  await f.until(() => f.rows('SELECT count(*) FROM triage_results').join() === '2' && f.state() === 'ok');
+  await f.ask('/unread');
+  const before = f.bot.sent.length;
+  f.scripted.steps(async () => {
+    await eventually(() => f.rows("SELECT count(*) FROM chat_inbox WHERE state = 'waiting'").join() === '1', 10_000, 'the second message');
+    f.services.chats.revoke('tg', { userIds: ['42'] });
+    f.services.chats.allow('tg', { userIds: ['43'] });
+    return { step: 'reply', text: 'It says: Can you come?' };
+  });
+  f.bot.say('what does m1 say?');
+  f.bot.say('/show m1');
+  await f.until(() => f.rows("SELECT count(*) FROM chat_inbox WHERE state = 'done'").join() === '3', 'the end of both messages');
+  await f.clock.advance(10_000);
+  assert.equal(f.bot.sent.length, before);
+  assert.equal(f.scripted.asked('step').length, 1);
+});

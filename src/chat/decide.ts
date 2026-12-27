@@ -10,7 +10,7 @@ import type { AttachedFile } from '../domain/contracts/write-schemas.ts';
 import { NEEDED_POLICY, policyCovers } from '../domain/contracts/writes.ts';
 import { MailtrixError } from '../domain/errors.ts';
 import { acceptConfirmation, endConfirmation, finishConfirmation, getConfirmation, newestConfirmation, openConfirmation, refuseCode, requestsOf, stands, type Confirmation } from '../storage/chat-confirmations.ts';
-import type { Conversation } from '../storage/chat-conversations.ts';
+import { getConversation, type Conversation } from '../storage/chat-conversations.ts';
 import { finishMessage } from '../storage/chat-inbox.ts';
 import { queueLine } from '../storage/chat-outbox.ts';
 import { getDraft } from '../storage/drafts.ts';
@@ -116,7 +116,7 @@ function unchanged(db: DatabaseSync, home: string, bot: RunningBot, c: Confirmat
     if (contentHash(c.kind, c.id, c.accountId, content) !== c.sha256) return null;
     if (c.draftId !== null) {
       const draft = getDraft(db, c.draftId);
-      if (draft?.state !== 'ready' || draft.revision !== c.draftRevision) return null;
+      if (draft?.state !== 'ready' || draft.revision !== c.draftRevision || getConversation(db, c.conversationId)?.draftId !== draft.id) return null;
     }
     const asked = 'requests' in content ? requestsStand(db, c, content.requests, now, areFilesIntact) : localStands(db, home, c, content);
     if (!asked) return null;

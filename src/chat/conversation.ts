@@ -5,7 +5,7 @@ import { accountsOfBot, getConversation, setConversationAccount } from '../stora
 import { addEntry, listEntries, type Entry } from '../storage/chat-entries.ts';
 import { finishMessage, startMessage, type InboxRow } from '../storage/chat-inbox.ts';
 import { queueLine } from '../storage/chat-outbox.ts';
-import { cancel, runCommand } from './commands.ts';
+import { endForUser, runCommand } from './commands.ts';
 import { parseCommand, type CommandReading } from './command-parser.ts';
 import { answerCode } from './confirm.ts';
 import type { ChatContext, Turn } from './context.ts';
@@ -14,10 +14,11 @@ import { readCode, type CodeReading } from './gate.ts';
 import { passedOn, withoutCodes } from './history.ts';
 import { BotChanged, type Payload } from './inbound.ts';
 import { say } from './say.ts';
-import { runTurn, sentence } from './turn.ts';
+import { isAdmitted } from './standing.ts';
+import { runTurn } from './turn.ts';
 import type { ChatMessage } from './transport.ts';
 import { takeFiles } from './uploads.ts';
-import { code, own, showUploads } from './views.ts';
+import { code, own, sentence, showUploads } from './views.ts';
 
 type Row = InboxRow<Payload>;
 const LEFT_OUT = {
@@ -44,8 +45,9 @@ export async function takeCode(c: ChatContext, row: Row, reading: Exclude<CodeRe
   return null;
 }
 export async function takeCancel(c: ChatContext, row: Row): Promise<void> {
-  const answer = await cancel(c, { conversationId: row.conversationId, inboxId: row.id });
-  await say(c, { conversationId: row.conversationId, inboxId: row.id, signal: c.stop }, answer);
+  const about = { conversationId: row.conversationId, inboxId: row.id };
+  const answer = await c.writer.runShared(() => (isAdmitted(c, row) ? endForUser(c, about) : null));
+  if (answer) await say(c, { ...about, signal: c.stop }, answer); else c.onLine();
 }
 
 /** Everything else, one message after the other. `turnMs`: the limit for all of it. Rejects only if this worker has to end. */
@@ -55,7 +57,7 @@ export async function dealWith(c: ChatContext, row: Row, turnMs: number): Promis
   const command = typed === null ? null : parseCommand(typed, c.bot.name);
   const begun = await c.writer.runShared(() => {
     const now = c.now();
-    if (!startMessage(db, row.id)) return null;
+    if (!isAdmitted(c, row) || !startMessage(db, row.id)) return null;
     // Not for this bot: not even an entry.
     if (command === 'foreign') { finishMessage(db, row.id); return null; }
     const conversation = getConversation(db, row.conversationId);

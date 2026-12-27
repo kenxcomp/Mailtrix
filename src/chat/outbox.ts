@@ -1,10 +1,9 @@
 import { LIMITS } from '../domain/contracts/limits.ts';
-import { getBot } from '../storage/chat-bots.ts';
 import { getConfirmation } from '../storage/chat-confirmations.ts';
-import { getConversation } from '../storage/chat-conversations.ts';
 import { claimLine, dueLines, endLine, postponeLine, type OutboxRow } from '../storage/chat-outbox.ts';
 import type { ChatContext } from './context.ts';
 import { answerParts } from './preview-parts.ts';
+import { isListed } from './standing.ts';
 import type { SendOutcome } from './transport.ts';
 import { own } from './views.ts';
 
@@ -23,7 +22,7 @@ async function deliver(c: ChatContext, line: OutboxRow): Promise<void> {
   const { db, writer } = c;
   const isMine = await writer.runShared(() => {
     if (!claimLine(db, line.id)) return false;
-    if (isListed(c, line) && c.now() - line.createdAt < LIMITS.chatOutboxKeepMs) return true;
+    if (isListed(c, line.conversationId) && c.now() - line.createdAt < LIMITS.chatOutboxKeepMs) return true;
     endLine(db, line.id, 'failed');
     return false;
   });
@@ -39,13 +38,6 @@ async function deliver(c: ChatContext, line: OutboxRow): Promise<void> {
   const isOver = outcome.kind === 'rejected' || attempts >= LIMITS.chatOutboxAttempts;
   const waitMs = Math.max(RETRY_MS * 2 ** (attempts - 1), outcome.kind === 'retry' ? outcome.retryAfterMs ?? 0 : 0);
   await writer.runShared(() => { if (isOver) endLine(db, line.id, 'failed'); else postponeLine(db, line.id, c.now() + waitMs); });
-}
-
-/** Somebody who was taken off the lists hears nothing more. */
-function isListed({ db, bot }: ChatContext, { conversationId }: OutboxRow): boolean {
-  const current = getBot(db, bot.id);
-  const conversation = getConversation(db, conversationId);
-  return current !== null && conversation !== null && current.userIds.includes(conversation.userId) && current.chatIds.includes(conversation.chatId);
 }
 
 async function send(c: ChatContext, { id, createdAt, chatId, chatType, text }: OutboxRow): Promise<SendOutcome> {

@@ -15,9 +15,13 @@ import type { ChatCheckpoint, ChatContext } from '../../src/chat/context.ts';
 import type { ChatMessage, SendOutcome } from '../../src/chat/transport.ts';
 import { getBot } from '../../src/storage/chat-bots.ts';
 import { Writer } from '../../src/storage/writer.ts';
+import { recoverBot } from '../../src/app/chat-recovery.ts';
 import { carryOutConfirmed } from '../../src/app/confirmed.ts';
 import { codeIn, dealWith, isCancel, takeCancel, takeCode } from '../../src/chat/conversation.ts';
 import type { Payload } from '../../src/chat/inbound.ts';
+import { Lanes } from '../../src/chat/lanes.ts';
+import { deliverLines } from '../../src/chat/outbox.ts';
+import { Slots } from '../../src/chat/slots.ts';
 import type { ChatFile } from '../../src/chat/transport.ts';
 import { CODE_LINE } from '../../src/domain/contracts/chat-names.ts';
 import { insertInbox, waitingMessages } from '../../src/storage/chat-inbox.ts';
@@ -133,4 +137,36 @@ export function talk(f: Parameters<typeof chatContext>[0] & Parameters<typeof ap
   /** Of the newest preview. */
   const code = (): string => CODE_LINE.exec(said.at(-1)?.text ?? '')?.[1] ?? assert.fail(`no code in: ${said.at(-1)?.text}`);
   return { ...chat, send, code, confirm: () => send(code()) };
+}
+
+/** The workers of a bot, one after the other, each with the settings of its time. What waits is dealt with by the real lanes. */
+export function workers(f: Parameters<typeof chatContext>[0] & { rows: (sql: string) => string[] }, options: NonNullable<Parameters<typeof chatContext>[1]> & { conversation: number }) {
+  const said: string[] = [];
+  const loaded: string[] = [];
+  /** Runs while a file is on its way. */
+  const during = { load: () => {} };
+  const now = () => f.clock.now().getTime();
+  const put = (typed: string | null, files: ChatFile[] = []): number => {
+    key += 1;
+    return insertInbox(f.db, { botId: 'bot', key: `w${key}`, conversationId: options.conversation, sentAt: now(), payload: { typed, quoted: null, files, leftOut: null } satisfies Payload }, now());
+  };
+  const start = () => {
+    immediate(f.db, () => { recoverBot(f.db, 'bot', now()); });
+    const { context, state, stop } = chatContext(f, options);
+    const { say } = context.speaker;
+    context.speaker.say = async (chat, message, ...rest) => { const outcome = await say(chat, message, ...rest); if (outcome.kind === 'sent') said.push(shown(message)); return outcome; };
+    const { load } = context;
+    context.load = (file, ...rest) => { loaded.push(file.id); during.load(); return load(file, ...rest); };
+    const tasks = new Set<Promise<void>>();
+    const failures: unknown[] = [];
+    const lanes = new Lanes(context, {
+      slots: new Slots(4), turnMs: 180_000, confirming: async (decide) => { await decide(); }, track: (task) => { const kept = task.finally(() => { tasks.delete(kept); }); tasks.add(kept); },
+      fail: (error) => { failures.push(error); stop.abort(); }, log: (event, code) => { failures.push(`${event} ${code}`); },
+    });
+    lanes.look();
+    /** Until nothing runs, with every line that waits. */
+    const end = async () => { while (tasks.size > 0) await Promise.all(tasks); if (!stop.signal.aborted) await deliverLines(context); };
+    return { state, stop, failures, end };
+  };
+  return { said, loaded, during, put, start, inbox: () => f.rows('SELECT state FROM chat_inbox ORDER BY id') };
 }

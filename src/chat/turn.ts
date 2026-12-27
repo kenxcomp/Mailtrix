@@ -14,9 +14,11 @@ import { helpText } from './commands.ts';
 import type { ChatContext, Turn } from './context.ts';
 import { stepPrompt, type Taken } from './history.ts';
 import { filterReply } from './output-filter.ts';
+import { BotChanged } from './inbound.ts';
 import { say } from './say.ts';
+import { assertCurrent, modelOf } from './standing.ts';
 import { takeStep } from './steps.ts';
-import { accountLines, code, own, type Told } from './views.ts';
+import { accountLines, code, own, sentence, type Told } from './views.ts';
 
 /** Answers without the agreed form that are asked again. */
 const INVALID_MAX = 2;
@@ -27,7 +29,7 @@ const plain = (metadata: string): Told => ({ metadata, full: null });
 /** One message to a model, step by step (plan 4B, section 6.6). `first`: what the program knows already, such as files that came with it. */
 export async function runTurn(c: ChatContext, t: Turn, { earlier, message, first }: { earlier: readonly Entry[]; message: string | null; first: readonly Taken[] }): Promise<void> {
   const owner = required(getAccount(c.db, t.accountId), 'account');
-  const runner = c.ports.runnerFor(t.accountId);
+  const runner = modelOf(c, t.accountId);
   const taken: Taken[] = [];
   /** Whether a body or summary was in any question of this turn. */
   let usedMail = false;
@@ -64,7 +66,7 @@ export async function runTurn(c: ChatContext, t: Turn, { earlier, message, first
       await say(c, t, [...(about.length > 0 ? [code(about)] : []), own(text)]);
       return;
     }
-    const told = await take(c, t, step);
+    const told = await take(c, { ...t, usedMail }, step);
     if (told === null) return;
     taken.push({ step: JSON.stringify(step), told });
   }
@@ -74,9 +76,11 @@ export async function runTurn(c: ChatContext, t: Turn, { earlier, message, first
 /** Null when the turn is over. An error goes back to the model, which can do something else about it. */
 async function take(c: ChatContext, t: Turn, step: Exclude<ChatStep, { step: 'reply' }>): Promise<Told | null> {
   const failed = (error: unknown): string => {
-    if (!(error instanceof MailtrixError) || t.signal.aborted || c.stop.aborted) throw error;
+    if (!(error instanceof MailtrixError) || error instanceof BotChanged || t.signal.aborted || c.stop.aborted) throw error;
     return error.safeMessage;
   };
+  // While the model answered, the user may have been taken off the lists.
+  assertCurrent(c);
   if (step.step === 'propose' || step.step === 'edit_instructions') {
     let text: string | null;
     try {
@@ -101,8 +105,9 @@ async function take(c: ChatContext, t: Turn, step: Exclude<ChatStep, { step: 're
   }
 }
 
-/** Text of the program and of a model, for the next question. `isLast`: the message is dealt with. */
+/** Text of the program and of a model, for the next question. `isLast`: the message is dealt with, unless the next worker has to do it again. */
 const remember = (c: ChatContext, t: Turn, entry: Parameters<typeof addEntry>[2], isLast = false): Promise<void> => c.writer.runShared(() => {
+  assertCurrent(c);
   addEntry(c.db, t, entry, c.now());
   if (isLast) finishMessage(c.db, t.inboxId);
 });
@@ -111,4 +116,3 @@ function noAnswer(reason: Parameters<typeof unanswered>[0]): string {
   // Without a model, or where nothing may go to it, everything still works with commands.
   return reason === null || reason === 'egress_denied' ? `${CHAT_TEXT.noModel}\n\n${helpText()}` : `${sentence(unanswered(reason).safeMessage)} The commands work without a model: /help`;
 }
-export const sentence = (text: string): string => `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? '' : '.'}`;

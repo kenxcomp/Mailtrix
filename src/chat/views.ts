@@ -38,6 +38,8 @@ export const code = (lines: readonly string[]): Block => ({ kind: 'code', text: 
 /** The user's own words, in which nothing can be pressed. */
 export const own = (text: string): Block => ({ kind: 'text', text, spans: activeSpans(text) });
 const both = (text: string): Told => ({ metadata: text, full: null });
+/** An error of the program as something to say. */
+export const sentence = (text: string): string => `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? '' : '.'}`;
 /** Of one field, as data for a model. */
 const data = (value: string): string => wrapTruncated(value, LIMITS.outSubject).text;
 
@@ -123,17 +125,33 @@ export const currentDraft = (db: DatabaseSync, t: Turn): StoredDraft | null => {
   return draft?.state === 'discarded' ? null : draft;
 };
 
+const WITHHELD = 'this draft can repeat the text of mail, which this bot does not show, so finish it at the terminal (mailtrix draft list) or begin a new one with /new or /reply';
+/** Written while bodies of mail were allowed, and now the bot is at the lower level: nothing of it is available here (plan 4B, section 6.6). */
+export const isWithheld = (c: ChatContext, t: Turn): boolean => !isFull(c) && currentDraft(c.db, t) !== null && conversationOf(c.db, t).draftHasMail;
+/** The draft for a change or for sending. */
+export function usableDraft(c: ChatContext, t: Turn): StoredDraft | null {
+  if (isWithheld(c, t)) throw new MailtrixError('conflict', WITHHELD);
+  return currentDraft(c.db, t);
+}
+
 const KINDS = { new: 'new message', reply: 'reply', reply_all: 'reply to everybody', forward: 'forward' } as const;
 export const fileLine = ({ filename, mime_type, size }: Pick<AttachedFile, 'filename' | 'mime_type' | 'size'>): string[] => [quotedLine(filename), `  ${mime_type}, ${count(size, 'byte')}`];
 export const fileWarnings = (files: readonly AttachedFile[]): string[] => attachmentWarnings(files).flatMap(({ code: name, values }) => [`! ${name}`, ...values.map(quotedLine)]);
 
-/** Never the text of the original: only that it stands below. */
+/** Never the text of the original: only that it stands below. A draft that can repeat a body is told as one. */
 export function showDraft(c: ChatContext, t: Turn): View {
   const draft = currentDraft(c.db, t);
+  if (isWithheld(c, t)) return { shown: [own(sentence(WITHHELD))], told: both(sentence(WITHHELD)) };
   if (!draft) return { shown: [own('There is no draft in this chat. Begin with /new, /reply or /forward.')], told: both('There is no draft.') };
+  const { draftHasMail } = conversationOf(c.db, t);
   const { kind, to, cc, subject, bodyFormat, attachments, attachmentsState, text } = draft;
   const waiting = attachmentsState === 'wanted' ? ['The attachments of the original are being fetched.'] : attachmentsState === 'failed' ? ['The attachments of the original could not be fetched. Try /attach original'] : [];
   const original = hasOriginal(draft) ? [kind === 'forward' ? 'The original stands below the text.' : 'A quote of the original stands below the text.'] : [];
+  const told = [
+    `Current draft: ${KINDS[kind]}`, ...to.map((address) => `To: ${data(address)}`), ...cc.map((address) => `Cc: ${data(address)}`), `Subject: ${data(subject)}`, `Format: ${bodyFormat}`,
+    ...attachments.map(({ filename, mime_type, size }, index) => `File ${index + 1}: ${data(filename)} ${escapeMarkup(mime_type)}, ${count(size, 'byte')}`), ...waiting, ...original,
+    text.trim() === '' ? 'It has no text yet.' : `<draft_text>\n${escapeMarkup(text)}\n</draft_text>`,
+  ].join('\n');
   return {
     shown: [
       code([...accountLines(c, t), `Draft: ${KINDS[kind]}`, ...to.map((address) => quotedLine(`To: ${address}`)), ...cc.map((address) => quotedLine(`Cc: ${address}`)), 'Subject:', quotedLine(subject), `Format: ${bodyFormat}`,
@@ -141,11 +159,7 @@ export function showDraft(c: ChatContext, t: Turn): View {
         ...(text.trim() === '' ? [kind === 'forward' ? 'No text of your own.' : 'No text yet. Write it with /body'] : [])]),
       ...(text.trim() === '' ? [] : [own(text)]),
     ],
-    told: both([
-      `Current draft: ${KINDS[kind]}`, ...to.map((address) => `To: ${data(address)}`), ...cc.map((address) => `Cc: ${data(address)}`), `Subject: ${data(subject)}`, `Format: ${bodyFormat}`,
-      ...attachments.map(({ filename, mime_type, size }, index) => `File ${index + 1}: ${data(filename)} ${escapeMarkup(mime_type)}, ${count(size, 'byte')}`), ...waiting, ...original,
-      text.trim() === '' ? 'It has no text yet.' : `<draft_text>\n${escapeMarkup(text)}\n</draft_text>`,
-    ].join('\n')),
+    told: draftHasMail ? { metadata: 'There is a draft. It can repeat the text of mail, so nothing of it is given here.', full: told } : both(told),
   };
 }
 

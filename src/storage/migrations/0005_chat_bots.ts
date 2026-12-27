@@ -185,6 +185,8 @@ CREATE TABLE chat_conversations (
   chat_type TEXT NOT NULL CHECK (chat_type IN ('private','group')),
   -- The one that is worked on. Null after its removal.
   account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL, draft_id TEXT REFERENCES drafts(id) ON DELETE SET NULL,
+  -- Something in the current draft may repeat a body or summary of a mail.
+  draft_has_mail INTEGER NOT NULL DEFAULT 0 CHECK (draft_has_mail IN (0,1)),
   -- {"next": the number of the next handle, "messages": {"m1": message id, ...}}
   handles_json TEXT NOT NULL DEFAULT '{"next":1,"messages":{}}' CHECK (json_type(handles_json) = 'object'), created_at INTEGER NOT NULL,
   UNIQUE (bot_id, chat_id, user_id)

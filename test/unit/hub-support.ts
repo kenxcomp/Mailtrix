@@ -79,7 +79,9 @@ export const egressState = (more: Partial<EgressState> = {}): EgressState => ({ 
 /** The model of a test: it sees the prompt as it would be sent and gives the text of the answer, or none. */
 export type FakeModel = (asked: { accountId: string; system: string; user: string }) => string | null | Promise<string | null>;
 export async function askFake<T>(question: Question<T>, accountId: string, model: FakeModel, content: 'full' | 'metadata' = 'full'): Promise<RunResult<T>> {
-  const request = question.prompt(content, egressState())!;
+  const request = question.prompt(content, egressState());
+  // As the real runner: nothing leaves.
+  if (request === null) return { answer: null, reason: 'egress_denied' };
   const text = await model({ accountId, ...request });
   return text === null ? { answer: null, reason: 'llm_unavailable' } : { answer: question.parse(text, (said) => said, egressState()), profileId: 'm' };
 }

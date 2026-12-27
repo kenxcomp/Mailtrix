@@ -25,8 +25,9 @@ import { readSource } from '../storage/source-messages.ts';
 import { readTransaction } from '../storage/transaction.ts';
 import { endOpen } from './confirm.ts';
 import type { ChatContext, Turn } from './context.ts';
+import { modelOf } from './standing.ts';
 import { messageOf } from './targets.ts';
-import { conversationOf, currentDraft } from './views.ts';
+import { conversationOf, usableDraft } from './views.ts';
 
 /** The draft of a conversation (plan 4B, section 6.11). It does nothing until it is sent, so no code is needed for it. */
 export interface DraftWish { kind: DraftKind; mail?: string; to?: string[]; cc?: string[]; subject?: string; intent?: string; format?: BodyFormat }
@@ -59,29 +60,39 @@ export async function startDraft(c: ChatContext, t: Turn, wish: DraftWish): Prom
   if ('refused' in made) throw made.refused;
   const { value: draft, source } = made;
   const owner = ownerOf(db, t);
-  const text = draft.intent === null ? {} : await writeOut(c.ports.runnerFor(t.accountId), owner, draft.messageId, { kind, author: 'chat', intent: draft.intent, source, bodyFormat: format }, t.signal, c.bot.content);
+  const out = draft.intent === null ? null : await writeOut(modelOf(c, t.accountId), owner, draft.messageId, { kind, author: 'chat', intent: draft.intent, source, bodyFormat: format }, t.signal, c.bot.content);
   await c.writer.run(owner, () => {
     conversationOf(db, t);
-    insertDraft(db, { ...draft, state: 'ready', ...text, typed: typedAmong(typedAddresses(db, t), draft) }, c.now());
-    setConversationDraft(db, t.conversationId, draft.id);
+    const now = c.now();
+    insertDraft(db, { ...draft, state: 'ready', ...out?.written, typed: typedAmong(typedAddresses(db, t), draft) }, now);
+    setConversationDraft(db, t.conversationId, { id: draft.id, hasMail: Boolean(out?.usedMail || t.usedMail) });
+    // The code of the draft before this one would send what nobody sees here any more.
+    endSending(c, t, now);
     finishMessage(db, t.inboxId);
   });
   if (draft.attachmentsState === 'wanted') c.ports.onWork();
 }
 
-/** Every change makes a waiting code useless at once, in the transaction of the change. Also ends the message: after a crash nothing is done twice. */
-async function changeDraft(c: ChatContext, t: Turn, change: (draft: StoredDraft, now: number) => void): Promise<void> {
+/** Ends what waits for a code to send a draft. A code for something else stays. */
+function endSending(c: ChatContext, t: Turn, now: number): void {
+  if ((openConfirmation(c.db, t.conversationId)?.draftId ?? null) !== null) endOpen(c, t.conversationId, 'changed', now);
+}
+
+/** Every change makes a waiting code useless at once, in the transaction of the change. Also ends the message: after a crash nothing is done twice. `usedMail`: a text for it was written from a body. */
+async function changeDraft(c: ChatContext, t: Turn, change: (draft: StoredDraft, now: number) => void, usedMail = false): Promise<void> {
   const { db } = c;
   await c.writer.run(ownerOf(db, t), () => {
-    const draft = openDraft(db, t);
+    const draft = openDraft(c, t);
     const now = c.now();
     change(draft, now);
-    if (openConfirmation(db, t.conversationId)?.draftId === draft.id) endOpen(c, t.conversationId, 'changed', now);
+    // Only a new draft is free of it again.
+    if (usedMail || t.usedMail) setConversationDraft(db, t.conversationId, { id: draft.id, hasMail: true });
+    endSending(c, t, now);
     finishMessage(db, t.inboxId);
   });
 }
-function openDraft(db: DatabaseSync, t: Turn): StoredDraft {
-  const draft = currentDraft(db, t);
+function openDraft(c: ChatContext, t: Turn): StoredDraft {
+  const draft = usableDraft(c, t);
   if (!draft) throw new MailtrixError('not_found', 'there is no draft in this chat; begin with /new, /reply or /forward');
   assertReady(draft);
   return draft;
@@ -91,22 +102,23 @@ export interface Revision { wish?: string; body?: string; subject?: string; to?:
 /** Text, subject, recipients or format. `wish` says how a model has to change the text, `body` is the text as the user typed it. */
 export async function reviseDraft(c: ChatContext, t: Turn, revision: Revision): Promise<void> {
   const { db } = c;
-  const seen = readTransaction(db, () => openDraft(db, t));
+  const seen = readTransaction(db, () => ({ ...openDraft(c, t), hasMail: conversationOf(db, t).draftHasMail }));
   const next = { ...seen, bodyFormat: revision.format ?? seen.bodyFormat };
-  const text = revision.wish === undefined ? null : await textFor(c, t, next, revision.wish);
+  const { text, usedMail } = revision.wish === undefined ? { text: null, usedMail: false } : await textFor(c, t, next, revision.wish);
   await changeDraft(c, t, (draft, now) => {
     if (text !== null && (draft.id !== seen.id || draft.revision !== seen.revision)) throw new MailtrixError('conflict', 'the draft was changed while the model wrote');
     editDraft(db, 'chat', draft, editOf(db, t, draft, revision, text), now);
-  });
+  }, usedMail);
 }
 
 /** A draft without a text takes the wish as notes for one. */
-async function textFor(c: ChatContext, t: Turn, draft: StoredDraft, wish: string): Promise<string> {
-  const runner = c.ports.runnerFor(t.accountId);
+async function textFor(c: ChatContext, t: Turn, draft: StoredDraft & { hasMail: boolean }, wish: string): Promise<{ text: string; usedMail: boolean }> {
+  const runner = modelOf(c, t.accountId);
   const owner = ownerOf(c.db, t);
-  if (draft.text.trim() !== '') return revisedText(runner, owner, draft, revisable(draft, wish), t.signal);
+  if (draft.text.trim() !== '') return { text: await revisedText(runner, owner, draft, revisable(draft, wish), t.signal), usedMail: false };
   const source = draft.messageId === null ? null : readSource(c.db, draft.messageId);
-  return (await writeOut(runner, owner, draft.messageId, { kind: draft.kind, author: 'chat', intent: wish, source, bodyFormat: draft.bodyFormat }, t.signal, c.bot.content)).text;
+  const { written: { text }, usedMail } = await writeOut(runner, owner, draft.messageId, { kind: draft.kind, author: 'chat', intent: wish, source, bodyFormat: draft.bodyFormat }, t.signal, c.bot.content);
+  return { text, usedMail };
 }
 
 function editOf(db: DatabaseSync, t: Turn, draft: StoredDraft, { body, subject, to, cc, format }: Revision, text: string | null): DraftEdit {

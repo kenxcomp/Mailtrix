@@ -34,12 +34,13 @@ export function createSpeaker({ kind, clock, send, audit }: SpeakerDeps): ChatCo
   }
 
   return {
-    say(chat, message, id, signal) {
+    say(chat, message, id, signal, isWanted = () => true) {
       let line = lines.get(chat.id);
       if (!line) lines.set(chat.id, line = { last: Promise.resolve(), recent: [] });
       const { recent } = line;
       const said = line.last.then(async () => {
         await turn(recent, chat.type, signal);
+        if (!isWanted()) return { kind: 'rejected', code: 'conflict' } as const;
         const outcome = await send(chat.id, message, id, signal).finally(() => { recent[recent.length - 1] = now(); });
         await audit(outcome);
         return outcome;
