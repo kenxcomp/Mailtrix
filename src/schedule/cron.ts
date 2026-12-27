@@ -7,6 +7,7 @@ const DAY_MS = 86_400_000;
 const MAX_CHARS = 200;
 const MACROS: Record<string, string> = { '@hourly': '0 * * * *', '@daily': '0 0 * * *', '@weekly': '0 0 * * 0', '@monthly': '0 0 1 * *' };
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const WEEKDAY = 'day of week';
 const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 
 /** A parsed expression. Only the functions below look into it. */
@@ -42,7 +43,7 @@ export function readCron(expression: string): Cron {
   const hours = valuesOf(hour, 'hour', 0, 23);
   return {
     expression: text, times: hours.flatMap((h) => minutes.map((m) => h * 60 + m)),
-    days: new Set(valuesOf(day, 'day of month', 1, 31)), months: new Set(valuesOf(month, 'month', 1, 12, MONTHS)), weekdays: new Set(valuesOf(weekday, 'day of week', 0, 7, WEEKDAYS).map((n) => n % 7)),
+    days: new Set(valuesOf(day, 'day of month', 1, 31)), months: new Set(valuesOf(month, 'month', 1, 12, MONTHS)), weekdays: new Set(valuesOf(weekday, WEEKDAY, 0, 7, WEEKDAYS).map((n) => n % 7)),
     // As in cron, also a step over all of them is no restriction.
     isEither: !day.startsWith('*') && !weekday.startsWith('*'),
   };
@@ -52,10 +53,8 @@ const invalid = (why: string) => new MailtrixError('invalid_input', `the cron ex
 
 function valuesOf(field: string, what: string, min: number, max: number, names: readonly string[] = []): number[] {
   const wrong = () => invalid(`the field for the ${what} is not a list of values, ranges and steps from ${min} to ${max}`);
-  const read = (text: string, isEnd = false): number => {
+  const read = (text: string): number => {
     const named = names.indexOf(text.toLowerCase());
-    // Sunday closes the week as well as it opens it.
-    if (named === 0 && isEnd && max === 7) return 7;
     const value = named >= 0 ? named + min : /^\d{1,2}$/.test(text) ? Number(text) : NaN;
     if (!(value >= min && value <= max)) throw wrong();
     return value;
@@ -65,11 +64,19 @@ function valuesOf(field: string, what: string, min: number, max: number, names: 
     const [range = '', step, ...rest] = part.split('/');
     const [from = '', to, ...more] = range.split('-');
     if (rest.length > 0 || more.length > 0 || (step !== undefined && (!/^[1-9]\d?$/.test(step) || (range !== '*' && to === undefined)))) throw wrong();
-    const [first, last] = range === '*' ? [min, max] : [read(from), to === undefined || to.toLowerCase() === from.toLowerCase() ? read(from) : read(to, true)];
+    const [first, last] = range === '*' ? [min, max] : what === WEEKDAY ? weekdaysOf(from, to ?? from, read) : [read(from), read(to ?? from)];
     if (first > last) throw wrong();
     for (let value = first; value <= last; value += Number(step ?? 1)) found.add(value);
   }
   return [...found].sort((a, b) => a - b);
+}
+
+/** Sunday closes the week as well as it opens it. A range from Sunday to Sunday is one day, unless it says `0-7`. */
+function weekdaysOf(from: string, to: string, read: (text: string) => number): [number, number] {
+  const [first, last] = [read(from), read(to)];
+  const isNamed = !/^\d+$/.test(from) || !/^\d+$/.test(to);
+  if (!isNamed || last % 7 !== 0) return [first, last];
+  return first % 7 === 0 ? [0, 0] : [first, 7];
 }
 
 /** Days are counted as in UTC since 1970, whatever the zone. */

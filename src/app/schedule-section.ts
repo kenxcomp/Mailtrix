@@ -29,7 +29,7 @@ export interface SectionWish {
 /** Makes the section of one account for a run or a preview. Stores nothing. `assertHeld` runs in the transaction that authorizes the question. */
 export async function composeSection(db: DatabaseSync, wish: SectionWish, ask: <T>(question: Question<T>) => Promise<RunResult<T>>, assertHeld: () => void): Promise<StoredSection> {
   const { definition: { kind, prompt }, accountId, zone, now, lastSync } = wish;
-  const { upto, items, mail, bodies, names } = readTransaction(db, () => {
+  const { upto, items, mail, raised, bodies, names } = readTransaction(db, () => {
     const newest = Math.max(highestMessageId(db, accountId), wish.coverage ?? 0);
     const selected = selectItems(candidates(db, wish, newest));
     return {
@@ -37,7 +37,7 @@ export async function composeSection(db: DatabaseSync, wish: SectionWish, ask: <
       names: listNames(db, accountId, selected.items.groups.flatMap(({ listId }) => (listId === undefined ? [] : [listId]))),
     };
   });
-  const content = { kind, items: lastSync === undefined ? items : { ...items, lastSync }, mail, listNames: names, zone };
+  const content = { kind, items: lastSync === undefined ? items : { ...items, lastSync }, mail, raised, listNames: names, zone };
   const common = { accountId, items: content.items, upto };
   if (isNothing(items)) return { ...common, engine: 'none', fallbackReason: null, noteworthy: false, text: '' };
   // Only counts, and what is dangerous. There is nothing to ask a model about.

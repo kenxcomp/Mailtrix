@@ -3,7 +3,7 @@ import { cutUnits, singleLine } from '../content/boundary.ts';
 import type { ChannelContent } from '../domain/contracts/enums.ts';
 import type { ScheduleKind } from '../domain/contracts/hub-names.ts';
 import { isNothing, type MailHead, type SectionItems } from '../schedule/items.ts';
-import { countLine, groupTitle, headLine, othersLine, syncLine } from '../schedule/section.ts';
+import { countLine, groupTitle, headLine, othersLine, raisedLines, syncLine } from '../schedule/section.ts';
 
 /** The report of one account, as far as it is stored. */
 export interface PartText {
@@ -27,11 +27,13 @@ export function partLines({ label, text, items, heads, listNames }: PartText, ki
   const title = singleLine(label, Infinity).trimEnd();
   const about = isNothing(items) ? 'nothing new' : countLine(kind, items);
   if (content === 'full') return [`${title}:`, ...(text !== '' ? text.split('\n') : isNothing(items) ? ['Nothing new.'] : [`Nothing noteworthy: ${about}.`]).map(safeLine)].filter((line) => line !== '');
+  const named = new Set(items.groups.flatMap(({ ids }) => ids));
+  const raised = items.byRule.ids.flatMap((id) => { const head = heads.get(id); return head && !named.has(id) ? [head] : []; });
   return [
     `${title}: ${about}`,
     ...(content === 'minimal' ? [] : [...items.groups.flatMap((group) => [
       ...(group.kind === 'mail' ? [] : [safeLine(groupTitle(group, listNames))]), ...group.ids.flatMap((id) => { const head = heads.get(id); return head ? [`- ${safeLine(headLine(head))}`] : []; }),
-    ]), ...othersLine(items)]),
+    ]), ...othersLine(items), ...raisedLines(raised, items).map(safeLine)]),
     ...(items.lastSync === undefined ? [] : [syncLine(items.lastSync, zone)]),
   ];
 }

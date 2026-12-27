@@ -24,8 +24,6 @@ export interface OwnDraft {
   /** As Graph gave it back right after it was made. */
   made: DraftMessage;
   files: { id: string; name: string }[];
-  /** The file whose request had no clear answer. It may be there or not. */
-  uncertain: string | null;
 }
 
 /** Somebody has changed, sent or removed the draft. It is not the writer's any more. */
@@ -33,9 +31,10 @@ export class DraftChanged extends MailtrixError { constructor() { super('conflic
 
 /**
  * Throws unless the draft in the mailbox is what the writer has put there: sender, recipients of each field and subject as
- * approved, the body as Exchange has rewritten it at the start, and exactly the files that were added.
+ * approved, the body as Exchange has rewritten it at the start, and exactly the files whose ids the writer got as answers.
+ * A file that was added by a request without a clear answer counts as somebody else's: nothing tells the two apart.
  */
-export async function assertUnchanged(read: ApiClient, { made, files, uncertain }: OwnDraft, approved: OutgoingMessage): Promise<void> {
+export async function assertUnchanged(read: ApiClient, { made, files }: OwnDraft, approved: OutgoingMessage): Promise<void> {
   const url = `${API}/messages/${encodeURIComponent(made.id)}`;
   try {
     const [now, there] = await Promise.all([read.json(`${url}?$select=${FIELDS}`, draftMessage).then(({ data }) => data), filesOf(read, url, made.id)]);
@@ -43,8 +42,7 @@ export async function assertUnchanged(read: ApiClient, { made, files, uncertain 
       && address(now.from) === approved.from.toLowerCase() && address(now.sender) === address(made.sender)
       && same(addresses(now.toRecipients), approved.parts.to) && same(addresses(now.ccRecipients), approved.parts.cc) && addresses(now.bccRecipients).length === 0
       && now.body.contentType === made.body.contentType && now.body.content === made.body.content;
-    const added = there.filter((file) => !files.some((own) => own.id === file.id && own.name === file.name));
-    const areFilesSame = there.length - added.length === files.length && (added.length === 0 || (added.length === 1 && uncertain !== null && added[0]!.name === uncertain));
+    const areFilesSame = there.length === files.length && files.every((own) => there.some(({ id, name }) => id === own.id && name === own.name));
     if (!isMessageSame || !areFilesSame) throw new DraftChanged();
   } catch (error) {
     throw isRefused(error, 404) ? new DraftChanged() : error;
@@ -65,4 +63,7 @@ async function filesOf(read: ApiClient, url: string, messageId: string): Promise
 
 const address = (one: z.infer<typeof person>) => one?.emailAddress?.address?.toLowerCase() ?? '';
 const addresses = (list: z.infer<typeof people>) => (list ?? []).map(address);
-const same = (found: readonly string[], approved: readonly string[]) => found.toSorted().join('\n') === approved.map((one) => one.toLowerCase()).toSorted().join('\n');
+function same(found: readonly string[], approved: readonly string[]): boolean {
+  const wanted = approved.map((one) => one.toLowerCase()).sort();
+  return found.length === wanted.length && found.toSorted().every((one, index) => one === wanted[index]);
+}

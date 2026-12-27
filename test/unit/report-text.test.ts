@@ -8,7 +8,7 @@ import { formatReport } from '../../src/notify/report.ts';
 import { safeLine, shareRoom, type PartText } from '../../src/notify/report-text.ts';
 import type { MailHead, SectionItems } from '../../src/schedule/items.ts';
 
-const items = (more: Partial<SectionItems> = {}): SectionItems => ({ total: 2, groups: [{ kind: 'mail', total: 2, ids: [1, 2] }], others: {}, byRule: [], dangerous: { total: 0, ids: [] }, ...more });
+const items = (more: Partial<SectionItems> = {}): SectionItems => ({ total: 2, groups: [{ kind: 'mail', total: 2, ids: [1, 2] }], others: {}, byRule: { total: 0, ids: [] }, dangerous: { total: 0, ids: [] }, ...more });
 const head = (subject: string, more: Partial<MailHead> = {}): MailHead => ({ subject, fromName: 'Bob', fromAddress: 'bob@corp.test', security: { level: 'none', codes: [], verifiedAuthentication: [] }, ...more });
 const part = (more: Partial<PartText> = {}): PartText => ({ label: 'Work', text: 'Model words.\n- a line', items: items(), heads: new Map([[1, head('Invoice')], [2, head('Lunch')]]), listNames: new Map(), ...more });
 const report = (parts: PartText[], content: ChannelContent, { channel = 'webhook', kind = 'briefing', title = 'Morning' }: { channel?: ChannelKind; kind?: ScheduleKind; title?: string } = {}) =>
@@ -20,6 +20,8 @@ test('each channel gets only the text that it may show', () => {
   assert.equal(report([part()], 'full').body, 'Work:\nModel words.\n- a line');
   const lists = part({ items: items({ groups: [{ kind: 'list', listId: 3, section: 'News', total: 2, ids: [1, 2] }], dangerous: { total: 1, ids: [9] } }), listNames: new Map([[3, 'Weekly']]), heads: new Map([[2, head('Kept')]]) });
   assert.equal(report([lists], 'metadata', { kind: 'digest' }).body, 'Work: 2 mails from 1 mailing list, 1 dangerous\nNews / Weekly: 2 mails\n- Kept — Bob');
+  const raised = part({ items: items({ total: 60, others: { work: 1 }, byRule: { total: 3, ids: [2, 8, 9] } }), heads: new Map([[1, head('Invoice')], [2, head('Lunch')], [8, head('Fire http://x.test')]]) });
+  assert.equal(report([raised], 'metadata').body, 'Work: 60 mails\n- Invoice — Bob\n- Lunch — Bob\nOther mail: work 1\nImportant by your rules:\n- Fire [link] — Bob', 'what the list does not name');
   const others = part({ text: 'Other mail: work 2, personal 1', items: items({ total: 0, groups: [], others: { work: 2, personal: 1 } }) });
   assert.deepEqual((['minimal', 'metadata', 'full'] as const).map((content) => report([others], content, { kind: 'digest' }).body), [
     'Work: 0 mails from 0 mailing lists, 3 other mails', 'Work: 0 mails from 0 mailing lists, 3 other mails\nOther mail: work 2, personal 1', 'Work:\nOther mail: work 2, personal 1',

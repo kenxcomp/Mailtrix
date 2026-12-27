@@ -32,7 +32,8 @@ export interface SectionItems {
   total: number; groups: ItemGroup[];
   /** Only `digest`: counts of the mail that is from no mailing list. */
   others: Partial<Record<Category, number>>;
-  byRule: number[];
+  /** Mail that a rule of the user raises, wherever it is in the window. `ids` holds the first of it, also mail that no group names. */
+  byRule: { total: number; ids: number[] };
   /** Mail of security level `high`, also beyond the limit. */
   dangerous: { total: number; ids: number[] };
   /** Set if the account could not be synced for this run: when it last was, or null if never. */
@@ -53,20 +54,24 @@ export function bySeverity(a: ReportMail, b: ReportMail): number {
 /** Whether there is nothing to report. A digest also counts mail that is from no mailing list. */
 export const isNothing = ({ total, others }: SectionItems): boolean => total === 0 && Object.keys(others).length === 0;
 
-/** Takes the first `LIMITS.sectionItemsMax` mails, those that a rule of the user raises before all others, and counts the rest. A mail in two groups is one item. */
-export function selectItems(candidates: Candidates): { items: SectionItems; mail: ReportMail[] } {
+/** Takes the first `LIMITS.sectionItemsMax` mails and counts the rest. A mail in two groups is one item. `raised` is the mail of `items.byRule.ids`. */
+export function selectItems(candidates: Candidates): { items: SectionItems; mail: ReportMail[]; raised: ReportMail[] } {
   const groups = groupsOf(candidates);
   const all = new Map(groups.flatMap(({ mail }) => mail.map((one) => [one.id, one] as const)));
-  const chosen = new Set([...all.values()].sort((a, b) => Number(b.byRule) - Number(a.byRule)).slice(0, LIMITS.sectionItemsMax).map(({ id }) => id));
-  const mail = [...all.values()].filter(({ id }) => chosen.has(id));
+  const mail = [...all.values()].slice(0, LIMITS.sectionItemsMax);
+  const chosen = new Set(mail.map(({ id }) => id));
   const others = candidates.kind === 'digest' ? candidates.others : [];
-  const dangerous = [...all.values(), ...others].filter(({ security }) => security.level === 'high');
+  // Hard facts are about the whole window, not only about what the list names.
+  const window = [...all.values(), ...others];
+  const dangerous = window.filter(({ security }) => security.level === 'high');
+  const byRule = window.filter((one) => one.byRule).sort(bySeverity);
+  const raised = byRule.slice(0, LIMITS.sectionItemsMax);
   return {
-    mail,
+    mail, raised,
     items: {
       total: all.size, groups: groups.map(({ mail: own, ...group }) => ({ ...group, total: own.length, ids: own.flatMap(({ id }) => (chosen.has(id) ? [id] : [])) })),
       others: Object.fromEntries([...Map.groupBy(others, ({ category }) => category)].map(([category, found]) => [category, found.length])),
-      byRule: mail.filter(({ byRule }) => byRule).map(({ id }) => id),
+      byRule: { total: byRule.length, ids: raised.map(({ id }) => id) },
       dangerous: { total: dangerous.length, ids: dangerous.slice(0, LIMITS.sectionItemsMax).map(({ id }) => id) },
     },
   };

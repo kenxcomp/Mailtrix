@@ -113,6 +113,10 @@ test('a draft that somebody has changed is neither sent nor deleted', async (t) 
   // Already the answer to the first request had them like that.
   api.host.after = () => undefined;
   assert.equal(await run((w, d) => w.send({ ...small, parts: { ...small.parts, to: ['c@x.test'], cc: ['b@x.test'] } }, d)), 'conflict', 'approved in other fields');
+  // An entry without an address is one more than was approved.
+  api.host.after = ({ url, method }) => { if (method === 'POST' && url.pathname.endsWith('/attachments')) api.edit(api.drafts.at(-1)!.id, (c) => { c.ccRecipients = [{ emailAddress: { name: 'x', address: '' } }]; }); return undefined; };
+  assert.equal(await run((w, d) => w.send({ ...small, parts: { ...small.parts, mime: Buffer.from(mime.toString().replace(/Cc: .*\r\n/, '')), cc: [] } }, d)), 'conflict', 'no address');
+  assert.equal(log.includes(SEND), false);
   assert.equal(api.sent.length, 0);
 });
 
@@ -147,11 +151,12 @@ test('a failure before the last request removes the draft, if it is as it was an
   assert.equal(await run((w, d) => w.saveDraft(small, d)), 'outcome_unknown', 'an incomplete draft is left');
   checks.release = () => {};
 
-  // The file arrived, only the answer is lost.
+  // The file arrived, only the answer is lost: the writer cannot know that the file is its own.
   api.host.intercept = (request) => { note(request); return undefined; };
   api.host.after = ({ method, url }) => (method === 'POST' && url.pathname.endsWith('/attachments') ? 'cut' : undefined);
   assert.equal(await run((w, d) => w.send(small, d)), 'network_error');
-  assert.equal(isLeft(), false);
+  assert.deepEqual([log.includes(DELETE), isLeft()], [false, true]);
+  assert.equal(await run((w, d) => w.saveDraft(small, d)), 'outcome_unknown', 'a draft that is left is not made twice');
   api.host.after = () => undefined;
 
   failAt(/\/send$/, { status: 429 });
@@ -161,15 +166,17 @@ test('a failure before the last request removes the draft, if it is as it was an
   assert.equal(await run((w, d) => w.send(small, d)), 'outcome_unknown');
   assert.deepEqual([log.at(-1), isLeft()], [SEND, true], 'it may have been sent');
 
-  // The refused file is not there, so one with its name is from the user.
-  api.host.intercept = (request) => {
-    note(request);
-    if (request.method !== 'POST' || !request.url.pathname.endsWith('/attachments')) return undefined;
-    api.messages.get(api.drafts.at(-1)!.id)!.content!.attachments.push({ id: 'theirs', name: 'file-0.bin', contentType: 'text/plain', bytes: Buffer.from('x'), way: 'inline' });
-    return { status: 400 };
-  };
-  assert.equal(await run((w, d) => w.send(small, d)), 'protocol_error');
-  assert.deepEqual([log.includes(DELETE), isLeft()], [false, true]);
+  // A file with the name of the failed one is from the user, whether the failure was certain or not.
+  for (const [mail, path, answer, code] of [[small, '/attachments', { status: 400 }, 'protocol_error'], [large, '/createUploadSession', 'drop', 'network_error'], [small, '/attachments', 'drop', 'network_error']] as const) {
+    api.host.intercept = (request) => {
+      note(request);
+      if (request.method !== 'POST' || !request.url.pathname.endsWith(path)) return undefined;
+      api.edit(api.drafts.at(-1)!.id, (c) => { c.attachments.push({ id: 'theirs', name: 'file-0.bin', contentType: 'text/plain', bytes: Buffer.from('x'), way: 'inline' }); });
+      return answer;
+    };
+    assert.equal(await run((w, d) => w.send(mail, d)), code);
+    assert.deepEqual([log.includes(DELETE), isLeft()], [false, true], path);
+  }
 
   let prepared = 0;
   failAt(/never/, 'drop');

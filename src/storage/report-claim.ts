@@ -53,7 +53,7 @@ export class ReportStorage {
         kind: 'claimed', id, runId, scheduleId: run.scheduleId, definition: run.definition, createdAt: new Date(Number(row['created_at'])), channel,
         generations: new Map(sections.map(({ accountId }) => [accountId, accounts.get(accountId)!.generation])),
         parts: sections.map((section) => ({
-          section, label: accounts.get(section.accountId)!.label, heads: mailHeads(this.#db, section.accountId, section.items.groups.flatMap(({ ids }) => ids)),
+          section, label: accounts.get(section.accountId)!.label, heads: mailHeads(this.#db, section.accountId, [...section.items.groups.flatMap(({ ids }) => ids), ...section.items.byRule.ids]),
           listNames: listNames(this.#db, section.accountId, section.items.groups.flatMap(({ listId }) => (listId === undefined ? [] : [listId]))),
         })),
       };

@@ -9,6 +9,8 @@ import { localText } from './local.ts';
 
 export interface SectionContent {
   kind: ScheduleKind; items: SectionItems; mail: readonly ReportMail[];
+  /** The mail of `items.byRule.ids`. */
+  raised: readonly ReportMail[];
   /** By `subscriptions.id`. */
   listNames: ReadonlyMap<number, string>;
   zone: string;
@@ -56,13 +58,14 @@ export const othersLine = ({ others }: SectionItems): string[] => {
 
 /** Without the answer of a model: counts and a list. */
 export function templateText(content: SectionContent): string {
-  const { kind, items, mail, listNames, zone } = content;
+  const { kind, items, mail, raised, listNames, zone } = content;
   const known = new Map(mail.map((one) => [one.id, one]));
   const groups = items.groups.flatMap((group) => [
     ...(kind === 'briefing' || kind === 'custom' ? [bySeverityLine(mail, group.total)] : [groupTitle(group, listNames)]),
     ...group.ids.map((id) => { const one = known.get(id)!; return `- ${localText(one.receivedAt, zone)} [${one.severity}] ${headLine(one)}`; }),
   ]);
-  return [...(kind === 'custom' ? ['No model carried out the prompt of this report. This is the mail it is about.'] : []), ...groups, ...othersLine(items), ...programLines(content)].join('\n');
+  return [...(kind === 'custom' ? ['No model carried out the prompt of this report. This is the mail it is about.'] : []), ...groups, ...othersLine(items),
+    ...raisedLines(raised.filter(({ id }) => !known.has(id)), items), ...programLines(content)].join('\n');
 }
 
 const bySeverityLine = (mail: readonly ReportMail[], total: number): string => {
@@ -72,16 +75,21 @@ const bySeverityLine = (mail: readonly ReportMail[], total: number): string => {
 
 /** The text of the model, and after it what is not left to a model. */
 export function answeredText(answer: string, content: SectionContent): string {
-  const { kind, items, mail, listNames } = content;
-  const byRule = mail.filter(({ id }) => items.byRule.includes(id));
+  const { kind, items, raised, listNames } = content;
   return [
-    ...(answer.trim() === '' ? [] : [answer.trim()]), ...(byRule.length === 0 ? [] : ['Important by your rules:', ...byRule.map((one) => `- ${headLine(one)}`)]),
+    ...(answer.trim() === '' ? [] : [answer.trim()]), ...raisedLines(raised, items),
     ...(kind === 'digest' ? [...items.groups.map((group) => groupTitle(group, listNames)), ...othersLine(items)] : []), ...programLines(content),
   ].join('\n');
 }
 
+/** What rules of the user raise, as far as it is not named elsewhere. `heads` are of `items.byRule.ids`. */
+export function raisedLines(heads: readonly MailHead[], { byRule }: SectionItems): string[] {
+  const more = byRule.total - byRule.ids.length;
+  return heads.length === 0 ? [] : ['Important by your rules:', ...heads.map((one) => `- ${headLine(one)}`), ...(more === 0 ? [] : [`- and ${mails(more)} more`])];
+}
+
 /** Whether the section matters whatever a model says. */
-export const hasHardFacts = ({ byRule, dangerous }: SectionItems): boolean => byRule.length > 0 || dangerous.total > 0;
+export const hasHardFacts = ({ byRule, dangerous }: SectionItems): boolean => byRule.total > 0 || dangerous.total > 0;
 
 /** Numbers, dangers and gaps. */
 function programLines({ kind, items, mail, zone }: SectionContent): string[] {
