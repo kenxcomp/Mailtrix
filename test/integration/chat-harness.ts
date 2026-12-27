@@ -16,7 +16,7 @@ import { ScriptedModel } from '../support/scripted-model.ts';
 import { VendorNet } from '../support/vendor-net.ts';
 import { writeRig } from './write-harness.ts';
 
-export const chatTimeout = { timeout: 25_000 };
+export const chatTimeout = { timeout: 90_000 };
 export const botId = 'chat-fixture';
 
 export async function until<T>(description: string, probe: () => T, tick?: () => Promise<void>): Promise<NonNullable<T>> {

@@ -1,4 +1,4 @@
-import { ACTIONS, count, exactLine, ORIGINS, quotedLine, time, WARNINGS } from '../approval/preview.ts';
+import { ACTIONS, count, exactLine, ORIGINS, quotedLine, time, unseenLines, WARNINGS } from '../approval/preview.ts';
 import type { RequestContent } from '../approval/content.ts';
 import type { SourceMessage } from '../compose/source.ts';
 import { CHAT_TEXT } from '../domain/contracts/chat-names.ts';
@@ -88,6 +88,7 @@ function messagePreview(account: AccountName, { action, content, recipients, sub
       `Format: ${content.body_format === 'markdown' ? 'Markdown, sent as HTML and as plain text' : 'plain text'}`,
       ...filesOf(content.attachments ?? [], marks), ...sentCopy(content), ...(warnings.length === 0 ? ['Warnings: none'] : warningLines(warnings)),
       `Text: ${count(content.text.split('\n').length, 'line')}, ${count([...content.text].length, 'character')}${rest === '' ? '' : action === 'forward' ? '. The original stands below it in fixed width.' : '. The quote stands below it in fixed width.'}`,
+      ...unseenLines(content.text),
     ]),
     ...bodyBlocks(own, rest),
   ];

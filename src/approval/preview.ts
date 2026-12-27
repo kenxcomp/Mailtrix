@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { SourceMessage } from '../compose/source.ts';
-import { revealedLine, sanitize, singleLine } from '../content/boundary.ts';
+import { revealedLine, sanitize, singleLine, unseenPlaces } from '../content/boundary.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
 import type { KenotexContent, MessageContent, Recipient, RemoteTarget, Warning } from '../domain/contracts/write-schemas.ts';
 import type { ApprovalAction, ApprovalState, RecipientOrigin, RequestActor, WarningCode } from '../domain/contracts/writes.ts';
@@ -14,6 +14,9 @@ const quoted = (text: string): string => sanitize(text).split('\n').map((line) =
 export const quotedLine = (text: string): string => `${QUOTE_MARK}${singleLine(text, Number.MAX_SAFE_INTEGER)}`;
 /** For every value that takes effect as it stands once the user confirms, in each preview: different ones never look the same. */
 export const exactLine = (text: string): string => `${QUOTE_MARK}${revealedLine(text)}`;
+
+/** The text of a message is shown as it is sent, so this names what nobody can see in it. */
+export function unseenLines(text: string): string[] { const places = unseenPlaces(text); return places === '' ? [] : [`Not visible in it (line:column): ${places}`]; }
 
 export const ACTIONS: Record<ApprovalAction, { what: string; undo: string }> = {
   send: { what: 'SEND a message', undo: 'This cannot be undone.' },
@@ -74,7 +77,7 @@ export function previewText(facts: PreviewFacts): string {
     `Account: ${account.id} (${account.address})`,
     ...effect.lines,
     ...(warnings.length === 0 ? ['Warnings: none'] : [`Warnings: ${warnings.length}`, ...warnings.flatMap(({ code, values }) => [`! ${WARNINGS[code]} (${code})`, ...values.map(quotedLine)])]),
-    ...(effect.text === null ? [] : [`${effect.textName}: ${count(effect.text.split('\n').length, 'line')}, ${count([...effect.text].length, 'character')}. It is shown in full above.`]),
+    ...(effect.text === null ? [] : [`${effect.textName}: ${count(effect.text.split('\n').length, 'line')}, ${count([...effect.text].length, 'character')}. It is shown in full above.`, ...unseenLines(effect.text)]),
     `Request: ${facts.id}`,
     `Hash: ${facts.payloadSha256}`,
   ].join('\n');

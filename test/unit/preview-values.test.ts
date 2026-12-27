@@ -3,6 +3,7 @@ import test from 'node:test';
 import { previewText } from '../../src/approval/preview.ts';
 import type { RequestContent } from '../../src/approval/content.ts';
 import { requestPreview, rulePreview, sectionPreview } from '../../src/chat/preview.ts';
+import { revealed, unseenPlaces } from '../../src/content/boundary.ts';
 import { shown } from './chat-support.ts';
 import { hubHome } from './hub-support.ts';
 
@@ -40,6 +41,28 @@ test('two values that are not the same never look the same where they are confir
   areDistinct((value) => shown(sectionPreview(account, { name: 'n', sender: null }, 'x', value)), 'section');
   areDistinct((value) => shown(rulePreview(account, 'rule_add', { id: null, name: value, match: { account_id: 'a' }, action: { archive: true } }, null)), 'name of a rule');
   areDistinct((value) => shown(rulePreview(account, 'rule_add', { id: null, name: 'r', match: { account_id: 'a' }, action: { move_to: value } }, null)), 'folder of a rule');
+});
+
+test('the text of a message stays as it is sent, and what nobody sees in it is named with its place', () => {
+  const texts = ['A B C', 'A\u2800B C', 'A B\u2800C', 'A\u00a0B C', 'A\tB C', 'A B\ufe0fC', 'A\n B', 'A \nB'];
+  const withText = (text: string) => { const request = mail({}); (request.content as { text: string }).text = text; return request; };
+  const chat = (text: string) => shown(requestPreview(account, [{ request: withText(text), source: null, warnings: [], body: { own: { text, spans: [] }, rest: '' } }]));
+  // As a person sees them: every blank is the same, and a selector is nothing.
+  const seen = (preview: string) => preview.replaceAll(/[\u2800\u00a0\t]/g, ' ').replaceAll('\ufe0f', '').replaceAll(/ +$/gm, '');
+  for (const render of [chat, (text: string) => atTerminal(withText(text))]) {
+    assert.equal(new Set(texts.map((text) => seen(render(text)))).size, texts.length);
+    assert.match(render('one\nA\u2800B'), /\nNot visible in it \(line:column\): U\+2800 at 2:2\n/);
+    assert.doesNotMatch(render('Plain text, \u2764\ufe0f and \u27e8x\u27e9.\nThe end'), /Not visible/);
+    assert.match(render('\u00a0'.repeat(20)), /U\+00A0 at 1:8 and 12 more\n/);
+  }
+  assert.ok(chat('A\u2800B').endsWith('A\u2800B'));
+});
+
+test('a text of many blanks takes no longer than another one', () => {
+  const started = performance.now();
+  for (const text of [`${' '.repeat(250_000)}x`, ' '.repeat(250_000), 'a \n'.repeat(80_000)]) { unseenPlaces(text); revealed(text); }
+  // The time grows with the length. With its square it would be minutes.
+  assert.ok(performance.now() - started < 20_000);
 });
 
 test('a rule is asked for as it is stored, and one that changed by a blank meanwhile is not enabled', async (t) => {

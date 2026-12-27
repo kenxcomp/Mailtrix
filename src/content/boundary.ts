@@ -25,15 +25,42 @@ export function sanitize(text: string): UntrustedText {
 }
 
 /**
- * What nobody would see in a text, or take for a plain space: every character without a sign of its own but a newline,
- * every other blank, a plain one at the end of a line, and the mark that shows them here.
+ * What nobody would see in a line, or take for a plain space: every character without a sign of its own, every other blank,
+ * and the mark that shows them here. A plain space counts only at the end of the line, which `hides` decides: a pattern that
+ * looks ahead for the end takes very long for many blanks.
  */
-const UNSEEN = /(?!\n)[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{DI}\u2028\u2029\u2800\u27e8]|[^\S\n ]| (?=[ \t]*$)/gmu;
-const byNumber = (char: string): string => `\u27e8U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}\u27e9`;
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{DI}\u2800\u27e8]|\s/gu;
+function hides(line: string): (char: string, at: number) => boolean {
+  let end = line.length;
+  while (line[end - 1] === ' ' || line[end - 1] === '\t') end -= 1;
+  return (char, at) => char !== ' ' || at >= end;
+}
+const numberOf = (char: string): string => `U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`;
+const byNumber = (char: string): string => `\u27e8${numberOf(char)}\u27e9`;
 /** Shows each of them by its number. Different texts stay different. */
-export const revealed = (text: string): UntrustedText => untrustedText(text.toWellFormed().replace(UNSEEN, byNumber));
+export const revealed = (text: string): UntrustedText => untrustedText(text.toWellFormed().split('\n').map((line) => {
+  const isHidden = hides(line);
+  return line.replace(UNSEEN, (char, at: number) => (isHidden(char, at) ? byNumber(char) : char));
+}).join('\n'));
 /** The same on one line. */
 export const revealedLine = (text: string): UntrustedText => untrustedText(revealed(text).replaceAll('\n', byNumber));
+
+/** Gives an emoji its colors. */
+const COLORED = /\p{Extended_Pictographic}\ufe0f$/u;
+/** For a text that has to be shown unchanged: which of these characters it has, and at which line and column. Empty if none. */
+export function unseenPlaces(text: string, max = 8): string {
+  const places: string[] = [];
+  let more = 0;
+  for (const [index, line] of text.toWellFormed().split('\n').entries()) {
+    const isHidden = hides(line);
+    for (const { index: at, 0: char } of line.matchAll(UNSEEN)) {
+      // Here the mark is a sign like any other.
+      if (char === '\u27e8' || !isHidden(char, at) || (char === '\ufe0f' && COLORED.test(line.slice(Math.max(0, at - 2), at + 1)))) continue;
+      if (places.length < max) places.push(`${numberOf(char)} at ${index + 1}:${[...line.slice(0, at)].length + 1}`); else more += 1;
+    }
+  }
+  return places.join(', ') + (more > 0 ? ` and ${more} more` : '');
+}
 
 /** Sanitizes, escapes and wraps. The only producer of WrappedText. */
 export function wrapUntrusted(text: string): WrappedText {
