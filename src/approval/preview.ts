@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { SourceMessage } from '../compose/source.ts';
-import { sanitize, singleLine } from '../content/boundary.ts';
+import { revealedLine, sanitize, singleLine, unseenPlaces } from '../content/boundary.ts';
 import { LIMITS } from '../domain/contracts/limits.ts';
 import type { KenotexContent, MessageContent, Recipient, RemoteTarget, Warning } from '../domain/contracts/write-schemas.ts';
 import type { ApprovalAction, ApprovalState, RecipientOrigin, RequestActor, WarningCode } from '../domain/contracts/writes.ts';
@@ -10,24 +10,31 @@ import type { RequestContent } from './content.ts';
 export const QUOTE_MARK = '│ ';
 /** Such text on lines of its own, without anything that a terminal would obey. */
 const quoted = (text: string): string => sanitize(text).split('\n').map((line) => `${QUOTE_MARK}${line}`).join('\n');
+/** For text to read, such as the subject of a mail that came in: cleaned, so different ones can look the same. */
 export const quotedLine = (text: string): string => `${QUOTE_MARK}${singleLine(text, Number.MAX_SAFE_INTEGER)}`;
+/** For every value that takes effect as it stands once the user confirms, in each preview: different ones never look the same. */
+export const exactLine = (text: string): string => `${QUOTE_MARK}${revealedLine(text)}`;
 
-const ACTIONS: Record<ApprovalAction, { what: string; undo: string }> = {
+/** The text of a message is shown as it is sent, so this names what nobody can see in it. */
+export function unseenLines(text: string): string[] { const places = unseenPlaces(text); return places === '' ? [] : [`Not visible in it (line:column): ${places}`]; }
+
+export const ACTIONS: Record<ApprovalAction, { what: string; undo: string }> = {
   send: { what: 'SEND a message', undo: 'This cannot be undone.' },
   forward: { what: 'FORWARD a message', undo: 'This cannot be undone.' },
   delete: { what: 'DELETE a message (move it to the trash)', undo: 'You can undo this in the mailbox while the message is in the trash.' },
   label: { what: 'LABEL a message', undo: 'You can undo this in the mailbox.' },
   archive: { what: 'ARCHIVE a message', undo: 'You can undo this in the mailbox.' },
   quarantine: { what: 'QUARANTINE a message (move it to Junk)', undo: 'You can undo this in the mailbox.' },
+  move: { what: 'MOVE a message to another folder', undo: 'You can undo this in the mailbox.' },
   kenotex_todo: { what: 'CREATE A TODO in Kenotex', undo: 'You can undo this in Kenotex.' },
   kenotex_event: { what: 'CREATE AN EVENT in Kenotex', undo: 'You can undo this in Kenotex.' },
 };
-const ERASE = { what: 'ERASE a message for good', undo: 'This cannot be undone.' };
-const ACTORS: Record<RequestActor, string> = { cli: 'you, on the command line', mcp: 'an agent, over MCP', daemon: 'Mailtrix, in the background' };
-const ORIGINS: Record<RecipientOrigin, string> = {
+export const ERASE = { what: 'ERASE a message for good', undo: 'This cannot be undone.' };
+const ACTORS: Record<RequestActor, string> = { cli: 'you, on the command line', mcp: 'an agent, over MCP', daemon: 'Mailtrix, in the background', chat: 'you, in a chat' };
+export const ORIGINS: Record<RecipientOrigin, string> = {
   sender: 'sender of the original', original: 'in To or Cc of the original', user: 'named by you', agent: 'named by an agent', rule: 'named by a rule',
 };
-const WARNINGS: Record<WarningCode, string> = {
+export const WARNINGS: Record<WarningCode, string> = {
   reply_to_mismatch: 'The original asks for answers to an address other than its sender:',
   reply_to_unknown: 'The original was stored by an earlier version. It is not known whether it asks for answers to another address.',
   address_skipped: 'Addresses of the original that Mailtrix cannot write to were left out. Number:',
@@ -70,7 +77,7 @@ export function previewText(facts: PreviewFacts): string {
     `Account: ${account.id} (${account.address})`,
     ...effect.lines,
     ...(warnings.length === 0 ? ['Warnings: none'] : [`Warnings: ${warnings.length}`, ...warnings.flatMap(({ code, values }) => [`! ${WARNINGS[code]} (${code})`, ...values.map(quotedLine)])]),
-    ...(effect.text === null ? [] : [`${effect.textName}: ${count(effect.text.split('\n').length, 'line')}, ${count([...effect.text].length, 'character')}. It is shown in full above.`]),
+    ...(effect.text === null ? [] : [`${effect.textName}: ${count(effect.text.split('\n').length, 'line')}, ${count([...effect.text].length, 'character')}. It is shown in full above.`, ...unseenLines(effect.text)]),
     `Request: ${facts.id}`,
     `Hash: ${facts.payloadSha256}`,
   ].join('\n');
@@ -79,8 +86,8 @@ export function previewText(facts: PreviewFacts): string {
 /** Shown above the place where the answer is typed. */
 export const CODE_QUESTION = `Type the first ${LIMITS.approvalCodeChars} characters of the hash to approve, anything else to stop: `;
 
-const time = (at: number): string => `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
-const count = (n: number, what: string): string => `${n} ${what}${n === 1 ? '' : 's'}`;
+export const time = (at: number): string => `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+export const count = (n: number, what: string): string => `${n} ${what}${n === 1 ? '' : 's'}`;
 
 function originalOf(source: SourceMessage, { action }: RequestContent): string[] {
   const { level, codes } = source.security;
@@ -97,10 +104,11 @@ function effectOf(request: RequestContent): Effect {
   switch (request.action) {
     case 'send': case 'forward': return messageEffect(request.content, request.subject ?? '', request.recipients);
     case 'kenotex_todo': case 'kenotex_event': return kenotexEffect(request.action, request.content);
-    case 'label': return moveEffect(request.content, ['Label to add:', quotedLine(request.content.label)]);
+    case 'label': return moveEffect(request.content, ['Label to add:', exactLine(request.content.label)]);
     case 'delete': return moveEffect(request.content, request.content.permanent ? ['Then it is erased for good, not moved to the trash.'] : goesTo(request.content.target, 'the trash'));
     case 'archive': return moveEffect(request.content, goesTo(request.content.target, 'the archive'));
     case 'quarantine': return moveEffect(request.content, goesTo(request.content.target, 'Junk'));
+    case 'move': return moveEffect(request.content, goesTo(request.content.target, 'the folder'));
   }
 }
 
@@ -109,7 +117,7 @@ function messageEffect(content: MessageContent, subject: string, recipients: rea
     lines: [
       `From: ${content.from}`, `Recipients: ${recipients.length}`,
       ...recipients.map(({ address, field, origin }) => `${QUOTE_MARK}${field === 'to' ? 'To' : 'Cc'}: ${address} (${ORIGINS[origin]})`),
-      'Subject:', quotedLine(subject), ...bodyOf(content), ...filesOf(content), ...sentCopy(content),
+      'Subject:', exactLine(subject), ...bodyOf(content), ...filesOf(content), ...sentCopy(content),
     ],
     text: content.text, textName: 'Text',
   };
@@ -125,27 +133,27 @@ function bodyOf({ body_format = 'plain', html = null }: MessageContent): string[
 
 function filesOf({ attachments = [] }: MessageContent): string[] {
   if (attachments.length === 0) return ['Attachments: none'];
-  return [`Attachments: ${attachments.length}`, ...attachments.flatMap(({ filename, mime_type, size, sha256 }) => [quotedLine(filename), `  ${mime_type}, ${count(size, 'byte')}, SHA-256 ${sha256}`])];
+  return [`Attachments: ${attachments.length}`, ...attachments.flatMap(({ filename, mime_type, size, sha256 }) => [exactLine(filename), `  ${mime_type}, ${count(size, 'byte')}, SHA-256 ${sha256}`])];
 }
 
 function sentCopy({ sent_copy, sent_folder }: MessageContent): string[] {
   if (sent_copy === 'provider') return [];
   if (sent_copy === 'server') return ['Copy in Sent: left to the mail server'];
-  return sent_folder === null ? ['Copy in Sent: none, because no Sent folder is known. Set one with "mailtrix account set-folder".'] : ['Copy in Sent goes to the folder:', quotedLine(sent_folder)];
+  return sent_folder === null ? ['Copy in Sent: none, because no Sent folder is known. Set one with "mailtrix account set-folder".'] : ['Copy in Sent goes to the folder:', exactLine(sent_folder)];
 }
 
 function moveEffect({ target, mailboxes }: { target: RemoteTarget; mailboxes: string[] }, lines: string[]): Effect {
   const changed = target.provider === 'imap' ? target.locations.map(({ mailbox }) => mailbox) : mailboxes;
-  return { lines: [...(changed.length > 0 ? ['The message is in:', ...changed.map(quotedLine)] : ['The message is in no mailbox where this would change anything.']), ...lines], text: null, textName: '' };
+  return { lines: [...(changed.length > 0 ? ['The message is in:', ...changed.map(exactLine)] : ['The message is in no mailbox where this would change anything.']), ...lines], text: null, textName: '' };
 }
 
 const goesTo = (target: RemoteTarget, name: string): string[] =>
-  (target.provider === 'imap' && target.destination !== null ? ['It leaves these and goes to the folder:', quotedLine(target.destination)] : [`It goes to ${name} of the provider.`]);
+  (target.provider === 'imap' && target.destination !== null ? ['It leaves these and goes to the folder:', exactLine(target.destination)] : [`It goes to ${name} of the provider.`]);
 
 function kenotexEffect(action: 'kenotex_todo' | 'kenotex_event', content: KenotexContent): Effect {
   const dates = action === 'kenotex_todo' ? [`Deadline: ${content.deadline ?? 'none'}`] : [`Start: ${content.start}`, `End: ${content.end}`];
   return {
-    lines: ['Title:', quotedLine(content.title), ...dates, 'Kenotex identity:', quotedLine(content.identity), ...(content.category ? ['Category:', quotedLine(`${content.category.name} (${content.category.id})`)] : [])],
+    lines: ['Title:', exactLine(content.title), ...dates, 'Kenotex identity:', exactLine(content.identity), ...(content.category ? ['Category:', exactLine(`${content.category.name} (${content.category.id})`)] : [])],
     text: content.description, textName: 'Description',
   };
 }

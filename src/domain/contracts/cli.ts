@@ -10,7 +10,7 @@
  *
  * `draft list`, `draft show` and `approval list` print the results of `list_drafts`, `get_draft` and `list_approvals`;
  * the forms of the other new reading commands are CLI_RESULT_SCHEMAS. `draft send` and `mail …` print the id of the
- * request. Confirmations need a terminal for standard input and standard error, and no option skips them.
+ * request, except `mail category`, which changes only what Mailtrix stores. Confirmations need a terminal for standard input and standard error, and no option skips them.
  */
 export const CLI_USAGE = `mailtrix <command>
 
@@ -47,12 +47,21 @@ channel add --id <id> --kind webhook|telegram|feishu [--chat-id <id>] [--topic-i
 channel update <id> [--min-severity <s>] [--content <c>] [--account <id>... | --all-accounts]
 channel list | test <id> | enable <id> | disable <id> | remove <id>
 
+chat add --id <id> --kind telegram|feishu --content metadata|full --account <id>... [--user <user-id>...] [--chat <chat-id>...]
+         [--channel <channel-id> | --secrets-stdin] [--host feishu.cn|larksuite.com]
+chat set <id> [--content metadata|full] [--account <id>...]
+chat allow <id> [--user <user-id>...] [--chat <chat-id>...]
+chat revoke <id> [--user <user-id>...] [--chat <chat-id>...]
+chat list | senders <id> | test <id> [--send] | enable <id> [--discover] | disable <id> | remove <id>
+
 draft create --account <id> --kind reply|reply_all|forward|new [--message <id>] [--to <address>...] [--cc <address>...]
         [--subject <text>] [--body-stdin | --intent <text>] [--no-quote] [--save local|provider]
         [--format plain|markdown] [--attach <file>...] [--attach-original all|<n,...>]
 draft list [--account <id>] | show <id> | update <id> --body-stdin | save <id> | send <id> | discard <id>
 draft attach <id> <file>... | detach <id> <n> | attach-original <id> [all|<n,...>]
 mail label <message-id> <label> | archive <message-id> | quarantine <message-id> | delete <message-id> [--permanent]
+mail move <message-id> <folder>
+mail category <message-id> <category|reset>
 approval list [--all] | show <id> [--html] | approve <id> | reject <id>
 audit list [--account <id>] [--limit <n>] [--cursor <c>] | verify
 

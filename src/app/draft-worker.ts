@@ -26,9 +26,15 @@ import { draftsFolder, refusable } from './drafts.ts';
 import { assertComplete } from './requests.ts';
 import { required } from './service-context.ts';
 
-const question = (messageId: number | null, notes: Notes): Question<string> => ({
+type Content = 'full' | 'metadata';
+/** `most`: what may be in the question even if the account allows more. `asks` hears what is in it, each time that it is made. */
+const question = (messageId: number | null, notes: Notes, most: Content, asks: (level: Content) => void): Question<string> => ({
   purpose: 'draft', messageId, schema: () => DRAFT_JSON_SCHEMA,
-  prompt: (content, { instructions }) => draftPrompt(notes, content, instructions),
+  prompt(content, { instructions }) {
+    const level = most === 'metadata' ? most : content;
+    asks(level);
+    return draftPrompt(notes, level, instructions);
+  },
   parse(text, clean) {
     const body = cleanText(clean(parseJson(draftAnswerSchema, text).body, LIMITS.draftModelMaxChars));
     if (body.trim() === '') throw invalidOutput('the model wrote nothing');
@@ -38,13 +44,15 @@ const question = (messageId: number | null, notes: Notes): Question<string> => (
 });
 
 /** Writes the notes out, or uses them as they are. Rejects only when `signal` aborts, the account changed or storage fails. */
-export async function writeOut(runner: LlmRunner, owner: Owner, messageId: number | null, notes: Notes, signal: AbortSignal): Promise<WrittenText> {
-  const result = await runner.ask(owner, question(messageId, notes), signal);
-  if (result.answer !== null) return { text: result.answer, engine: 'llm', fallbackReason: null };
+export async function writeOut(runner: Pick<LlmRunner, 'ask'>, owner: Owner, messageId: number | null, notes: Notes, signal: AbortSignal, most: Content = 'full'): Promise<WrittenText> {
+  let level = 'metadata' as Content;
+  const result = await runner.ask(owner, question(messageId, notes, most, (asked) => { level = asked; }), signal);
+  const { hasMail = false } = notes;
+  if (result.answer !== null) return { text: result.answer, engine: 'llm', fallbackReason: null, hasMail: hasMail || (notes.source !== null && level === 'full') };
   // `backfill` belongs to triage and never comes from a question.
-  return fallback(notes.intent, result.reason === null || result.reason === 'backfill' ? 'no_model' : result.reason);
+  return { ...fallback(notes.intent, result.reason === null || result.reason === 'backfill' ? 'no_model' : result.reason), hasMail };
 }
-const fallback = (intent: string, reason: NonNullable<WrittenText['fallbackReason']>): WrittenText => ({ text: intent, engine: 'template', fallbackReason: reason });
+const fallback = (intent: string, reason: NonNullable<WrittenText['fallbackReason']>): WrittenText => ({ text: intent, engine: 'template', fallbackReason: reason, hasMail: false });
 
 /** Queues the revision as it is. The operation holds its own copy. May throw a `Refusal`. */
 export function queueSave(db: DatabaseSync, actor: 'cli' | 'daemon', draft: StoredDraft, now: number): void {

@@ -315,8 +315,8 @@ test('one decision whether a failed quarantine still needs a question, for every
       content_json: JSON.stringify({ target: targetAt(place), mailboxes: ['INBOX'], warnings: [] }), created_at: at, expires_at: expires,
     });
     if (fate === 'open') return;
-    if (fate === 'rejected') { rejectRequest(f.db, made, at); return; }
-    approveRequest(f.db, made, at);
+    if (fate === 'rejected') { rejectRequest(f.db, 'cli', made, at); return; }
+    approveRequest(f.db, 'cli', made, at);
     const op = startApproved(f.db, { accountId: 'a', kind: 'quarantine', approvalId: made.id, params: null, messageId: 1, claim: 'c', claimedUntil: 9_000 }, at);
     if (fate !== 'running') endOperation(f.db, 'cli', op, fate!, at);
   };

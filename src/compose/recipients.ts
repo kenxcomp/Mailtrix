@@ -38,15 +38,17 @@ function answerAddress({ fromAddress, replyTo }: SourceMessage): string | null {
   return domainOf(replyTo) === domain && !SHARED_MAIL_DOMAINS.has(domain) && parseAddress(replyTo) !== null ? replyTo : fromAddress;
 }
 
-const NAMED_BY = { cli: 'user', mcp: 'agent', rule: 'rule' } as const satisfies Record<DraftOrigin, RecipientOrigin>;
+/** In a chat a model can name one. The addresses that the user typed there are told apart by `drafts.typed_json`. */
+const NAMED_BY = { cli: 'user', mcp: 'agent', rule: 'rule', chat: 'agent' } as const satisfies Record<DraftOrigin, RecipientOrigin>;
 
-/** Who chose each address. One that the original already holds counts as the original's, whoever repeated it. */
-export function withOrigins(kind: DraftKind, { to, cc }: Recipients, source: SourceMessage | null, author: DraftOrigin): Recipient[] {
+/** Who chose each address. One that the original already holds counts as the original's, whoever repeated it. `typed`: by the user, in a chat. */
+export function withOrigins(kind: DraftKind, { to, cc }: Recipients, source: SourceMessage | null, author: DraftOrigin, typed: readonly string[] = []): Recipient[] {
   const senders = source ? [source.fromAddress, ...(kind === 'reply' || kind === 'reply_all' ? [answerAddress(source)] : [])] : [];
   const holds = (values: readonly (string | null)[], address: string) => values.some((value) => value !== null && sameAddress(value, address));
   const originOf = (address: string): RecipientOrigin => {
     if (holds(senders, address)) return 'sender';
-    return source && holds([...source.to, ...source.cc], address) ? 'original' : NAMED_BY[author];
+    if (source && holds([...source.to, ...source.cc], address)) return 'original';
+    return author === 'chat' && holds(typed, address) ? 'user' : NAMED_BY[author];
   };
   const field = (name: Recipient['field'], values: readonly string[]) => values.map((address) => ({ address, field: name, origin: originOf(address) }));
   return [...field('to', to), ...field('cc', cc)];

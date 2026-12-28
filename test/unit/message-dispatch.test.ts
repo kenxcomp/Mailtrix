@@ -47,7 +47,7 @@ async function setup(t: TestContext) {
         id: randomUUID(), account_id: 'a', action: 'send', actor: 'cli', target_message_id: null, target_key: null, subject: 's', recipients_json: JSON.stringify([{ address: 'b@x.test', field: 'to', origin: 'user' }]),
         content_json: JSON.stringify(content), created_at: NOW, expires_at: NOW + LIMITS.approvalMs,
       });
-      approveRequest(db, request, NOW);
+      approveRequest(db, 'cli', request, NOW);
       return { request, op: startApproved(db, { accountId: 'a', kind: 'send', params: null, approvalId: request.id, claim: 'c1', claimedUntil: NOW + LIMITS.attachmentSendClaimMs }, NOW) };
     });
     const writers = { connect: (_account: unknown, _settings: unknown, signal: AbortSignal) => ({ send: async (message: OutgoingMessage, dispatch: MessageDispatch) => { await write(message, dispatch, signal); return { refusedRecipients: [], sentCopy: 'provider' as const }; }, close: async () => {} }) as unknown as MailWriter };

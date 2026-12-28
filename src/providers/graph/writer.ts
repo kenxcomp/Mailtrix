@@ -57,6 +57,7 @@ export function createGraphWriter(deps: ApiDeps, policy: WritePolicy): MailWrite
       }
     }),
     archive: move('archive'), quarantine: move('junkemail'), trash: move('deleteditems'),
+    move: () => Promise.reject(new MailtrixError('unsupported', 'moving to a folder works only for IMAP accounts')),
     erase: (target, dispatch) => change(target, async (url, hasLeft) => {
       if (hasLeft((await read.json(`${url}?$select=parentFolderId`, placed)).data.parentFolderId)) return 'gone';
       await post(`${url}/permanentDelete`, '', 'application/json', dispatch);

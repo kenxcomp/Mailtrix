@@ -8,6 +8,7 @@ import {
 } from './client.ts';
 import { transferTime } from '../transfer-time.ts';
 import { toSafeError } from './errors.ts';
+import { checkDestination } from './folder-move.ts';
 
 type ImapTarget = Extract<RemoteTarget, { provider: 'imap' }>;
 interface Place { client: ImapFlow; uid: number; flags: Set<string>; permanentFlags: ReadonlySet<string> }
@@ -40,7 +41,12 @@ export class ImapWriter {
     });
   }
 
-  move(target: ImapTarget, dispatch: Dispatch): Promise<ActionResult> {
+  /** To a folder that somebody has named. The server is asked about it before the first change. */
+  moveTo(target: ImapTarget, refusedFolders: readonly string[], dispatch: Dispatch): Promise<ActionResult> {
+    return this.move(target, dispatch, async (connection) => { await checkDestination(connection, target.destination!, refusedFolders); });
+  }
+
+  move(target: ImapTarget, dispatch: Dispatch, prepare?: (connection: ImapConnection) => Promise<void>): Promise<ActionResult> {
     const { destination } = target;
     if (destination === null) throw new MailtrixError('mailbox_missing', 'the folder for this action is not known');
     return this.#change(target, dispatch, async (place, go) => {
@@ -56,7 +62,7 @@ export class ImapWriter {
         await command(client, 'UID EXPUNGE', [uidSet(uid)]);
       });
       return 'done';
-    });
+    }, prepare);
   }
 
   erase(target: ImapTarget, dispatch: Dispatch): Promise<ActionResult> {
@@ -102,9 +108,10 @@ export class ImapWriter {
   }
 
   /** Goes through the places of the message in their order. Every place is dispatched on its own. */
-  async #change({ locations, destination }: ImapTarget, dispatch: Dispatch, change: Change): Promise<ActionResult> {
+  async #change({ locations, destination }: ImapTarget, dispatch: Dispatch, change: Change, prepare?: (connection: ImapConnection) => Promise<void>): Promise<ActionResult> {
     if (locations.length === 0) return 'already_done';
     const connection = await this.#connect();
+    await prepare?.(connection);
     const { client } = connection;
     const seen = { done: 0, already: 0, gone: 0 };
     try {

@@ -14,8 +14,10 @@ const QUARANTINES = (states: string) => `SELECT l.id, o.message_id FROM audit_lo
 const COUNTED: Record<NoticeTopic, string> = {
   quarantined: QUARANTINES("'done'"),
   quarantine_failed: QUARANTINES("'failed','unknown'"),
+  // The user is looking at those that a chat shows.
   approval_waiting: `SELECT l.id, NULL AS message_id FROM audit_log l JOIN approval_requests q ON q.id = l.approval_id AND q.account_id = l.account_id
-    WHERE l.id > ?2 AND l.account_id = ?1 AND l.event = 'approval.requested' AND q.expires_at > ?3 AND NOT EXISTS (SELECT 1 FROM approval_decisions d WHERE d.request_id = q.id)`,
+    WHERE l.id > ?2 AND l.account_id = ?1 AND l.event = 'approval.requested' AND q.expires_at > ?3 AND NOT EXISTS (SELECT 1 FROM approval_decisions d WHERE d.request_id = q.id)
+    AND NOT EXISTS (SELECT 1 FROM chat_confirmation_requests r JOIN chat_confirmations c ON c.id = r.confirmation_id WHERE r.request_id = q.id AND c.state IN ('preparing','waiting','accepted'))`,
 };
 
 /** Looks for what the user should hear about one account (plan 3, section 6.8). */

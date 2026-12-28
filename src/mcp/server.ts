@@ -11,6 +11,7 @@ import { systemClock } from '../domain/clock.ts';
 import type { Clock } from '../domain/ports.ts';
 import { TOOL_NAMES, TOOL_SCHEMAS, type ToolName } from '../domain/contracts/schemas.ts';
 import { READING_WRITE_TOOLS, WRITE_TOOL_NAMES, WRITE_TOOL_SCHEMAS, type WriteToolName } from '../domain/contracts/write-schemas.ts';
+import { denyChats } from '../storage/chat-guard.ts';
 import { openDatabase } from '../storage/database.ts';
 import { openRequestWriter } from '../storage/request-writer.ts';
 import { REQUEST_INSTRUCTIONS, SERVER_INSTRUCTIONS, TOOL_DESCRIPTIONS, WRITE_TOOL_DESCRIPTIONS } from './tools.ts';
@@ -34,7 +35,7 @@ export async function runMcpServer(options: { home: string; accounts?: string[];
       return tools = create(db, { clock: systemClock, ...(options.accounts ? { accounts: options.accounts } : {}) }) as Tools;
     };
   };
-  const queries = lazily((home) => openDatabase(home, 'readonly'), createQueries);
+  const queries = lazily((home) => denyChats(openDatabase(home, 'readonly')), createQueries);
   const requests = lazily(openRequestWriter, createRequestTools);
   const served = new Map<string, () => Tools>([...TOOL_NAMES.map((name) => [name, queries] as const), ...(options.writeRequests ? WRITE_TOOL_NAMES.map((name) => [name, requests] as const) : [])]);
 

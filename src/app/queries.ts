@@ -105,7 +105,7 @@ export function createQueries(db: DatabaseSync, options: { accounts?: string[]; 
       if (!subject) throw new MailtrixError('not_found', 'no such message');
       const rulebook = loadRulebook(db);
       const stored = db.prepare('SELECT * FROM triage_results WHERE message_id = ?').get(id);
-      const user = applyRules(rulebook.rules, subject, (stored?.['category'] ?? null) as Category | null);
+      const user = applyRules(rulebook.rules, subject, (stored?.['category'] ?? null) as Category | null, (stored?.['user_category'] ?? null) as Category | null);
       const result = stored ? {
         engine: stored['engine'] as 'llm' | 'rules', summary: String(stored['summary']), reason: stored['reason'],
         category: user.category ?? (stored['category'] as Category), severity: user.severity ?? (stored['severity'] as Severity),

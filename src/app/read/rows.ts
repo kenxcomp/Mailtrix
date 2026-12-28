@@ -10,7 +10,7 @@ export type SqlRow = Record<string, unknown>;
 
 /** `m` is the message, `r` its triage result, if any. */
 export const MESSAGE_COLUMNS = `m.id, m.thread_id, m.account_id, m.subject, m.from_name, m.from_address, m.received_at, m.security_json,
-  ${IS_UNREAD} AS unread, r.category, r.severity, r.summary`;
+  ${IS_UNREAD} AS unread, coalesce(r.user_category, r.category) AS category, r.severity, r.summary`;
 export const MESSAGE_TABLES = 'messages m LEFT JOIN triage_results r ON r.message_id = m.id';
 export const NEWEST_FIRST = 'm.received_at DESC, m.id DESC';
 

@@ -101,6 +101,12 @@ export interface MailWriter {
   applyLabel(target: RemoteTarget, label: string, dispatch: Dispatch): Promise<ActionResult>;
   archive(target: RemoteTarget, dispatch: Dispatch): Promise<ActionResult>;
   quarantine(target: RemoteTarget, dispatch: Dispatch): Promise<ActionResult>;
+  /**
+   * IMAP only, else `unsupported`. Asks the server for its folders before the first change: `mailbox_missing` if
+   * `target.destination` is not one of them, `invalid_input` if it is one of `refusedFolders` or if the server marks it as
+   * trash, junk, drafts or sent. Never makes a folder.
+   */
+  move(target: RemoteTarget, refusedFolders: readonly string[], dispatch: Dispatch): Promise<ActionResult>;
   trash(target: RemoteTarget, dispatch: Dispatch): Promise<ActionResult>;
   /** Fails with `unsupported` where the provider or its scope does not offer it. */
   erase(target: RemoteTarget, dispatch: Dispatch): Promise<ActionResult>;
@@ -171,6 +177,25 @@ export interface HttpResponse {
 /** Every failure is a `MailtrixError` with `requestSent`. */
 export type HttpTransport = (request: HttpRequest, signal: AbortSignal) => Promise<HttpResponse>;
 
+/** One WebSocket connection. Binary messages only. */
+export interface SocketConnection {
+  /**
+   * The next message, in the order in which the server sent them. Null once the connection has ended, whoever ended it.
+   * Rejects with `protocol_error`, and ends the connection, for text and for a message above `maxMessageBytes`.
+   */
+  receive(): Promise<Uint8Array | null>;
+  /** Does nothing after the end. */
+  send(message: Uint8Array): void;
+  /** Idempotent. */
+  close(): void;
+}
+/**
+ * Resolves when the handshake is complete. Every failure is a `MailtrixError` that does not hold the address, which can be
+ * a secret: `network_error` if there is no connection or the server refuses the handshake. The signal ends the handshake
+ * and the connection.
+ */
+export type SocketConnector = (request: { url: string; maxMessageBytes: number }, signal: AbortSignal) => Promise<SocketConnection>;
+
 export interface SecurityAnalyzer { analyze(message: ParsedMessage, context: SecurityContext): SecuritySignals }
 
 export interface Clock {
@@ -184,7 +209,7 @@ export type LocalZone = () => string;
 
 /** Allowlisted fields only. Never subjects, addresses, bodies, server text or secrets. */
 export interface LogFields {
-  accountId?: string; mailboxId?: number; messageId?: number; profileId?: string; channelId?: string;
+  accountId?: string; mailboxId?: number; messageId?: number; profileId?: string; channelId?: string; botId?: string;
   code?: string; count?: number; durationMs?: number; state?: string;
 }
 export interface Logger { log(level: 'info' | 'warn' | 'error', event: string, fields?: LogFields): void }

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CHAT_RESULT_SCHEMAS } from './chat-schemas.ts';
 import { AUDIT_EVENTS, ERROR_CODES } from './enums.ts';
 import { HUB_RESULT_SCHEMAS } from './hub-schemas.ts';
 import { LIMITS } from './limits.ts';
@@ -100,6 +101,8 @@ export const APPROVAL_CONTENT_SCHEMAS = {
   delete: z.strictObject({ ...mailAction, permanent: z.boolean() }),
   label: z.strictObject({ ...mailAction, label: z.string() }),
   archive: z.strictObject(mailAction), quarantine: z.strictObject(mailAction),
+  /** IMAP only. The folder is `target.destination`. */
+  move: z.strictObject(mailAction),
   kenotex_todo: kenotexContentSchema, kenotex_event: kenotexContentSchema,
 } as const satisfies Record<(typeof APPROVAL_ACTIONS)[number], z.ZodType>;
 
@@ -230,7 +233,7 @@ export const CLI_RESULT_SCHEMAS = {
     enabled: z.boolean(), identity: z.string().nullable(), category: z.strictObject({ id: z.string(), name: z.string() }).nullable(), accounts: z.array(id),
   }),
   'kenotex categories': z.strictObject({ categories: z.array(z.strictObject({ id: z.string(), name: z.string() })) }),
-  ...HUB_RESULT_SCHEMAS,
+  ...HUB_RESULT_SCHEMAS, ...CHAT_RESULT_SCHEMAS,
 } as const;
 export type CliResultName = keyof typeof CLI_RESULT_SCHEMAS;
 export type CliResultOf<T extends CliResultName> = z.output<(typeof CLI_RESULT_SCHEMAS)[T]>;

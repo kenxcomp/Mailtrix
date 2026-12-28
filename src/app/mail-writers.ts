@@ -38,6 +38,7 @@ function guarded(writer: MailWriter, { policy }: WriteSettings): MailWriter {
     applyLabel: (target, label, dispatch) => allowed('label', () => writer.applyLabel(target, label, dispatch)),
     archive: (target, dispatch) => allowed('archive', () => writer.archive(target, dispatch)),
     quarantine: (target, dispatch) => allowed('quarantine', () => writer.quarantine(target, dispatch)),
+    move: (target, refusedFolders, dispatch) => allowed('move', () => writer.move(target, refusedFolders, dispatch)),
     trash: (target, dispatch) => allowed('delete', () => writer.trash(target, dispatch)),
     erase: (target, dispatch) => allowed('delete', () => writer.erase(target, dispatch)),
     send: (message, dispatch) => allowed('send', () => writer.send(message, dispatch)),

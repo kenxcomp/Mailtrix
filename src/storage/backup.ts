@@ -6,7 +6,7 @@ import { LIMITS } from '../domain/contracts/limits.ts';
 import { HOME_FILES } from '../domain/contracts/settings.ts';
 
 /** By the schema version that the backup holds. All can exist, and everything here treats them alike. */
-const FILES = { 1: HOME_FILES.upgradeBackup, 2: HOME_FILES.upgradeBackupV2, 3: HOME_FILES.upgradeBackupV3 } as const;
+const FILES = { 1: HOME_FILES.upgradeBackup, 2: HOME_FILES.upgradeBackupV2, 3: HOME_FILES.upgradeBackupV3, 4: HOME_FILES.upgradeBackupV4 } as const;
 export type BackupVersion = keyof typeof FILES;
 export const hasBackup = (version: number): version is BackupVersion => version in FILES;
 const pathOf = (home: string, version: BackupVersion) => join(home, FILES[version]);
@@ -35,7 +35,7 @@ function sync(path: string): void {
 
 /** Every backup of this home and when it was written. */
 export function listBackups(home: string): { version: BackupVersion; written: Date }[] {
-  return ([1, 2, 3] as const).flatMap((version) => {
+  return ([1, 2, 3, 4] as const).flatMap((version) => {
     const written = statSync(pathOf(home, version), { throwIfNoEntry: false })?.mtime;
     return written ? [{ version, written }] : [];
   });

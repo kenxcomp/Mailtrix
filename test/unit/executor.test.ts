@@ -40,7 +40,7 @@ function setup(t: TestContext) {
       id: randomUUID(), account_id: 'a', action: 'archive', actor: 'cli', target_message_id: null, target_key: null, recipients_json: '[]', subject: null,
       content_json: JSON.stringify({ target: TARGET, mailboxes: ['INBOX'], warnings: [] }), created_at: NOW, expires_at: NOW + 1000,
     });
-    approveRequest(db, request, NOW);
+    approveRequest(db, 'cli', request, NOW);
     return { op: startApproved(db, { accountId: 'a', kind: 'archive', params: null, approvalId: request.id, claim: 'c1', claimedUntil: NOW + LIMITS.operationClaimMs }, NOW), sha: request.payload_sha256 };
   });
   const byRule = () => immediate(db, () => {

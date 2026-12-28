@@ -21,8 +21,8 @@ import type { WritePolicyChange, WritePolicyOptions } from './write-services.ts'
 const ALLOWS: Record<WritePolicy, string> = {
   read_only: 'read mail only',
   drafts_only: 'save drafts in its Drafts folder',
-  triage_actions: 'save drafts, and label, archive and move mail to Junk, by rules that you confirm or with your approval',
-  gated_send: 'save drafts, label, archive and move mail to Junk, and, with your approval for each one, send, forward and delete mail',
+  triage_actions: 'save drafts, and label, archive and move mail to Junk or another folder, by rules that you confirm or with your approval',
+  gated_send: 'save drafts, label, archive and move mail to Junk or another folder, and, with your approval for each one, send, forward and delete mail',
 };
 
 /**

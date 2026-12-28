@@ -3,6 +3,7 @@ import { LIMITS } from '../domain/contracts/limits.ts';
 import { MailtrixError } from '../domain/errors.ts';
 import type { AccountWorker, Followup } from './account-worker.ts';
 import { Bell } from './bell.ts';
+import type { ChatBots } from './chat-worker.ts';
 import type { ChannelDelivery } from './channel-worker.ts';
 import type { ReportDelivery } from './report-worker.ts';
 import type { ScheduleWorker } from './schedule-worker.ts';
@@ -19,6 +20,7 @@ export interface SchedulerDeps {
   channels: ChannelDelivery;
   schedules: Pick<ScheduleWorker, 'workOff' | 'nextDue' | 'progress' | 'onReport'>;
   reports: ReportDelivery;
+  chats: ChatBots;
   /** Whether anything was stored since the last call, by this process or another. */
   changed: () => boolean;
   /** Looks for a change of the user's instructions that is not in their history. */
@@ -115,6 +117,8 @@ export function startScheduler(deps: SchedulerDeps): void {
     running.get(worker)?.bells.sync.ring();
   };
 
+  deps.chats.onWork = () => { for (const worker of deps.reload()) for (const work of ['write', 'act'] as const) running.get(worker)?.bells[work].ring(); };
+
   const scheduled = new Bell();
   const wait = (): number | null => {
     const due = deps.schedules.nextDue();
@@ -135,6 +139,8 @@ export function startScheduler(deps: SchedulerDeps): void {
       try {
         const workers = deps.reload();
         const enabled = deps.channels.enabled();
+        deps.chats.reload();
+        if (woke) deps.chats.wake();
         if (deps.changed()) news = true;
         for (const worker of workers) {
           // A new one looks by itself when it starts.

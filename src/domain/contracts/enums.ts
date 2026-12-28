@@ -115,6 +115,12 @@ export const HUB_AUDIT_EVENTS = [
   /** As `operation.started`, before the first request of an upload that still sends nothing. */
   'operation.prepared',
 ] as const;
+/** Events of plan 4B. Ids, kinds, counts and hashes only: no text, address, id of a user or chat, name of a file or code. */
+export const CHAT_AUDIT_EVENTS = [
+  'chat.added', 'chat.changed', 'chat.removed', 'chat.denied', 'chat.request',
+  'confirmation.shown', 'confirmation.accepted', 'confirmation.refused', 'confirmation.ended', 'confirmation.finished',
+  'message.categorized',
+] as const;
 export const AUDIT_EVENTS = [
   'account.added', 'account.removed', 'account.resumed', 'account.egress_changed',
   'credential.stored', 'credential.deleted',
@@ -122,7 +128,7 @@ export const AUDIT_EVENTS = [
   'llm.request',
   'account.reauthorized', 'credential.refreshed',
   'channel.added', 'channel.changed', 'channel.removed', 'channel.request', 'digest.changed',
-  ...WRITE_AUDIT_EVENTS, ...HUB_AUDIT_EVENTS,
+  ...WRITE_AUDIT_EVENTS, ...HUB_AUDIT_EVENTS, ...CHAT_AUDIT_EVENTS,
 ] as const;
 export type AuditEvent = (typeof AUDIT_EVENTS)[number];
 

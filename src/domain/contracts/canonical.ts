@@ -22,3 +22,10 @@ export function canonicalAudit(row: AuditColumns): string {
 }
 /** The text whose SHA-256 is the hash of the last of `rows`: the previous hash, every row since that has none, and the row itself. */
 export const chainInput = (previousHash: string | null, rows: readonly AuditColumns[]): string => [previousHash ?? '', ...rows.map(canonicalAudit)].join('\n');
+
+/** Of several requests that one code confirms, in the order in which they are carried out. The code is the start of the SHA-256 (plan 4B, section 6.8). */
+export const canonicalBatch = (requests: readonly { id: string; payload_sha256: string }[]): string =>
+  JSON.stringify(['mailtrix-chat-batch-v1', ...requests.map(({ id, payload_sha256 }) => [id, payload_sha256])]);
+/** Of a change inside Mailtrix. `content` is that of `chat_confirmations.content_json`, and `id` that of the row. */
+export const canonicalLocal = (kind: string, id: string, accountId: string | null, content: { value: unknown; replaces: string | null }): string =>
+  JSON.stringify(['mailtrix-chat-local-v1', kind, id, accountId, content.value, content.replaces]);

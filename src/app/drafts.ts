@@ -29,27 +29,28 @@ import type { Draft, NewDraft, OriginalSelection } from './write-services.ts';
  */
 
 /** Checks what the user or an agent asked for and fills in the rest. Nothing is stored yet. May throw a `Refusal`. */
-export function prepareDraft(db: DatabaseSync, createdBy: 'cli' | 'mcp', input: NewDraft): NewDraftRow {
+export function prepareDraft(db: DatabaseSync, createdBy: 'cli' | 'mcp' | 'chat', input: NewDraft): NewDraftRow {
   const { kind, body, intent, saveTo = 'local', includeQuote = true, bodyFormat = 'plain' } = input;
   const account = required(getAccount(db, input.accountId), 'account');
   const source = sourceOf(db, account.id, input);
   if (body !== undefined && intent !== undefined) throw new MailtrixError('invalid_input', 'give either the text or notes for it, not both');
-  if (body === undefined && intent === undefined && kind !== 'forward') throw new MailtrixError('invalid_input', 'the draft needs a text or notes for it');
+  // In a chat the text can follow. Until then nobody can send it.
+  if (body === undefined && intent === undefined && kind !== 'forward' && createdBy !== 'chat') throw new MailtrixError('invalid_input', 'the draft needs a text or notes for it');
   if (kind === 'forward' && !includeQuote) throw new MailtrixError('invalid_input', 'a forward always holds the original');
   if (input.attachOriginal !== undefined && kind !== 'forward') throw new MailtrixError('invalid_input', 'only a forward can have attachments of an original');
-  const attachOriginal = input.attachOriginal === undefined ? 'none' : placesOf(input.attachOriginal, source!, createdBy === 'cli');
+  const attachOriginal = input.attachOriginal === undefined ? 'none' : placesOf(input.attachOriginal, source!, createdBy !== 'mcp');
   const draft: NewDraftRow = {
     id: randomUUID(), accountId: account.id, kind, messageId: source?.id ?? null, saveTo, ...recipientsOf(input, source, account.address), subject: subjectFor(kind, input.subject, source),
     text: body === undefined ? '' : written(body, LIMITS.draftTextMaxBytes, 'the text'), includeQuote, intent: intent === undefined ? null : notes(intent),
     state: intent === undefined ? 'ready' : 'generating', engine: intent === undefined ? 'given' : null, createdBy, rule: null, bodyFormat, attachOriginal,
     // The command line fetches them before it stores the draft.
-    attachmentsState: attachOriginal !== 'none' && createdBy === 'mcp' ? 'wanted' : 'none',
+    attachmentsState: attachOriginal !== 'none' && createdBy !== 'cli' ? 'wanted' : 'none',
   };
   // Both fail here rather than when somebody wants to send it.
   senderOf(account);
   finishedBody({ ...draft, text: draft.intent ?? draft.text, attachments: [] }, source);
   if (saveTo === 'provider') draftsFolder(account, readWriteSettings(db, account.id));
-  if (createdBy === 'mcp' && countDrafts(db, account.id, 'mcp') >= LIMITS.draftsMax) throw new Refusal('conflict', 'this account has too many drafts of agents; discard some first');
+  if (createdBy !== 'cli' && countDrafts(db, account.id, createdBy) >= LIMITS.draftsMax) throw new Refusal('conflict', `this account has too many drafts of ${createdBy === 'mcp' ? 'agents' : 'chats'}; discard some first`);
   return draft;
 }
 
@@ -78,7 +79,7 @@ function sourceOf(db: DatabaseSync, accountId: string, { kind, messageId }: NewD
 }
 
 /** Named ones take the place of those of the original. Copies alone are added to them. */
-function recipientsOf({ kind, to = [], cc = [] }: Pick<NewDraft, 'kind' | 'to' | 'cc'>, source: SourceMessage | null, own: string): Recipients {
+export function recipientsOf({ kind, to = [], cc = [] }: Pick<NewDraft, 'kind' | 'to' | 'cc'>, source: SourceMessage | null, own: string): Recipients {
   if (to.length > 0 || kind === 'new' || kind === 'forward') return namedRecipients(to, cc);
   const answer = answerRecipients(kind, source!, own);
   return cc.length > 0 ? namedRecipients(answer.to, [...answer.cc, ...cc]) : checked(answer);
@@ -105,7 +106,7 @@ export function draftsFolder(account: AccountConfig, settings: WriteSettings): s
 }
 
 /** For the log. `prepareDraft` refuses only after it has found the message, so no other text gets there as its id. */
-export const aboutNew = (actor: 'cli' | 'mcp', { accountId, messageId }: NewDraft, now: number) => ({ actor, now, accountId, messageId: messageId === undefined ? null : Number(messageId) });
+export const aboutNew = (actor: 'cli' | 'mcp' | 'chat', { accountId, messageId }: NewDraft, now: number) => ({ actor, now, accountId, messageId: messageId === undefined ? null : Number(messageId) });
 
 /** Runs `make` and keeps a refusal for policy, support or a limit as a row in the log, which stays only if the caller does not roll back. */
 export function refusable<T>(db: DatabaseSync, about: { actor: AuditActor; now: number; accountId: string; messageId?: number | null; draft?: string; rule?: number }, make: () => T): { value: T } | { refused: MailtrixError } {
@@ -150,7 +151,7 @@ export function viewDraft(db: DatabaseSync, draft: StoredDraft): Draft {
   const source = draft.messageId === null ? null : readSource(db, draft.messageId);
   const { id, accountId, kind, messageId, state, revision, to, cc, subject, engine, fallbackReason, createdBy, intent, saveTo, saveState, bodyFormat, attachmentsState, attachmentsError } = draft;
   const { text, html } = finishedBody(draft, source);
-  const warnings = messageWarnings({ kind, from: senderOf(account), recipients: withOrigins(kind, draft, source, createdBy), text, html, attachments: draft.attachments, engine, author: createdBy, source, intent });
+  const warnings = messageWarnings({ kind, from: senderOf(account), recipients: withOrigins(kind, draft, source, createdBy, draft.typed), text, html, attachments: draft.attachments, engine, author: createdBy, source, intent });
   return {
     id, accountId, kind, messageId: messageId === null ? null : String(messageId), state, revision, to, cc, subject, body: state === 'generating' ? null : text, engine, fallbackReason, createdBy,
     saveTo, saveState, warnings, createdAt: new Date(draft.createdAt), updatedAt: new Date(draft.updatedAt),

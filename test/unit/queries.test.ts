@@ -47,7 +47,7 @@ function setup(t: test.TestContext) {
       seed.address ?? 'alice@example.test', at, `${body}${seed.quoted ?? ''}`, body, JSON.stringify({ level: 'none', codes: seed.codes ?? [], verifiedAuthentication: [] })).lastInsertRowid);
     db.prepare('INSERT INTO message_locations SELECT e.id, ?, ?, ?, 0, ? FROM mailbox_epochs e JOIN mailboxes b ON b.id = e.mailbox_id WHERE b.account_id = ?').run(uid, id, seed.seen ? 1 : 0, seed.removed ? 1 : null, account);
     (seed.attachments ?? []).forEach(([name, type], i) => db.prepare('INSERT INTO attachments VALUES (?, ?, ?, ?, 5)').run(id, i, name, type));
-    if (seed.severity) db.prepare("INSERT INTO triage_results VALUES (?, 'llm', 'work', ?, ?, 'because', NULL, 1, NULL, 0, 0)").run(id, seed.severity, seed.summary ?? 'sum');
+    if (seed.severity) db.prepare("INSERT INTO triage_results VALUES (?, 'llm', 'work', ?, ?, 'because', NULL, 1, NULL, 0, 0, NULL)").run(id, seed.severity, seed.summary ?? 'sum');
     if (seed.list) catalog(db, account, id, { key: u(seed.list), displayName: null, hasUnsubscribe: true }, 'news@example.test', at);
     return { id: String(id), thread: String(thread) };
   };

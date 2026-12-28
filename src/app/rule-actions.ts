@@ -20,7 +20,7 @@ import { actingRules } from '../triage/rule-engine.ts';
 import { insertRuleDraft } from './drafts.ts';
 import { assertPolicy, requestAction, targetOf, validLabel } from './requests.ts';
 
-type Queued = 'label' | 'archive' | 'quarantine' | 'kenotex_todo' | 'kenotex_event';
+type Queued = 'label' | 'archive' | 'quarantine' | 'move' | 'kenotex_todo' | 'kenotex_event';
 const refOf = ({ id, authorization }: StoredRule): RuleRef => ({ id, authorization: authorization! });
 
 /**
@@ -36,9 +36,9 @@ export function actOnMail(db: DatabaseSync, messageId: number, rules: StoredRule
   const source = readSource(db, messageId)!;
   const account = getAccount(db, source.accountId)!;
   const settings = readWriteSettings(db, account.id);
-  const move = (kind: 'label' | 'archive' | 'quarantine', rule: StoredRule) => queue(db, source, kind, rule, now, () => {
+  const move = (kind: 'label' | 'archive' | 'quarantine' | 'move', rule: StoredRule) => queue(db, source, kind, rule, now, () => {
     assertPolicy(settings, kind);
-    const { target, mailboxes } = targetOf(db, account, settings, source, { action: kind });
+    const { target, mailboxes } = targetOf(db, account, settings, source, kind === 'move' ? { action: kind, folder: rule.action.move_to! } : { action: kind });
     if (mailboxes.length === 0) throw new MailtrixError('not_found', 'the message is in no synced mailbox any more');
     return kind === 'label' ? { target, label: validLabel(rule.action.apply_label!, account.provider) } : { target };
   });
@@ -47,7 +47,11 @@ export function actOnMail(db: DatabaseSync, messageId: number, rules: StoredRule
   if (!decided.quarantine) {
     if (decided.apply_label) move('label', decided.apply_label);
     // A rule for a sender that somebody forges must not hide the mail.
-    if (decided.archive && level !== 'high') move('archive', decided.archive);
+    if (level !== 'high') {
+      // Of two rules that take it out of the inbox, the user meant the one that says where to.
+      if (decided.move_to) move('move', decided.move_to);
+      else if (decided.archive) move('archive', decided.archive);
+    }
     if (isThreat(subject) && policyCovers(settings.policy, NEEDED_POLICY.quarantine)) requestQuarantine(db, source, now);
   }
   if (decided.kenotex) {

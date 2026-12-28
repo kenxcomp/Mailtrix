@@ -38,6 +38,8 @@ export interface Question<T> {
   prompt(content: 'full' | 'metadata', state: EgressState): LlmRequest | null;
   /** Throws `llm_invalid_output`. `clean` takes the key of the request out of a text and applies its limit. */
   parse(text: string, clean: (text: string, maxChars: number) => string, state: EgressState): T;
+  /** Asked after the last wait, right before each request. Throws to stop the question for good. Without it only the rules of the account count. */
+  assertWanted?(): void;
 }
 
 /** `hidden`: an alert that the severity asks for stays away on the user's standing instructions. */

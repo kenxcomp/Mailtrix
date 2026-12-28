@@ -66,6 +66,7 @@ export function createGmailWriter(deps: ApiDeps, policy: WritePolicy): MailWrite
       await post(`${path}/trash`, {}, COST.trash, dispatch);
       return 'done';
     }),
+    move: () => Promise.reject(new MailtrixError('unsupported', 'Gmail has labels instead of folders')),
     erase: () => Promise.reject(new MailtrixError('unsupported', 'Gmail offers only the trash with the permissions that Mailtrix asks for')),
     saveDraft: (outgoing, dispatch) => deliver('drafts', outgoing, (message) => ({ message }), COST.draft, dispatch),
     async send(outgoing, dispatch) {

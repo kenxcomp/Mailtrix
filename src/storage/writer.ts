@@ -21,6 +21,10 @@ export class Writer {
     this.#db = db;
     this.#assertAlive = assertAlive;
   }
+  /** The same writer for a part of the program that needs more: nothing is written once `check` throws. It runs first in each transaction. */
+  guardedBy(check: () => void): Writer {
+    return new Writer(this.#db, () => { this.#assertAlive(); check(); });
+  }
   /** For what belongs to no account, such as schedules. */
   runShared<T>(fn: () => T): Promise<T> {
     return immediateWithRetry(this.#db, () => {

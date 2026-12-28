@@ -23,7 +23,7 @@ test('an upgrade from Phase 3 keeps every row, leaves a backup and writes the te
   t.after(() => services.close());
   const db = new DatabaseSync(join(home, 'mailtrix.db'), { readOnly: true });
   t.after(() => db.close());
-  assert.equal(db.prepare('PRAGMA user_version').get()!['user_version'], 4);
+  assert.equal(db.prepare('PRAGMA user_version').get()!['user_version'], 5);
   for (const [name, before] of Object.entries(tables)) {
     const after = db.prepare(`SELECT * FROM "${name}"`).all();
     assert.equal(after.length, before.length, name);

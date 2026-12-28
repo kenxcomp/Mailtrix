@@ -11,7 +11,7 @@ import type { SourceMessage } from './source.ts';
 /** What a finished message takes from its draft. */
 export interface DraftContent extends BodyDraft {
   id: string; revision: number; to: string[]; cc: string[]; subject: string; attachments: AttachedFile[];
-  engine: DraftEngine | null; createdBy: DraftOrigin;
+  engine: DraftEngine | null; createdBy: DraftOrigin; /** See `StoredDraft`. */ typed: readonly string[];
 }
 export interface Outgoing { content: Omit<MessageContent, 'warnings'> & { body_format: BodyFormat; html: string | null; attachments: AttachedFile[] }; recipients: Recipient[]; subject: string }
 
@@ -33,6 +33,6 @@ export function outgoingMessage(draft: DraftContent, account: Pick<AccountConfig
       in_reply_to: inReplyTo, references, thread, draft_id: draft.id, draft_revision: draft.revision, draft_kind: draft.kind,
       engine: draft.engine ?? 'given', author: draft.createdBy, ...copy,
     },
-    recipients: withOrigins(draft.kind, checked(draft), source, draft.createdBy), subject: draft.subject,
+    recipients: withOrigins(draft.kind, checked(draft), source, draft.createdBy, draft.typed), subject: draft.subject,
   };
 }

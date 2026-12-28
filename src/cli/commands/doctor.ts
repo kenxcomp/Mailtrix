@@ -1,6 +1,8 @@
 import { existsSync, statSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
+import { checkChats } from '../../app/chat-doctor.ts';
+import { loadChatSecret } from '../../app/chat-secrets.ts';
 import { toSafeResult } from '../../app/error-result.ts';
 import { isLocked } from '../../app/lock.ts';
 import { assertSafeHome, resolveHome } from '../../app/paths.ts';
@@ -13,6 +15,7 @@ import { LIMITS } from '../../domain/contracts/limits.ts';
 import { HOME_FILES } from '../../domain/contracts/settings.ts';
 import { getStatus, listAccounts, listProfiles } from '../../storage/accounts.ts';
 import { listBackups } from '../../storage/backup.ts';
+import { listBots } from '../../storage/chat-bots.ts';
 import { lastResult, listChannels } from '../../storage/channel-store.ts';
 import { inspectDatabase } from '../../storage/database.ts';
 import type { Command, CommandContext } from '../context.ts';
@@ -32,7 +35,7 @@ export const doctorCommand: Command = {
       let db: DatabaseSync | null = null;
       try {
         db = inspectDatabase(home);
-        checks.push({ name: 'database', ok: true, detail: 'schema is up to date' }, await checkKeychain(context, db), ...checkChannels(db), ...checkWriting(db, Date.now()), ...checkHub(db, home, Date.now()));
+        checks.push({ name: 'database', ok: true, detail: 'schema is up to date' }, await checkKeychain(context, db), ...checkChannels(db), ...checkWriting(db, Date.now()), ...checkHub(db, home, Date.now()), ...checkChats(db, isLocked(home, HOME_FILES.daemonLock)));
         accounts.push(...checkAccounts(db));
       } catch (error) {
         checks.push({ name: 'database', ok: false, detail: describe(error) });
@@ -75,6 +78,7 @@ async function checkKeychain({ credentials, redactor, keychain }: CommandContext
     ...listAccounts(db).map((a): [string, () => Promise<unknown>] => [a.id, () => (a.provider === 'imap' ? credentials.get(a.credentialRef) : loadBundle(deps, a))]),
     ...listProfiles(db).flatMap(({ id, credentialRef: ref }): [string, () => Promise<unknown>][] => (ref === null ? [] : [[id, () => credentials.get(ref)]])),
     ...listChannels(db).filter((c) => c.kind !== 'native').map((c): [string, () => Promise<unknown>] => [`channel ${c.id}`, () => loadChannelSecret(deps, c)]),
+    ...listBots(db).map((bot): [string, () => Promise<unknown>] => [`chat ${bot.id}`, () => loadChatSecret(deps, bot)]),
   ];
   const state = await keychainState(keychain).catch((error: unknown) => describe(error));
   const problems: string[] = [];

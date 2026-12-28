@@ -69,14 +69,14 @@ function candidates(db: DatabaseSync, { definition: { kind, options }, accountId
   return { kind, lists: lists.map(({ listId, own, section }) => ({ listId, section: section?.title ?? null, mail: own })), others: mail.filter(({ listId }) => listId === null) };
 }
 
-/** Category and severity as every list shows them: the rules of this moment, then what was stored, then the defaults. */
+/** Category and severity as every list shows them: the user's own word, the rules of this moment, then what was stored, then the defaults. */
 function judgeOf(db: DatabaseSync): (row: MailRow) => Judgement {
   const rules = loadRulebook(db).rules.filter((rule) => rule.enabled);
   const canChange = rules.some(({ action }) => action.category !== undefined || action.severity !== undefined);
-  return ({ id, category, severity }) => {
-    if (!canChange && category !== null && severity !== null) return { category, severity, byRule: false };
+  return ({ id, category, severity, ownCategory = null }) => {
+    if (!canChange && category !== null && severity !== null) return { category: ownCategory ?? category, severity, byRule: false };
     const subject = loadSubject(db, id)!;
-    const user = applyRules(rules, subject, category);
+    const user = applyRules(rules, subject, category, ownCategory);
     const byRule = user.severity === 'important' || user.severity === 'urgent';
     if (category === null || severity === null) return { ...decided(decide(subject, rules, null, null)), byRule };
     return { category: user.category ?? category, severity: user.severity ?? severity, byRule };

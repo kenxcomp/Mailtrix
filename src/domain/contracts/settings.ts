@@ -25,6 +25,8 @@ export const HOME_FILES = {
   upgradeBackupV2: 'mailtrix.v2.backup.db',
   /** The same for a Phase 3 database. */
   upgradeBackupV3: 'mailtrix.v3.backup.db',
+  /** The same for a Phase 4A database. */
+  upgradeBackupV4: 'mailtrix.v4.backup.db',
   /** The user's standing instructions. */
   instructions: 'MAILTRIX.md',
   /** Folder, mode 0700. Each file is named by the SHA-256 of its bytes. */

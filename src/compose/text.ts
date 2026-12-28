@@ -4,7 +4,7 @@ import { MailtrixError } from '../domain/errors.ts';
 /** The longest header line that RFC 5322 allows. */
 const SUBJECT_MAX_CHARS = 998;
 /** Three or more empty lines in a row. A line of blanks looks empty, and could push the rest of a text off a screen. */
-const GAP = /\n(?:[^\S\n]*\n){3,}/g;
+export const GAP = /\n(?:[^\S\n]*\n){3,}/g;
 
 /** What every text passes before it is stored for sending or approval, so that what is stored is what is shown and sent. */
 export const cleanText = (text: string): string => sanitize(text).replace(GAP, '\n\n\n');

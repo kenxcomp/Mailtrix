@@ -82,7 +82,7 @@ test('MIG-07 persistent SQL guards reject otherwise valid mutations and replacem
       db.exec('ROLLBACK TO verify_guard; RELEASE verify_guard');
     }
   };
-  const revision = `INSERT INTO instruction_revisions VALUES (99, '${'a'.repeat(64)}', 'x', 1, 'cli', NULL, 1)`;
+  const revision = `INSERT INTO instruction_revisions (id, sha256, content, bytes, origin, restored_from, created_at) VALUES (99, '${'a'.repeat(64)}', 'x', 1, 'cli', NULL, 1)`;
   const file = `INSERT INTO attachment_files VALUES (1,'primary','${'b'.repeat(64)}','test.txt','text/plain',3,'file',1)`;
   const schedule = "INSERT INTO schedules(id,title,kind,cron,channel_ids,catch_up,enabled,cursor_at,created_at,updated_at) VALUES('audit','Audit','briefing','@daily','[\"native\"]','latest',1,1,1,1)";
   const run = "INSERT INTO schedule_runs(id,schedule_id,slot,trigger,state,schedule_json,created_at) VALUES(10,'audit',10,'cron','pending','{}',1)";
@@ -184,7 +184,7 @@ for (const version of [1, 2] as const) {
         assert.deepEqual(flatten(current.prepare(`SELECT ${columns} FROM "${table}"`).all()), flatten(rows), table);
       }
     }
-    assert.equal(current.prepare('PRAGMA user_version').get()?.user_version, 4);
+    assert.equal(current.prepare('PRAGMA user_version').get()?.user_version, 5);
     assert.deepEqual(current.prepare('PRAGMA foreign_key_check').all(), []);
     const template = services.instructions.show();
     assert.equal(template.content, readFileSync(join(home, 'MAILTRIX.md'), 'utf8'));

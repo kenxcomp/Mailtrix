@@ -159,11 +159,11 @@ export function endExpiredClaims(db: DatabaseSync, actor: AuditActor, accountId:
 }
 
 /**
- * What may be tried, in this order: getting dangerous mail out of the way comes first. An archive is left out while a label
+ * What may be tried, in this order: getting dangerous mail out of the way comes first. An archive or a move is left out while a label
  * of the same message from before it is open, because the label would not find the mail any more.
  */
 export function pendingOperations(db: DatabaseSync, accountId: string): Operation[] {
-  return db.prepare(`SELECT * FROM operations o WHERE o.account_id = ?1 AND o.state = 'pending' AND NOT (o.kind = 'archive' AND EXISTS (SELECT 1 FROM operations l
+  return db.prepare(`SELECT * FROM operations o WHERE o.account_id = ?1 AND o.state = 'pending' AND NOT (o.kind IN ('archive','move') AND EXISTS (SELECT 1 FROM operations l
       WHERE l.account_id = ?1 AND l.state IN ('pending','running') AND l.kind = 'label' AND l.message_id = o.message_id AND l.id < o.id))
     ORDER BY o.kind = 'quarantine' DESC, o.id`).all(accountId).map(toOperation);
 }

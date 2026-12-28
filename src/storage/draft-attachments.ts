@@ -45,3 +45,10 @@ export function failFetch(db: DatabaseSync, draftId: string, code: ErrorCode, no
   db.prepare('UPDATE drafts SET attachments_state = ?, attachments_error = ?, attachments_attempts = attachments_attempts + 1, attachments_not_before = ?, updated_at = ? WHERE id = ?')
     .run(notBefore === null ? 'failed' : 'wanted', notBefore === null ? code : null, notBefore, now, draftId);
 }
+
+/** Has the daemon fetch these attachments of the original, in place of the ones chosen before. Raises the revision like every other change. */
+export function wantOriginals(db: DatabaseSync, actor: AuditActor, draft: StoredDraft, selection: 'all' | number[], now: number): void {
+  db.prepare("UPDATE drafts SET attach_original = ?, attachments_state = 'wanted', attachments_error = NULL, attachments_attempts = 0, attachments_not_before = NULL, revision = revision + 1, updated_at = ? WHERE id = ?")
+    .run(fromSelection(selection), now, draft.id);
+  writeAudit(db, { at: now, actor, event: 'draft.changed', accountId: draft.accountId, messageId: draft.messageId, detail: { draft: draft.id, revision: draft.revision + 1, engine: draft.engine } });
+}
